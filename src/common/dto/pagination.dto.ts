@@ -70,4 +70,10 @@ export class PaginatedResponseDto<T> {
 
   @ApiProperty({ description: 'Whether there is a previous page' })
   hasPrev: boolean;
+
+  @ApiProperty({
+    description: 'Totals per status across the whole result set, not just the current page',
+    required: false,
+  })
+  statusCounts?: Record<string, number>;
 }

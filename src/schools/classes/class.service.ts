@@ -144,6 +144,26 @@ export class ClassService {
   }
 
   /**
+   * The school's active session decides the academic year; the calendar guess is only a fallback
+   * (otherwise a school still in 2025/2026 sees no classes once the calendar rolls over).
+   */
+  private async resolveAcademicYear(schoolId: string, schoolType?: string): Promise<string> {
+    const session =
+      (schoolType
+        ? await this.prisma.academicSession.findFirst({
+            where: { schoolId, status: 'ACTIVE', schoolType },
+            select: { name: true },
+          })
+        : null) ??
+      (await this.prisma.academicSession.findFirst({
+        where: { schoolId, status: 'ACTIVE' },
+        orderBy: { createdAt: 'desc' },
+        select: { name: true },
+      }));
+    return session?.name || this.getCurrentAcademicYear();
+  }
+
+  /**
    * Get classes assigned to a teacher
    * For PRIMARY: Returns ClassArms from ClassTeacher records (form teacher)
    * For SECONDARY: Returns ClassArms from TimetablePeriod records (timetable-based assignments)
@@ -502,7 +522,7 @@ export class ClassService {
     }
 
     // Use provided academic year or default to current
-    const targetAcademicYear = academicYear || this.getCurrentAcademicYear();
+    const targetAcademicYear = academicYear || (await this.resolveAcademicYear(school.id, typeFilter));
 
     const enrollmentCountWhere = {
       schoolId: school.id,

@@ -314,9 +314,7 @@ export class ResourcesService {
     }
 
     // Create default ClassArms for each ClassLevel
-    const now = new Date();
-    const year = now.getFullYear();
-    const academicYear = now.getMonth() >= 8 ? `${year}/${year + 1}` : `${year - 1}/${year}`;
+    const academicYear = await this.resolveAcademicYear(school.id, schoolType);
 
     for (const level of createdLevels) {
       for (const armName of armNames) {
@@ -335,6 +333,26 @@ export class ResourcesService {
       created: createdLevels.length,
       message: `Successfully created ${createdLevels.length} ${schoolType.toLowerCase()} class levels with ${armNames.length} arm${armNames.length === 1 ? '' : 's'} each`,
     };
+  }
+
+  /** Active session name is the academic year; the calendar guess is only a fallback. */
+  private async resolveAcademicYear(schoolId: string, schoolType?: string): Promise<string> {
+    const session =
+      (schoolType
+        ? await this.prisma.academicSession.findFirst({
+            where: { schoolId, status: 'ACTIVE', schoolType },
+            select: { name: true },
+          })
+        : null) ??
+      (await this.prisma.academicSession.findFirst({
+        where: { schoolId, status: 'ACTIVE' },
+        orderBy: { createdAt: 'desc' },
+        select: { name: true },
+      }));
+    if (session?.name) return session.name;
+    const now = new Date();
+    const year = now.getFullYear();
+    return now.getMonth() >= 8 ? `${year}/${year + 1}` : `${year - 1}/${year}`;
   }
 
   private resolveArmNames(requested?: string[], fallback?: string[]): string[] {
@@ -376,11 +394,7 @@ export class ResourcesService {
     }
 
     // Get current academic year
-    const now = new Date();
-    const year = now.getFullYear();
-    const academicYear = now.getMonth() >= 8 ? `${year}/${year + 1}` : `${year - 1}/${year}`;
-
-    // Check if class arm already exists for this academic year
+    const academicYear = await this.resolveAcademicYear(school.id, classLevel.type);
     const existing = await this.classArmModel.findFirst({
       where: {
         classLevelId: dto.classLevelId,

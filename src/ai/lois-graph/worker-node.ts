@@ -12,6 +12,7 @@ import type { LoisChatTurn } from './lois-state';
 import type { LoisStreamSink } from './lois-stream-sink';
 import type { LoisThreadMemory } from '../lois-thread-memory';
 import { formatThreadMemoryBlock } from '../lois-thread-memory';
+import { fenceUntrusted } from '../untrusted-text';
 
 const MAX_TURNS = 14;
 /** How many repeats of an identical lookup before the tools are taken away. */
@@ -102,8 +103,9 @@ export async function runLoisWorkerLoop(params: {
 
   const memoryBlock = formatThreadMemoryBlock(threadMemory);
   // Mixed message: the supervisor isolated the school clause, so ignore the rest of the turn.
-  const focusLine = (focusAsk || '').trim()
-    ? `Answer only this part of the latest message: "${(focusAsk || '').trim()}". Ignore the rest of that message — do not discuss it and do not apologise for skipping it.`
+  const quotedAsk = fenceUntrusted('user-clause', focusAsk, 2000);
+  const focusLine = quotedAsk
+    ? `Answer only this part of the latest message: ${quotedAsk}. Ignore the rest of that message — do not discuss it and do not apologise for skipping it.`
     : '';
   const briefWithFocus = focusLine ? `${focusLine}\n\n${workerBrief}` : workerBrief;
   const { systemPrompt } = await chatPrompt.getChatPrompt(messages, userId, schoolId, pageContext, {

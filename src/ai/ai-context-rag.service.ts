@@ -5,6 +5,7 @@ import { PrismaService } from '../database/prisma.service';
 import { AiLlmClientService } from './ai-llm-client.service';
 import { AiSchoolInsightsService } from './ai-school-insights.service';
 import { isDocumentKnowledgeChunk } from './knowledge-chunk-types';
+import { fenceUntrusted, flattenUntrusted } from './untrusted-text';
 
 /**
  * Embeddings + vector context retrieval for Lois (knowledge chunks).
@@ -124,14 +125,15 @@ export class AiContextRagService {
 
       const contextParts = relevantChunks.map((c, i) => {
         const meta = typeof c.metadata === 'string' ? JSON.parse(c.metadata) : c.metadata;
-        const title = meta?.title ? ` — ${meta.title}` : '';
+        const title = meta?.title ? ` — ${flattenUntrusted(String(meta.title))}` : '';
         const sourceLabel =
           meta?.type === 'handbook'
             ? 'Handbook'
             : meta?.type === 'document'
               ? 'School document'
               : 'School policy';
-        return `[Source ${i + 1}: ${sourceLabel}${title} — ${sources[i].relevance}% relevance]\n${c.content}`;
+        const body = fenceUntrusted('document', String(c.content ?? ''), 8000);
+        return `[Source ${i + 1}: ${sourceLabel}${title} — ${sources[i].relevance}% relevance]\n${body}`;
       });
 
       return {

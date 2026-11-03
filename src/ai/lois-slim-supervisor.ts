@@ -14,6 +14,7 @@ import {
 } from './lois-turn-plan';
 import type { LoisThreadMemory } from './lois-thread-memory';
 import { formatThreadMemoryBlock } from './lois-thread-memory';
+import { flattenUntrusted } from './untrusted-text';
 
 const logger = new Logger('LoisSlimSupervisor');
 
@@ -45,8 +46,8 @@ Pick desks only from the allowed list.`;
 
 export function pageHintLine(pageContext?: LoisPageContextInput | null): string {
   const type = (pageContext?.type || '').toLowerCase();
-  const path = (pageContext?.path || '').toLowerCase();
-  const label = (pageContext?.label || '').trim();
+  const path = flattenUntrusted(pageContext?.path).toLowerCase();
+  const label = flattenUntrusted(pageContext?.label);
   const bits = [type, path && `path=${path}`, label && `label=${label}`].filter(Boolean);
   return bits.length ? bits.join(' ') : '';
 }

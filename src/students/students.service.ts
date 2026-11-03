@@ -146,7 +146,11 @@ export class StudentsService {
       ];
     }
 
-    const [students, total] = await Promise.all([
+    const scopeWhere = { enrollments: { some: enrollmentFilter } };
+    const countByStatus = (accountStatus: string) =>
+      this.prisma.student.count({ where: { ...scopeWhere, user: { accountStatus: accountStatus as any } } });
+
+    const [students, total, activeCount, pendingCount, suspendedCount] = await Promise.all([
       this.prisma.student.findMany({
         where: whereClause,
         include: {
@@ -180,6 +184,9 @@ export class StudentsService {
       this.prisma.student.count({
         where: whereClause,
       }),
+      countByStatus('ACTIVE'),
+      countByStatus('SHADOW'),
+      countByStatus('SUSPENDED'),
     ]);
 
     const studentIds = students.map(s => s.id);
@@ -211,6 +218,11 @@ export class StudentsService {
     response.totalPages = Math.ceil(total / limit);
     response.hasNext = page < response.totalPages;
     response.hasPrev = page > 1;
+    response.statusCounts = {
+      ACTIVE: activeCount,
+      SHADOW: pendingCount,
+      SUSPENDED: suspendedCount,
+    };
     return response;
   }
 
