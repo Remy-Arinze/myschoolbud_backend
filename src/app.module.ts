@@ -13,6 +13,7 @@ import { DatabaseModule } from './database/database.module';
 import { AuthModule } from './auth/auth.module';
 import { OnboardingModule } from './onboarding/onboarding.module';
 import { StudentsModule } from './students/students.module';
+import { SearchModule } from './search/search.module';
 import { SchoolsModule } from './schools/schools.module';
 import { TransfersModule } from './transfers/transfers.module';
 import { NotificationModule } from './notification/notification.module';
@@ -120,6 +121,7 @@ import { BudModule } from './bud/bud.module';
     ExportModule,
     BackupModule,
     BudModule,
+    SearchModule,
   ],
   controllers: [AppController],
   providers: [

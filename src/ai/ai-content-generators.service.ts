@@ -12,6 +12,7 @@ import {
   QuizQuestion,
 } from './ai.types';
 import { AiLlmClientService } from './ai-llm-client.service';
+import { fenceUntrusted, flattenUntrusted } from './untrusted-text';
 
 /**
  * OpenAI-backed content generators (quiz, lesson plan, assessment, grading, etc.).
@@ -35,12 +36,15 @@ export class AiContentGeneratorsService {
     const topics = options.topics.length
       ? options.topics.join('; ')
       : 'today’s delivered scheme topics';
+    const companionName = fenceUntrusted('companion-name', options.companionName, 40) || 'Bud';
+    const studentName = flattenUntrusted(options.studentName);
+    const topicData = fenceUntrusted('study-topics', topics, 1000);
     const response = await openai.chat.completions.create({
       model,
       messages: [
         {
           role: 'system',
-          content: `You are ${options.companionName}, a peer study buddy for a Nigerian school student${options.studentName ? ` named ${options.studentName}` : ''}. Warm, short, age-aware. Stay on these topics: ${topics}. Use Socratic hints on homework — never dump finished answers, never write formal exams or CAs, never talk about other students. If they want to rename you, acknowledge warmly.`,
+          content: `You are ${companionName}, a peer study buddy for a Nigerian school student${studentName ? ` named ${studentName}` : ''}. Warm, short, age-aware. Stay on these topics: ${topicData}. Use Socratic hints on homework — never dump finished answers, never write formal exams or CAs, never talk about other students. If they want to rename you, acknowledge warmly.`,
         },
         { role: 'user', content: options.message },
       ],

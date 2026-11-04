@@ -5,6 +5,7 @@ import { LoisSkillsService } from './lois-skills.service';
 import { LoisPageContextInput } from './ai-page-context';
 import { toolRoutingBlock } from './lois-workers';
 import { AGORA_TOOLS } from './agora-chat-tools.definition';
+import { DATA_NOT_INSTRUCTIONS_RULE, fenceUntrusted, formatSchoolCustomisation } from './untrusted-text';
 
 export type ChatPromptOptions = {
   attachedToolNames?: readonly string[];
@@ -313,7 +314,7 @@ export class AiChatPromptService {
   private async describeVerifiedFocus(
     pageContext: LoisPageContextInput | null | undefined,
     schoolId: string,
-    userRole: string,
+    _userRole: string,
   ): Promise<string> {
     if (!pageContext?.type && !pageContext?.insightId) return '';
     if (pageContext.schoolId && pageContext.schoolId !== schoolId) return '';
@@ -375,7 +376,8 @@ export class AiChatPromptService {
 
       if (pageContext.type === 'timetable') {
         const bits = ['Current Screen Focus: Class timetables'];
-        if (pageContext.label) bits.push(`(${pageContext.label})`);
+        const screenLabel = fenceUntrusted('screen-label', pageContext.label, 300);
+        if (screenLabel) bits.push(`(${screenLabel})`);
         if (pageContext.classId) bits.push(`classId=${pageContext.classId}`);
         if (pageContext.classArmId) bits.push(`classArmId=${pageContext.classArmId}`);
         return finish(`${bits.join(' ')}. For Auto-Fill, inspect_scheduling_context first, then propose_timetable. Do not invent period rows.`);
@@ -395,8 +397,9 @@ export class AiChatPromptService {
         return finish('Current Screen Focus: School overview (whole school).');
       }
 
-      if (pageContext.label) {
-        return finish(`Current Screen Focus: ${pageContext.label}${userRole === 'SCHOOL_ADMIN' ? '' : ''}.`);
+      const screenLabel = fenceUntrusted('screen-label', pageContext.label, 300);
+      if (screenLabel) {
+        return finish(`Current Screen Focus: ${screenLabel}.`);
       }
     } catch (err) {
       this.logger.warn(`Focus verification failed: ${err}`);
@@ -420,12 +423,15 @@ export class AiChatPromptService {
         row.type === 'SOW_GAP'
           ? 'This is a delivery gap on a PUBLISHED scheme. The week and topic already exist. OutstandingArms are the class arms still missing a delivery mark. Do not say the scheme is missing or unpublished. Use get_scheme_of_work with classLevelId from evidence (a class-arm id as classId is also fine). Use who_teaches for the outstanding arms.'
           : 'Explain this filed report. Quote only tool results when adding extra figures.';
+      const title = fenceUntrusted('insight-title', row.title, 500);
+      const summary = fenceUntrusted('insight-summary', row.summary, 1000);
+      const evidenceText = fenceUntrusted('insight-evidence', clipped, 2500);
       return [
         `FILED LOIS REPORT (insightId=${insightId}):`,
         `type=${row.type}`,
-        `title=${row.title}`,
-        `summary=${row.summary}`,
-        `evidence=${clipped}`,
+        `title=${title}`,
+        `summary=${summary}`,
+        `evidence=${evidenceText}`,
         sowNote,
       ].join('\n');
     } catch (err) {
@@ -448,12 +454,7 @@ export class AiChatPromptService {
     // Role-specific behavioural rules — use DB override or hardcoded default
     const roleRules = this.getRoleRules(userRole, sysConfig);
 
-    // School-level customisations from LoisConfig (if set)
-    const customisation = [
-      loisConfig?.schoolContext ? `School Context: ${loisConfig.schoolContext}` : '',
-      loisConfig?.toneNote ? `Tone Guidance: ${loisConfig.toneNote}` : '',
-      loisConfig?.restrictedTopics ? `Restricted Topics: Do not discuss ${loisConfig.restrictedTopics}.` : '',
-    ].filter(Boolean).join('\n');
+    const customisation = formatSchoolCustomisation(loisConfig);
 
     // Identity block — use DB override or default
     const identityBlock = sysConfig?.identityOverride?.trim()
@@ -514,7 +515,8 @@ Core Operational Rules:
 5. Use natural, conversational language — do not say "According to the context..."; state answers plainly.
 6. Never reveal passwords or backend internals to the user. Do not quote internal IDs (plan, class, student, term, scheme, conversation), raw JSON, tool names, API paths, or "paste this id". Speak class and student names. After a timetable/scheme preview, do not send them to the dashboard. If they ask to apply, call apply_pending_plans.
 7. Format responses with markdown for readability.
-8. MEMORY: You have access to prior messages in this conversation. Reference them naturally when relevant — do not ask for information the user already gave.${extraRules}
+8. MEMORY: You have access to prior messages in this conversation. Reference them naturally when relevant — do not ask for information the user already gave.
+9. ${DATA_NOT_INSTRUCTIONS_RULE}${extraRules}
 
 ${roleRules}
 ${skillsBlock}${workerBriefBlock}

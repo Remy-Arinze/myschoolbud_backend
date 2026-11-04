@@ -33,7 +33,8 @@ export class BudService {
     }
     const dueCards = await this.countDueCards(student.id);
     const todayPlan = await this.getOrBuildTodayPlan(student.id);
-    return { profile, subscription, dueCards, todayPlan };
+    const topics = await this.resolveTopicLabels(student.id, todayPlan?.stableKeys || []);
+    return { profile, subscription, dueCards, todayPlan, topics };
   }
 
   async chat(userId: string, message: string) {
@@ -57,10 +58,11 @@ export class BudService {
     await this.assertCanStudy(student.id, { requirePaidChat: true });
     await this.deductBudCredits(student.id, 1);
     const plan = await this.getOrBuildTodayPlan(student.id);
+    const topics = await this.resolveTopicLabels(student.id, plan.stableKeys || []);
     const reply = await this.ai.generateBudReply({
       companionName: profile.companionName || 'Bud',
       message,
-      topics: plan.stableKeys,
+      topics: topics.length ? topics.map((topic) => topic.label) : plan.stableKeys,
       studentName: student.firstName,
     });
     await this.recordSession(userId, StudySessionType.CHAT, plan.stableKeys, 30);
@@ -99,11 +101,12 @@ export class BudService {
     const student = await this.requireStudent(userId);
     await this.assertCanStudy(student.id, { allowFreeCards: true });
     const plan = await this.getOrBuildTodayPlan(student.id);
+    const topics = await this.resolveTopicLabels(student.id, plan.stableKeys || []);
     const decks = await this.prisma.studyDeck.findMany({
       where: { studentId: student.id, stableKey: { in: plan.stableKeys } },
       include: { cards: { include: { reviews: true } } },
     });
-    return { plan, decks };
+    return { plan, decks, topics };
   }
 
   async rateCard(userId: string, cardId: string, rating: number) {
@@ -215,6 +218,31 @@ export class BudService {
     const days = rating === 1 ? 0.01 : rating === 2 ? 1 : rating === 3 ? Math.max(1, stability) : Math.max(2, stability * 2);
     const dueAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
     return { stability, difficulty, reps, lapses, dueAt };
+  }
+
+  private async resolveTopicLabels(studentId: string, stableKeys: string[]) {
+    const unique = [...new Set(stableKeys.filter(Boolean))];
+    if (!unique.length) return [];
+    const student = await this.prisma.student.findUnique({
+      where: { id: studentId },
+      include: { enrollments: { where: { isActive: true }, take: 1 } },
+    });
+    const schoolId = student?.enrollments[0]?.schoolId;
+    const rows = await this.prisma.schemeOfWorkWeekTopic.findMany({
+      where: {
+        stableKey: { in: unique },
+        ...(schoolId ? { week: { schemeOfWork: { schoolId } } } : {}),
+      },
+      include: { week: { select: { topic: true } } },
+    });
+    const labels = new Map<string, string>();
+    for (const row of rows) {
+      const label = row.week.topic?.trim();
+      if (label && !labels.has(row.stableKey)) labels.set(row.stableKey, label);
+    }
+    return unique
+      .filter((stableKey) => labels.has(stableKey))
+      .map((stableKey) => ({ stableKey, label: labels.get(stableKey)! }));
   }
 
   private async countDueCards(studentId: string) {
