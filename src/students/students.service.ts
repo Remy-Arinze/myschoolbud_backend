@@ -106,6 +106,7 @@ export class StudentsService {
         emptyResponse.totalPages = 0;
         emptyResponse.hasNext = false;
         emptyResponse.hasPrev = false;
+        emptyResponse.statusCounts = { active: 0, pending: 0, suspended: 0, archived: 0 };
         return emptyResponse;
       }
 
@@ -179,9 +180,10 @@ export class StudentsService {
     ]);
     const countOf = (st: string) => byStatus.find((g) => g.accountStatus === st)?._count._all ?? 0;
     const total = status ? countOf(STATUS_OF[status]) : byStatus.reduce((n, g) => n + g._count._all, 0);
-    const activeCount = countOf('ACTIVE');
-    const pendingCount = countOf('SHADOW');
-    const suspendedCount = countOf('SUSPENDED');
+    const active = countOf('ACTIVE');
+    const pending = countOf('SHADOW');
+    const suspended = countOf('SUSPENDED');
+    const archived = countOf('ARCHIVED');
 
     const studentIds = students.map(s => s.id);
     const liveActivities = await this.liveStatusService.getCurrentActivities(
@@ -214,11 +216,7 @@ export class StudentsService {
     response.totalPages = Math.ceil(total / limit);
     response.hasNext = page < response.totalPages;
     response.hasPrev = page > 1;
-    response.statusCounts = {
-      ACTIVE: activeCount,
-      SHADOW: pendingCount,
-      SUSPENDED: suspendedCount,
-    };
+    response.statusCounts = { active, pending, suspended, archived };
     return response;
   }
 

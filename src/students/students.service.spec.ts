@@ -122,14 +122,24 @@ describe('StudentsService', () => {
       (prisma.classLevel.findMany as jest.Mock).mockResolvedValue([]);
       (prisma.student.findMany as jest.Mock).mockResolvedValue(mockStudents as any);
       (prisma.student.count as jest.Mock).mockResolvedValue(1);
-      (prisma.user as any).groupBy = jest.fn().mockResolvedValue([{ accountStatus: 'ACTIVE', _count: { _all: 1 } }]);
+      (prisma.user as any).groupBy = jest.fn().mockResolvedValue([
+        { accountStatus: 'ACTIVE', _count: { _all: 4 } },
+        { accountStatus: 'SHADOW', _count: { _all: 2 } },
+        { accountStatus: 'SUSPENDED', _count: { _all: 1 } },
+      ]);
 
       const result = await service.findAll(mockTenantId, mockPagination);
 
       expect(result).toHaveProperty('data');
-      expect(result).toHaveProperty('total', 1);
+      expect(result).toHaveProperty('total', 7);
       expect(result).toHaveProperty('page', 1);
       expect(result).toHaveProperty('limit', 20);
+      expect(result.statusCounts).toEqual({
+        active: 4,
+        pending: 2,
+        suspended: 1,
+        archived: 0,
+      });
     });
 
     it('should return empty result when no classes found for school type', async () => {
@@ -141,6 +151,12 @@ describe('StudentsService', () => {
 
       expect(result.data).toHaveLength(0);
       expect(result.total).toBe(0);
+      expect(result.statusCounts).toEqual({
+        active: 0,
+        pending: 0,
+        suspended: 0,
+        archived: 0,
+      });
     });
   });
 

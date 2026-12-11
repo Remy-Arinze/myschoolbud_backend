@@ -22,7 +22,8 @@ export class GetStudentsDto extends PaginationDto {
   search?: string = undefined;
 
   @ApiProperty({
-    description: 'Filter by account status: active, pending (not set up) or suspended',
+    description:
+      'Filter the list by account status. Status KPI counts ignore this and cover the full filtered set.',
     enum: ['active', 'pending', 'suspended'],
     required: false,
   })

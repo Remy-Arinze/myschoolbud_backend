@@ -1159,6 +1159,40 @@ export class SchoolAdminSchoolsService {
       filteredStaff = filteredStaff.filter((staff) => staff.role === roleFilter);
     }
 
+    // KPI counts ignore the status pill so the cards stay stable while the list filters.
+    const statusCounts = {
+      active: 0,
+      pending: 0,
+      suspended: 0,
+      archived: 0,
+    };
+    for (const member of filteredStaff) {
+      switch (member.accountStatus) {
+        case 'ACTIVE':
+          statusCounts.active += 1;
+          break;
+        case 'SHADOW':
+          statusCounts.pending += 1;
+          break;
+        case 'SUSPENDED':
+          statusCounts.suspended += 1;
+          break;
+        case 'ARCHIVED':
+          statusCounts.archived += 1;
+          break;
+      }
+    }
+
+    const accountStatusFilter = {
+      active: 'ACTIVE',
+      pending: 'SHADOW',
+      suspended: 'SUSPENDED',
+    } as const;
+    const selectedStatus = query.status ? accountStatusFilter[query.status] : undefined;
+    if (selectedStatus) {
+      filteredStaff = filteredStaff.filter((member) => member.accountStatus === selectedStatus);
+    }
+
     // Extract unique roles from all staff (before pagination)
     const availableRolesSet = new Set<string>();
     visibleAdmins.forEach((admin) => {
@@ -1168,19 +1202,7 @@ export class SchoolAdminSchoolsService {
       availableRolesSet.add('Teacher');
     }
 
-    // Counts are taken before the status filter, so every tab keeps showing its own number.
-    const statusCounts = {
-      active: filteredStaff.filter((s) => s.accountStatus === 'ACTIVE').length,
-      pending: filteredStaff.filter((s) => s.accountStatus === 'SHADOW').length,
-      suspended: filteredStaff.filter((s) => s.accountStatus === 'SUSPENDED').length,
-    };
-    const STATUS_OF = { active: 'ACTIVE', pending: 'SHADOW', suspended: 'SUSPENDED' } as const;
-    const wantedStatus = query.status && STATUS_OF[query.status];
-    if (wantedStatus) {
-      filteredStaff = filteredStaff.filter((s) => s.accountStatus === wantedStatus);
-    }
-
-    // Apply pagination
+    // Pagination follows the status pill. statusCounts above does not.
     const totalCount = filteredStaff.length;
     const totalPages = Math.ceil(totalCount / limit);
     const pageStaff = filteredStaff.slice(skip, skip + limit);
