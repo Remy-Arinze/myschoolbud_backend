@@ -196,6 +196,20 @@ export const AGORA_TOOLS: Array<{
   {
     type: 'function',
     function: {
+      name: 'get_teaching_load',
+      description:
+        'Report teaching load: which teachers have more lessons a week than their weekly limit (and whether that overload was allowed, with the reason), who is nearly full, who has free time, and roughly how many more teachers the school needs. Read only: it never moves classes or changes anyone. Use for "who is overloaded", "is anyone teaching too much", "do we need more teachers".',
+      parameters: {
+        type: 'object',
+        properties: {
+          teacherQuery: { type: 'string', description: 'Optional teacher name to report on just that person' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'who_teaches',
       description:
         'Who teaches a subject, optionally in a class. Also returns the form/class teacher when a class is specified. Use for "who teaches JSS 2 Mathematics" or "who is the form teacher for SS1A". If no one is assigned to that class, schoolSubjectStaff lists subject specialists at the school — do not say there is no Maths teacher in the whole school.',

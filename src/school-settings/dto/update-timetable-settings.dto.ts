@@ -1,5 +1,8 @@
+import { ArrayMaxSize, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
+import { SchoolDayPeriodDto } from '../../timetable/dto/timetable-term-ops.dto';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsBoolean, IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsArray, IsBoolean, IsInt, IsOptional, IsString, Min, Max } from 'class-validator';
 
 export class BellScheduleTemplateInput {
   @ApiPropertyOptional()
@@ -11,8 +14,12 @@ export class BellScheduleTemplateInput {
   @IsString()
   schoolType!: string;
 
-  @ApiPropertyOptional()
-  periods!: unknown;
+  @ApiPropertyOptional({ type: [SchoolDayPeriodDto] })
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => SchoolDayPeriodDto)
+  periods!: SchoolDayPeriodDto[];
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -35,6 +42,27 @@ export class UpdateTimetableSettingsDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(60)
+  maxPeriodsPerTeacherPerWeek?: number;
+
+  @ApiPropertyOptional({ description: 'Below this many lessons a week a teacher counts as under-used' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(60)
+  minPeriodsPerTeacherPerWeek?: number;
+
+  @ApiPropertyOptional({ description: 'Percent of the max at which a teacher counts as near full' })
+  @IsOptional()
+  @IsInt()
+  @Min(50)
+  @Max(100)
+  nearFullPercent?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsBoolean()
   roomCapacityWarningEnabled?: boolean;
 
@@ -49,7 +77,10 @@ export class UpdateTimetableSettingsDto {
   @IsString({ each: true })
   substituteNotifyRoles?: string[];
 
-  @ApiPropertyOptional({ type: [Object] })
+  @ApiPropertyOptional({ type: [BellScheduleTemplateInput] })
   @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => BellScheduleTemplateInput)
   bellScheduleTemplates?: BellScheduleTemplateInput[];
 }

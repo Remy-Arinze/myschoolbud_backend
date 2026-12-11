@@ -3,6 +3,7 @@ import {
   BadRequestException,
   NotFoundException,
   ConflictException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -16,10 +17,39 @@ import {
 import { TimetablePeriodDto, ConflictInfo } from './dto/timetable.dto';
 import { DayOfWeek, PeriodType } from './dto/create-timetable-period.dto';
 import { NotificationInboxService } from '../notification/notification-inbox.service';
+import { buildTimetableNotices, type ChangeReason, type ClassChange } from './timetable-change-notice';
+
+/** The fields a before/after timetable comparison needs. */
+const NOTICE_SELECT = { dayOfWeek: true, startTime: true, type: true, subjectId: true, courseId: true, teacherId: true, optionBlockId: true } as const;
 
 /**
  * Service for managing timetables with conflict detection
  */
+/** Timetables of a term that has ended are kept for reference and can't be changed. */
+export const TERM_ENDED_MESSAGE =
+  "This term has ended. Its timetables are kept for reference and can't be changed.";
+function assertTermOpen(term: { status?: string | null }) {
+  if (term.status === 'COMPLETED' || term.status === 'ARCHIVED') {
+    throw new ForbiddenException(TERM_ENDED_MESSAGE);
+  }
+}
+
+/** An option block lesson's options, for every reader that shows it */
+const BLOCK_INCLUDE = {
+  select: {
+    id: true,
+    name: true,
+    options: {
+      select: {
+        subjectId: true,
+        teacherId: true,
+        subject: { select: { name: true } },
+        teacher: { select: { firstName: true, lastName: true } },
+      },
+    },
+  },
+} as const;
+
 @Injectable()
 export class TimetableService {
   private readonly logger = new Logger(TimetableService.name);
@@ -53,6 +83,7 @@ export class TimetableService {
     if (!term || term.academicSession.schoolId !== school.id) {
       throw new NotFoundException('Term not found');
     }
+    assertTermOpen(term);
 
     // Validate either classId or classArmId is provided
     if (!dto.classId && !dto.classArmId) {
@@ -107,6 +138,22 @@ export class TimetableService {
       }
     }
 
+    // An option block lesson: the block must be this arm's level's, and its teachers free then
+    if (dto.optionBlockId) {
+      const arm = dto.classArmId
+        ? await this.prisma.classArm.findUnique({ where: { id: dto.classArmId }, select: { classLevelId: true } })
+        : null;
+      const block = arm
+        ? await this.prisma.optionBlock.findFirst({ where: { id: dto.optionBlockId, schoolId, classLevelId: arm.classLevelId }, select: { id: true } })
+        : null;
+      if (!block) throw new BadRequestException("That option block doesn't belong to this class's level.");
+      const clashes = await this.findTeacherClashes(dto.termId, { classArmId: dto.classArmId }, [
+        { dayOfWeek: dto.dayOfWeek, startTime: dto.startTime, endTime: dto.endTime, type: PeriodType.LESSON, teacherId: null, optionBlockId: dto.optionBlockId },
+      ]);
+      if (clashes.length) throw new ConflictException(`Some teachers would be in two classes at once: ${clashes[0]}.`);
+      resolvedTeacherId = null as any;
+    }
+
     // Create period
     const period = await this.timetablePeriodModel.create({
       data: {
@@ -114,7 +161,8 @@ export class TimetableService {
         startTime: dto.startTime,
         endTime: dto.endTime,
         type: dto.type || PeriodType.LESSON,
-        subjectId: dto.subjectId || null,
+        subjectId: dto.optionBlockId ? null : dto.subjectId || null,
+        optionBlockId: dto.optionBlockId || null,
         courseId: dto.courseId || null,
         teacherId: resolvedTeacherId,
         roomId: dto.roomId || null,
@@ -272,6 +320,7 @@ export class TimetableService {
     if (!term || term.academicSession.schoolId !== school.id) {
       throw new NotFoundException('Term not found');
     }
+    assertTermOpen(term);
 
     let targets: Array<{ classId?: string; classArmId?: string }> = [];
 
@@ -358,6 +407,7 @@ export class TimetableService {
         termId: termId,
       },
       include: {
+        optionBlock: BLOCK_INCLUDE,
         subject: true,
         course: true,
         class: true,
@@ -425,6 +475,8 @@ export class TimetableService {
       // Periods where teacherId is explicitly set to this teacher
       // This covers SECONDARY timetable-based assignments and any direct teacher assignment
       { teacherId: teacher.id },
+      // Option block lessons where this teacher takes one of the groups
+      { optionBlock: { options: { some: { teacherId: teacher.id } } } },
     ];
 
     // Add conditions for each class/classArm assignment based on school type
@@ -460,6 +512,7 @@ export class TimetableService {
         OR: orConditions,
       },
       include: {
+        optionBlock: BLOCK_INCLUDE,
         subject: true,
         course: true,
         class: true,
@@ -475,7 +528,28 @@ export class TimetableService {
       orderBy: [{ dayOfWeek: 'asc' }, { startTime: 'asc' }],
     });
 
-    return periods.map((p: any) => this.mapToPeriodDto(p));
+    // A block lesson sits in every arm of the level at once; the teacher has one group there
+    const seenBlock = new Set<string>();
+    const result: TimetablePeriodDto[] = [];
+    for (const p of periods as any[]) {
+      if (!p.optionBlock) {
+        result.push(this.mapToPeriodDto(p));
+        continue;
+      }
+      const mine = p.optionBlock.options.find((o: any) => o.teacherId === teacher.id);
+      if (!mine) continue;
+      const key = `${p.optionBlock.id}|${p.dayOfWeek}|${p.startTime}`;
+      if (seenBlock.has(key)) continue;
+      seenBlock.add(key);
+      const dto = this.mapToPeriodDto(p);
+      dto.subjectId = mine.subjectId;
+      dto.subjectName = mine.subject.name;
+      dto.teacherId = teacher.id;
+      dto.teacherName = `${teacher.firstName} ${teacher.lastName}`;
+      dto.classArmName = `${p.classArm?.classLevel?.name ?? ''} · ${p.optionBlock.name}`.trim();
+      result.push(dto);
+    }
+    return result;
   }
 
   /**
@@ -513,6 +587,7 @@ export class TimetableService {
     const periods = await this.timetablePeriodModel.findMany({
       where: whereClause,
       include: {
+        optionBlock: BLOCK_INCLUDE,
         subject: true,
         course: true,
         class: true,
@@ -581,7 +656,8 @@ export class TimetableService {
       // PRIMARY/SECONDARY: Check if enrollment has ClassArm (for schools using ClassArms)
       if (enrollment.classArmId && enrollment.classArm) {
         // School uses ClassArms - get timetable for ClassArm
-        return this.getTimetableForClassArm(schoolId, enrollment.classArmId, termId);
+        const periods = await this.getTimetableForClassArm(schoolId, enrollment.classArmId, termId);
+        return this.personaliseBlocks(periods, student.id, enrollment.classArmId, termId);
       }
       // Fallback to Class timetable (for schools without ClassArms - backward compatibility)
       if (classData?.id) {
@@ -763,6 +839,7 @@ export class TimetableService {
     const periods = await this.timetablePeriodModel.findMany({
       where,
       include: {
+        optionBlock: BLOCK_INCLUDE,
         subject: true,
         course: true,
         class: true,
@@ -821,6 +898,7 @@ export class TimetableService {
     if (!period || period.term.academicSession.schoolId !== school.id) {
       throw new NotFoundException('Timetable period not found');
     }
+    assertTermOpen(period.term);
 
     // Check for conflicts if teacher or room is being updated
     if (dto.teacherId || dto.roomId) {
@@ -841,6 +919,34 @@ export class TimetableService {
       if (conflict) {
         throw new ConflictException(conflict.message);
       }
+    }
+
+    // Option blocks: placing one clears the subject and teacher; placing a subject clears the block
+    if (dto.optionBlockId) {
+      const arm = period.classArmId
+        ? await this.prisma.classArm.findUnique({ where: { id: period.classArmId }, select: { classLevelId: true } })
+        : null;
+      const block = await this.prisma.optionBlock.findFirst({
+        where: { id: dto.optionBlockId, schoolId: school.id, ...(arm ? { classLevelId: arm.classLevelId } : {}) },
+        select: { id: true },
+      });
+      if (!block || !arm) throw new BadRequestException("That option block doesn't belong to this class's level.");
+    }
+    // A teacher (or a block's teachers) can't be in two rooms at once, block lessons included
+    if (dto.teacherId || dto.optionBlockId) {
+      const clashes = await this.findTeacherClashes(
+        period.termId,
+        period.classArmId ? { classArmId: period.classArmId } : { classId: period.classId ?? undefined },
+        [{
+          dayOfWeek: dto.dayOfWeek ?? period.dayOfWeek,
+          startTime: dto.startTime ?? period.startTime,
+          endTime: dto.endTime ?? period.endTime,
+          type: PeriodType.LESSON,
+          teacherId: dto.optionBlockId ? null : dto.teacherId ?? null,
+          optionBlockId: dto.optionBlockId ?? null,
+        }],
+      );
+      if (clashes.length) throw new ConflictException(`Some teachers would be in two classes at once: ${clashes[0]}.`);
     }
 
     // Check for same-class time overlaps when start or end time is being changed
@@ -891,6 +997,14 @@ export class TimetableService {
     if (dto.classId !== undefined) updateData.classId = dto.classId;
     if (dto.teacherId !== undefined) updateData.teacherId = dto.teacherId;
     if (dto.roomId !== undefined) updateData.roomId = dto.roomId;
+    if (dto.optionBlockId) {
+      updateData.optionBlockId = dto.optionBlockId;
+      updateData.subjectId = null;
+      updateData.teacherId = null;
+      updateData.type = PeriodType.LESSON;
+    } else if (dto.subjectId !== undefined || dto.optionBlockId === null) {
+      updateData.optionBlockId = null;
+    }
     if (dto.classArmId !== undefined) updateData.classArmId = dto.classArmId;
 
     // Validate time format if times are being updated
@@ -994,6 +1108,7 @@ export class TimetableService {
     if (!period || period.term.academicSession.schoolId !== school.id) {
       throw new NotFoundException('Timetable period not found');
     }
+    assertTermOpen(period.term);
 
     await this.timetablePeriodModel.delete({
       where: { id: periodId },
@@ -1045,6 +1160,7 @@ export class TimetableService {
     if (!term || term.academicSession.schoolId !== school.id) {
       throw new NotFoundException('Term not found');
     }
+    assertTermOpen(term);
 
     // Delete all periods for this class/classArm and term
     if (isClassArm) {
@@ -1082,43 +1198,13 @@ export class TimetableService {
    */
   async replaceTimetable(
     schoolId: string,
-    dto: ReplaceTimetableDto
+    dto: ReplaceTimetableDto,
+    reason: ChangeReason = 'edit',
   ): Promise<{ replaced: number }> {
-    const school = await this.schoolRepository.findById(schoolId);
-    if (!school) {
-      throw new BadRequestException('School not found');
-    }
-
-    // Validate term
-    const term = await this.prisma.term.findUnique({
-      where: { id: dto.termId },
-      include: { academicSession: true },
-    });
-    if (!term || term.academicSession.schoolId !== school.id) {
-      throw new NotFoundException('Term not found');
-    }
-
-    // Validate class or classArm ownership
     if (!dto.classId && !dto.classArmId) {
       throw new BadRequestException('Either classId or classArmId must be provided');
     }
-    if (dto.classId) {
-      const classData = await this.prisma.class.findUnique({ where: { id: dto.classId } });
-      if (!classData || classData.schoolId !== school.id) {
-        throw new NotFoundException('Class not found');
-      }
-    }
-    if (dto.classArmId) {
-      const classArm = await this.prisma.classArm.findUnique({
-        where: { id: dto.classArmId },
-        include: { classLevel: true },
-      });
-      if (!classArm || classArm.classLevel.schoolId !== school.id) {
-        throw new NotFoundException('Class arm not found');
-      }
-    }
-
-    // Validate all period times upfront (before the transaction)
+    // Validate times before touching the database
     const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
     for (const p of dto.periods) {
       if (!TIME_RE.test(p.startTime)) {
@@ -1134,6 +1220,53 @@ export class TimetableService {
       }
     }
 
+    const whereClause: any = { termId: dto.termId };
+    if (dto.classArmId) {
+      whereClause.classArmId = dto.classArmId;
+    } else {
+      whereClause.classId = dto.classId;
+    }
+    // Only real lessons (a subject or course) put a teacher in the room
+    const lessonsForClash = dto.periods.map((p) => ({
+      dayOfWeek: p.dayOfWeek,
+      startTime: p.startTime,
+      endTime: p.endTime,
+      type: p.type || PeriodType.LESSON,
+      teacherId: p.subjectId || p.courseId ? p.teacherId || null : null,
+      optionBlockId: !p.subjectId && p.optionBlockId ? p.optionBlockId : null,
+    }));
+
+    // Independent lookups run together (each is a round trip to the database)
+    const [school, term, classData, classArm, clashes, before] = await Promise.all([
+      this.schoolRepository.findById(schoolId),
+      this.prisma.term.findUnique({ where: { id: dto.termId }, include: { academicSession: true } }),
+      dto.classId ? this.prisma.class.findUnique({ where: { id: dto.classId } }) : Promise.resolve(null),
+      dto.classArmId
+        ? this.prisma.classArm.findUnique({ where: { id: dto.classArmId }, include: { classLevel: true } })
+        : Promise.resolve(null),
+      this.findTeacherClashes(dto.termId, whereClause, lessonsForClash),
+      (this.prisma as any).timetablePeriod.findMany({ where: whereClause, select: NOTICE_SELECT }),
+    ]);
+    if (!school) {
+      throw new BadRequestException('School not found');
+    }
+    if (!term || term.academicSession.schoolId !== school.id) {
+      throw new NotFoundException('Term not found');
+    }
+    assertTermOpen(term);
+    if (dto.classId && (!classData || classData.schoolId !== school.id)) {
+      throw new NotFoundException('Class not found');
+    }
+    if (dto.classArmId && (!classArm || classArm.classLevel.schoolId !== school.id)) {
+      throw new NotFoundException('Class arm not found');
+    }
+    // A teacher cannot be in two classes at once
+    if (clashes.length > 0) {
+      const shown = clashes.slice(0, 3).join('; ');
+      const more = clashes.length > 3 ? ` (and ${clashes.length - 3} more)` : '';
+      throw new ConflictException(`Some teachers would be in two classes at once: ${shown}${more}.`);
+    }
+
     // Atomic: delete existing + bulk-insert new
     const periodsToCreate = dto.periods.map((p) => ({
       dayOfWeek: p.dayOfWeek,
@@ -1146,14 +1279,16 @@ export class TimetableService {
       roomId: p.roomId || null,
       classId: dto.classId || p.classId || null,
       classArmId: dto.classArmId || p.classArmId || null,
+      // A block lesson has no single subject or teacher: its options carry them
+      optionBlockId: p.optionBlockId && !p.subjectId ? p.optionBlockId : null,
       termId: dto.termId,
     }));
-
-    const whereClause: any = { termId: dto.termId };
-    if (dto.classArmId) {
-      whereClause.classArmId = dto.classArmId;
-    } else {
-      whereClause.classId = dto.classId;
+    const blockIds = [...new Set(periodsToCreate.map((p) => p.optionBlockId).filter((b): b is string => !!b))];
+    if (blockIds.length) {
+      const levelId = classArm?.classLevelId;
+      const ok = await this.prisma.optionBlock.count({ where: { id: { in: blockIds }, schoolId, ...(levelId ? { classLevelId: levelId } : {}) } });
+      if (ok !== blockIds.length) throw new BadRequestException("An option block doesn't belong to this class's level.");
+      for (const p of periodsToCreate) if (p.optionBlockId) p.teacherId = null;
     }
 
     const [, createResult] = await this.prisma.$transaction([
@@ -1164,7 +1299,301 @@ export class TimetableService {
       }),
     ]);
 
+    if (dto.notify !== false) {
+      this.announceChanges(schoolId, term, [
+        { classId: dto.classArmId ? null : dto.classId, classArmId: dto.classArmId, label: '', before, after: periodsToCreate },
+      ], reason);
+    }
     return { replaced: createResult.count };
+  }
+
+  /** Throws unless the term belongs to the school and hasn't ended. */
+  async assertTermEditable(schoolId: string, termId: string) {
+    const term = await this.prisma.term.findUnique({ where: { id: termId }, include: { academicSession: true } });
+    if (!term || term.academicSession.schoolId !== schoolId) throw new NotFoundException('Term not found');
+    assertTermOpen(term);
+    return term;
+  }
+
+  /**
+   * Copy one term's timetables into another, class by class. Classes that already have a
+   * timetable in the target term are left alone unless `overwrite`. A teacher who has left,
+   * or who would be in two classes at once, is dropped from that lesson (the subject stays).
+   */
+  async copyTerm(
+    schoolId: string,
+    dto: { fromTermId: string; toTermId: string; schoolType?: string; overwrite?: boolean },
+  ): Promise<{ classesCopied: number; classesSkipped: number; lessons: number; teachersCleared: number }> {
+    if (dto.fromTermId === dto.toTermId) throw new BadRequestException('Pick a different term to copy from.');
+    const [from, to] = await Promise.all([
+      this.prisma.term.findUnique({ where: { id: dto.fromTermId }, include: { academicSession: true } }),
+      this.prisma.term.findUnique({ where: { id: dto.toTermId }, include: { academicSession: true } }),
+    ]);
+    if (!from || from.academicSession.schoolId !== schoolId) throw new NotFoundException('Term to copy from not found');
+    if (!to || to.academicSession.schoolId !== schoolId) throw new NotFoundException('Term not found');
+    assertTermOpen(to);
+
+    const typeFilter = dto.schoolType
+      ? { OR: [{ classArm: { classLevel: { type: dto.schoolType } } }, { class: { type: dto.schoolType } }] }
+      : {};
+    const select = {
+      dayOfWeek: true, startTime: true, endTime: true, type: true, subjectId: true, courseId: true,
+      teacherId: true, roomId: true, classId: true, classArmId: true, optionBlockId: true,
+    };
+    const [source, existing, teachers] = await Promise.all([
+      (this.prisma as any).timetablePeriod.findMany({ where: { termId: from.id, ...typeFilter }, select }),
+      (this.prisma as any).timetablePeriod.findMany({ where: { termId: to.id }, select }),
+      this.prisma.teacher.findMany({ where: { schoolId }, select: { id: true } }),
+    ]);
+    const stillHere = new Set(teachers.map((t) => t.id));
+    const keyOf = (p: { classId: string | null; classArmId: string | null }) =>
+      p.classArmId ? `arm:${p.classArmId}` : `class:${p.classId}`;
+
+    const bySource = new Map<string, any[]>();
+    for (const p of source) {
+      const k = keyOf(p);
+      if (!bySource.has(k)) bySource.set(k, []);
+      bySource.get(k)!.push(p);
+    }
+    const hasTarget = new Set(existing.map(keyOf));
+    const toCopy = new Set([...bySource.keys()].filter((k) => dto.overwrite || !hasTarget.has(k)));
+
+    // Teachers already busy in the target term, in classes we're not replacing
+    const busy: Array<{ teacherId: string; dayOfWeek: string; startTime: string; endTime: string }> = existing
+      .filter((p: any) => !toCopy.has(keyOf(p)) && p.teacherId && p.type === PeriodType.LESSON)
+      .map((p: any) => ({ teacherId: p.teacherId, dayOfWeek: p.dayOfWeek, startTime: p.startTime, endTime: p.endTime }));
+    const clashes = (p: any, teacherId: string) =>
+      busy.some((b) => b.teacherId === teacherId && b.dayOfWeek === p.dayOfWeek && b.startTime < p.endTime && b.endTime > p.startTime);
+
+    let teachersCleared = 0;
+    let lessons = 0;
+    const ops: any[] = [];
+    const notices: ClassChange[] = [];
+    for (const k of toCopy) {
+      const rows = bySource.get(k)!.map((p: any) => {
+        let teacherId: string | null = p.teacherId && stillHere.has(p.teacherId) ? p.teacherId : null;
+        if (teacherId && p.type === PeriodType.LESSON && clashes(p, teacherId)) teacherId = null;
+        if (p.teacherId && !teacherId) teachersCleared++;
+        if (teacherId && p.type === PeriodType.LESSON) {
+          busy.push({ teacherId, dayOfWeek: p.dayOfWeek, startTime: p.startTime, endTime: p.endTime });
+        }
+        if (p.type === PeriodType.LESSON && (p.subjectId || p.courseId || p.optionBlockId)) lessons++;
+        return { ...p, teacherId, termId: to.id };
+      });
+      const where = k.startsWith('arm:') ? { termId: to.id, classArmId: k.slice(4) } : { termId: to.id, classId: k.slice(6) };
+      ops.push((this.prisma as any).timetablePeriod.deleteMany({ where }));
+      ops.push((this.prisma as any).timetablePeriod.createMany({ data: rows }));
+      notices.push({
+        classId: (where as any).classId ?? null, classArmId: (where as any).classArmId ?? null, label: '',
+        before: existing.filter((p: any) => keyOf(p) === k), after: rows,
+      });
+    }
+    if (ops.length) await this.prisma.$transaction(ops);
+    this.announceChanges(schoolId, to, notices, 'copy');
+    return { classesCopied: toCopy.size, classesSkipped: bySource.size - toCopy.size, lessons, teachersCleared };
+  }
+
+  /**
+   * Move every timetable in a term onto new school-day times. Each day's lessons keep their
+   * order (the 1st lesson stays 1st); breaks, lunch and assembly come from the new day. A
+   * class with more placed lessons in a day than the new day has room for is left unchanged.
+   */
+  async retimeTerm(
+    schoolId: string,
+    dto: { termId: string; schoolType: string; periods: Array<{ startTime: string; endTime: string; type: string; days?: string[] }> },
+  ): Promise<{ moved: number; skipped: string[] }> {
+    const term = await this.assertTermEditable(schoolId, dto.termId);
+    const day = [...dto.periods].sort((a, b) => a.startTime.localeCompare(b.startTime));
+    const lessonSlots = day.filter((p) => p.type === 'LESSON');
+    const others = day.filter((p) => p.type !== 'LESSON');
+    if (lessonSlots.length === 0) throw new BadRequestException('The school day needs at least one lesson.');
+
+    const rows = await (this.prisma as any).timetablePeriod.findMany({
+      where: {
+        termId: term.id,
+        OR: [{ classArm: { classLevel: { type: dto.schoolType } } }, { class: { type: dto.schoolType } }],
+      },
+      select: {
+        dayOfWeek: true, startTime: true, endTime: true, type: true, subjectId: true, courseId: true,
+        teacherId: true, roomId: true, classId: true, classArmId: true, optionBlockId: true,
+        optionBlock: { select: { options: { select: { teacherId: true } } } },
+        classArm: { select: { name: true, classLevelId: true, classLevel: { select: { name: true } } } },
+        class: { select: { name: true } },
+      },
+    });
+    const byClass = new Map<string, any[]>();
+    for (const r of rows) {
+      const k = r.classArmId ? `arm:${r.classArmId}` : `class:${r.classId}`;
+      if (!byClass.has(k)) byClass.set(k, []);
+      byClass.get(k)!.push(r);
+    }
+
+    const skipped: string[] = [];
+    const ops: any[] = [];
+    const used = new Set<string>(); // teacher|day|start: one class per teacher per slot
+    const notices: ClassChange[] = [];
+    // Option blocks sit at the same time in every arm of a level. The first arm of a level
+    // decides where each block lands (level|day|old start -> new slot index); the other arms
+    // put theirs in the same slot and fit their other lessons around it.
+    const blockAnchors = new Map<string, number>();
+    const blockTeachersPlaced = new Set<string>(); // block|day|start: its teachers counted once
+    const hasBlock = (list: any[]) => list.some((p: any) => p.optionBlockId);
+    const classLists = [...byClass.values()].sort((a, b) => Number(hasBlock(b)) - Number(hasBlock(a)));
+    let moved = 0;
+    for (const list of classLists) {
+      const first = list[0];
+      const label = first.classArm
+        ? `${first.classArm.classLevel?.name ?? ''} ${first.classArm.name}`.trim()
+        : first.class?.name ?? 'A class';
+      const days = [...new Set(list.map((p: any) => p.dayOfWeek as string))];
+      const lessonsOn = (d: string) =>
+        list
+          .filter((p: any) => p.dayOfWeek === d && p.type === PeriodType.LESSON)
+          .sort((a: any, b: any) => a.startTime.localeCompare(b.startTime));
+      const placedOn = (d: string) => lessonsOn(d).filter((p: any) => p.subjectId || p.courseId || p.optionBlockId).length;
+      // A shorter day (e.g. Friday) has fewer slots
+      const runs = (p: { days?: string[] }, d: string) => !p.days?.length || p.days.includes(d);
+      const slotsOn = (d: string) => lessonSlots.filter((s) => runs(s, d));
+      if (days.some((d) => placedOn(d) > slotsOn(d).length)) {
+        skipped.push(label);
+        continue;
+      }
+      const owner = { classId: first.classId, classArmId: first.classArmId, termId: term.id };
+      const data: any[] = [];
+      for (const d of days) {
+        // Keep placed lessons in order; if the day got shorter, drop free lessons first
+        let lessons = lessonsOn(d);
+        const daySlots = slotsOn(d);
+        const levelId: string | undefined = first.classArm?.classLevelId;
+        const anchorKey = (p: any) => `${levelId}|${d}|${p.optionBlockId}|${p.startTime}`;
+        // Blocks a sibling arm already placed go to that same slot
+        const pinned = new Map<number, any>();
+        if (levelId) {
+          for (const p of lessons) {
+            const at = p.optionBlockId ? blockAnchors.get(anchorKey(p)) : undefined;
+            if (at !== undefined && at < daySlots.length && !pinned.has(at)) pinned.set(at, p);
+          }
+        }
+        let rest = lessons.filter((p: any) => ![...pinned.values()].includes(p));
+        while (rest.length + pinned.size > daySlots.length) {
+          const i = rest.findIndex((p: any) => !p.subjectId && !p.courseId && !p.optionBlockId);
+          if (i < 0) break;
+          rest = rest.filter((_: any, j: number) => j !== i);
+        }
+        const placed: any[] = [];
+        for (let i = 0, r = 0; i < daySlots.length; i++) placed.push(pinned.has(i) ? pinned.get(i) : rest[r++]);
+        lessons = placed;
+        daySlots.forEach((slot, i) => {
+          const old = lessons[i];
+          if (old?.optionBlockId && levelId) {
+            const k = anchorKey(old);
+            if (!blockAnchors.has(k)) blockAnchors.set(k, i);
+            // The block's group teachers are busy at this new time
+            const once = `${old.optionBlockId}|${d}|${slot.startTime}`;
+            if (!blockTeachersPlaced.has(once)) {
+              blockTeachersPlaced.add(once);
+              for (const o of old.optionBlock?.options ?? []) if (o.teacherId) used.add(`${o.teacherId}|${d}|${slot.startTime}`);
+            }
+          }
+          let teacherId: string | null = old?.teacherId ?? null;
+          const key = `${teacherId}|${d}|${slot.startTime}`;
+          if (teacherId && used.has(key)) teacherId = null;
+          if (teacherId) used.add(key);
+          data.push({
+            ...owner, dayOfWeek: d, startTime: slot.startTime, endTime: slot.endTime, type: PeriodType.LESSON,
+            subjectId: old?.subjectId ?? null, courseId: old?.courseId ?? null, teacherId, roomId: old?.roomId ?? null,
+            optionBlockId: old?.optionBlockId ?? null,
+          });
+        });
+        for (const o of others.filter((o) => runs(o, d))) {
+          data.push({ ...owner, dayOfWeek: d, startTime: o.startTime, endTime: o.endTime, type: o.type });
+        }
+      }
+      const where = first.classArmId
+        ? { termId: term.id, classArmId: first.classArmId }
+        : { termId: term.id, classId: first.classId };
+      ops.push((this.prisma as any).timetablePeriod.deleteMany({ where }));
+      ops.push((this.prisma as any).timetablePeriod.createMany({ data }));
+      notices.push({ classId: first.classId, classArmId: first.classArmId, label, before: list, after: data });
+      moved++;
+    }
+    if (ops.length) await this.prisma.$transaction(ops);
+    this.announceChanges(schoolId, term, notices, 'retime');
+    return { moved, skipped };
+  }
+
+  /** Lessons in `periods` whose teacher already teaches another class at an overlapping time. */
+  private async findTeacherClashes(
+    termId: string,
+    ownClass: { classArmId?: string; classId?: string },
+    periods: Array<{ dayOfWeek: string; startTime: string; endTime: string; type: string; teacherId: string | null; optionBlockId?: string | null }>,
+  ): Promise<string[]> {
+    // A block lesson puts every option's teacher in a room at that time
+    const blockIds = [...new Set(periods.map((p) => p.optionBlockId).filter((b): b is string => !!b))];
+    const blockTeachers = new Map<string, string[]>();
+    if (blockIds.length) {
+      const opts = await this.prisma.optionBlockOption.findMany({
+        where: { blockId: { in: blockIds }, teacherId: { not: null } },
+        select: { blockId: true, teacherId: true },
+      });
+      for (const o of opts) blockTeachers.set(o.blockId, [...(blockTeachers.get(o.blockId) ?? []), o.teacherId!]);
+    }
+    const lessons = periods
+      .filter((p) => p.type === PeriodType.LESSON)
+      .flatMap((p) =>
+        p.optionBlockId
+          ? (blockTeachers.get(p.optionBlockId) ?? []).map((teacherId) => ({ ...p, teacherId }))
+          : p.teacherId ? [p] : [],
+      );
+    const teacherIds = [...new Set(lessons.map((p) => p.teacherId as string))];
+    if (teacherIds.length === 0) return [];
+    const rows = await (this.prisma as any).timetablePeriod.findMany({
+      where: {
+        termId,
+        type: PeriodType.LESSON,
+        OR: [
+          { teacherId: { in: teacherIds }, OR: [{ subjectId: { not: null } }, { courseId: { not: null } }] },
+          { optionBlock: { options: { some: { teacherId: { in: teacherIds } } } } },
+        ],
+      },
+      select: {
+        teacherId: true,
+        optionBlockId: true,
+        optionBlock: { select: { options: { select: { teacherId: true } } } },
+        classArmId: true,
+        classId: true,
+        dayOfWeek: true,
+        startTime: true,
+        endTime: true,
+        teacher: { select: { firstName: true, lastName: true } },
+        classArm: { select: { name: true, classLevel: { select: { name: true } } } },
+        class: { select: { name: true } },
+      },
+    });
+    // Block rows stand for each of their option teachers
+    const others = rows.flatMap((o: any) =>
+      o.optionBlockId
+        ? (o.optionBlock?.options ?? []).filter((x: any) => x.teacherId).map((x: any) => ({ ...o, teacherId: x.teacherId, teacher: null }))
+        : [o],
+    );
+    const isOwn = (o: any) =>
+      ownClass.classArmId ? o.classArmId === ownClass.classArmId : !!ownClass.classId && o.classId === ownClass.classId;
+    const elsewhere = others.filter((o: any) => !isOwn(o));
+    const out: string[] = [];
+    for (const p of lessons) {
+      const hit = elsewhere.find(
+        (o: any) =>
+          o.teacherId === p.teacherId && o.dayOfWeek === p.dayOfWeek && o.startTime < p.endTime && o.endTime > p.startTime &&
+          // The same block in a sibling arm is the same lesson, not a clash
+          !(p.optionBlockId && o.optionBlockId === p.optionBlockId && o.startTime === p.startTime),
+      );
+      if (!hit) continue;
+      const who = hit.teacher ? `${hit.teacher.firstName} ${hit.teacher.lastName}`.trim() : 'An option block teacher';
+      const where = hit.classArm ? `${hit.classArm.classLevel?.name ?? ''} ${hit.classArm.name}`.trim() : hit.class?.name ?? 'another class';
+      const day = p.dayOfWeek.charAt(0) + p.dayOfWeek.slice(1, 3).toLowerCase();
+      out.push(`${who} teaches ${where} on ${day} at ${hit.startTime}`);
+    }
+    return out;
   }
 
   /**
@@ -1182,21 +1611,19 @@ export class TimetableService {
       return null;
     }
 
-    // Build where clause for conflict detection
+    // A teacher or room is double-booked when another class has them at an overlapping
+    // time the same day this term. Look across every class (the term belongs to one
+    // school), and only at periods that use this teacher or room.
     const where: any = {
       termId: dto.termId,
       dayOfWeek: dto.dayOfWeek,
       type: PeriodType.LESSON,
       ...(excludePeriodId && { id: { not: excludePeriodId } }),
+      OR: [
+        ...(dto.teacherId ? [{ teacherId: dto.teacherId }] : []),
+        ...(dto.roomId ? [{ roomId: dto.roomId }] : []),
+      ],
     };
-
-    // If classId is provided, check conflicts for that class
-    // If classArmId is provided, check conflicts for that class arm
-    if (dto.classId) {
-      where.classId = dto.classId;
-    } else if (dto.classArmId) {
-      where.classArmId = dto.classArmId;
-    }
 
     // Get all periods for the same day and term
     const allPeriods = await this.timetablePeriodModel.findMany({
@@ -1213,11 +1640,13 @@ export class TimetableService {
       },
     });
 
-    // Filter for overlapping time periods
-    const overlappingPeriods = allPeriods.filter((period: any) => {
-      // Periods overlap if: startTime < dto.endTime AND endTime > dto.startTime
-      return period.startTime < dto.endTime && period.endTime > dto.startTime;
-    });
+    // Overlapping in time, and in another class (its own class's lessons are not a clash).
+    // Filtered here rather than with NOT in SQL, which would also drop rows with a null column.
+    const ownClass = (p: any) =>
+      dto.classArmId ? p.classArmId === dto.classArmId : !!dto.classId && p.classId === dto.classId;
+    const overlappingPeriods = allPeriods.filter((period: any) =>
+      !ownClass(period) && period.startTime < dto.endTime && period.endTime > dto.startTime,
+    );
 
     // Check teacher conflict
     if (dto.teacherId) {
@@ -1303,6 +1732,38 @@ export class TimetableService {
    * Get current activities for multiple entities (staff or students)
    */
 
+  /** Show a student the option they take in each block (their own choice, else their arm's track). */
+  private async personaliseBlocks(
+    periods: TimetablePeriodDto[],
+    studentId: string,
+    classArmId: string,
+    termId: string,
+  ): Promise<TimetablePeriodDto[]> {
+    if (!periods.some((p) => p.optionBlockId)) return periods;
+    const [term, arm] = await Promise.all([
+      this.prisma.term.findUnique({ where: { id: termId }, select: { academicSessionId: true } }),
+      this.prisma.classArm.findUnique({ where: { id: classArmId }, select: { track: { select: { subjectIds: true } } } }),
+    ]);
+    const own = term
+      ? await this.prisma.studentSubjectChoice.findMany({
+          where: { studentId, academicSessionId: term.academicSessionId },
+          select: { subjectId: true },
+        })
+      : [];
+    const takes = new Set(own.length ? own.map((c) => c.subjectId) : arm?.track?.subjectIds ?? []);
+    return periods.map((p) => {
+      const mine = p.blockOptions?.find((o) => takes.has(o.subjectId));
+      if (!mine) return p;
+      return {
+        ...p,
+        subjectId: mine.subjectId,
+        subjectName: mine.subjectName,
+        teacherId: mine.teacherId ?? undefined,
+        teacherName: mine.teacherName ?? undefined,
+      };
+    });
+  }
+
   private mapToPeriodDto(period: any): TimetablePeriodDto {
     const dto: TimetablePeriodDto = {
       id: period.id,
@@ -1339,6 +1800,17 @@ export class TimetableService {
       createdAt: period.createdAt,
     };
 
+    if (period.optionBlock) {
+      dto.optionBlockId = period.optionBlock.id;
+      dto.subjectName = period.optionBlock.name;
+      dto.blockOptions = period.optionBlock.options.map((o: any) => ({
+        subjectId: o.subjectId,
+        subjectName: o.subject.name,
+        teacherId: o.teacherId,
+        teacherName: o.teacher ? `${o.teacher.firstName} ${o.teacher.lastName}` : null,
+      }));
+    }
+
     // Add optional fields if they exist
     if (period.hasConflict !== undefined) {
       (dto as any).hasConflict = period.hasConflict;
@@ -1354,6 +1826,102 @@ export class TimetableService {
     }
 
     return dto;
+  }
+
+  /**
+   * Tell the teachers and students whose week changed, after the save, without slowing it.
+   * Only for the term that is running: drafting next term's timetables stays quiet.
+   */
+  announceChanges(
+    schoolId: string,
+    term: { id: string; status: string },
+    changes: ClassChange[],
+    reason: ChangeReason,
+  ): void {
+    if (term.status !== 'ACTIVE' || changes.length === 0) return;
+    void (async () => {
+      try {
+        const subjectIds = new Set<string>();
+        const classIds = new Set<string>();
+        const armIds = new Set<string>();
+        const blockIds = new Set<string>();
+        // A block lesson reads as its own "subject" (block:<id>), named after the block
+        for (const c of changes) {
+          for (const r of [...c.before, ...c.after] as any[]) {
+            if (r.optionBlockId && !r.subjectId) {
+              r.subjectId = `block:${r.optionBlockId}`;
+              blockIds.add(r.optionBlockId);
+            }
+          }
+        }
+        for (const c of changes) {
+          if (c.classArmId) armIds.add(c.classArmId);
+          else if (c.classId) classIds.add(c.classId);
+          for (const r of [...c.before, ...c.after]) {
+            if (r.subjectId && !r.subjectId.startsWith('block:')) subjectIds.add(r.subjectId);
+            if (r.courseId) classIds.add(r.courseId);
+          }
+        }
+        const [subjects, classes, arms, blocks] = await Promise.all([
+          subjectIds.size ? this.prisma.subject.findMany({ where: { id: { in: [...subjectIds] } }, select: { id: true, name: true } }) : [],
+          classIds.size ? this.prisma.class.findMany({ where: { id: { in: [...classIds] } }, select: { id: true, name: true } }) : [],
+          armIds.size
+            ? this.prisma.classArm.findMany({ where: { id: { in: [...armIds] } }, select: { id: true, name: true, classLevel: { select: { name: true } } } })
+            : [],
+          blockIds.size
+            ? this.prisma.optionBlock.findMany({
+                where: { id: { in: [...blockIds] } },
+                select: { id: true, name: true, options: { select: { subject: { select: { name: true } } } } },
+              })
+            : [],
+        ]);
+        const names = new Map<string, string>([...subjects, ...classes].map((x: any): [string, string] => [x.id, x.name]));
+        for (const b of blocks as any[]) {
+          const opts = b.options.map((o: any) => o.subject.name).join(', ');
+          names.set(`block:${b.id}`, opts ? `${b.name} (${opts})` : b.name);
+        }
+        const armLabel = new Map<string, string>(arms.map((a: any): [string, string] => [a.id, `${a.classLevel?.name ?? ''} ${a.name}`.trim()]));
+        for (const c of changes) {
+          if (!c.label) c.label = (c.classArmId ? armLabel.get(c.classArmId) : names.get(c.classId ?? '')) ?? 'Your class';
+        }
+        const notices = buildTimetableNotices(changes, (id) => names.get(id) ?? 'a lesson', reason);
+        if (notices.teachers.length === 0 && notices.classes.length === 0) return;
+
+        const [teacherUsers, studentLists] = await Promise.all([
+          notices.teachers.length
+            ? this.prisma.teacher.findMany({
+                where: { id: { in: notices.teachers.map((t) => t.teacherId) } },
+                select: { id: true, userId: true },
+              })
+            : [],
+          Promise.all(
+            notices.classes.map((c) =>
+              this.notificationInbox.getStudentUserIdsInClass({
+                schoolId,
+                classId: c.classArmId ? undefined : c.classId || undefined,
+                classArmId: c.classArmId || undefined,
+              }),
+            ),
+          ),
+        ]);
+        const userOf = new Map<string, string | null>(teacherUsers.map((t: any): [string, string | null] => [t.id, t.userId ?? null]));
+        await this.notificationInbox.createAndFanOut([
+          ...notices.teachers.flatMap((t) => {
+            const userId = userOf.get(t.teacherId);
+            return userId
+              ? [{ userId, schoolId, role: 'TEACHER', type: 'TIMETABLE_UPDATED', title: t.title, body: t.body, link: '/dashboard/teacher/timetables' }]
+              : [];
+          }),
+          ...notices.classes.flatMap((c, i) =>
+            studentLists[i].map((userId) => ({
+              userId, schoolId, role: 'STUDENT', type: 'TIMETABLE_UPDATED', title: c.title, body: c.body, link: '/dashboard/student/timetables',
+            })),
+          ),
+        ]);
+      } catch (err: any) {
+        this.logger.warn(`Timetable notices failed: ${err?.message || err}`);
+      }
+    })();
   }
 
   private async notifyTimetableChange(

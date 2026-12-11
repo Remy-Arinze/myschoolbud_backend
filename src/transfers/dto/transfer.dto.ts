@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, IsOptional, IsEnum } from 'class-validator';
+import { IsString, IsOptional, IsEnum, MaxLength, MinLength } from 'class-validator';
 import { TransferStatus } from '@prisma/client';
 
 export class GenerateTacDto {
@@ -11,6 +11,17 @@ export class GenerateTacDto {
   @IsOptional()
   @IsString()
   reason?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Required when the student has unpaid clearance-relevant fees and the school gate is WARN. ' +
+      'Recorded for the sending school only; never shown to the receiving school (ADR-025).',
+  })
+  @IsOptional()
+  @IsString()
+  @MinLength(5)
+  @MaxLength(500)
+  financeOverrideReason?: string;
 }
 
 export class InitiateTransferDto {

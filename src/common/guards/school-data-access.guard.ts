@@ -84,7 +84,12 @@ export class SchoolDataAccessGuard implements CanActivate {
     }
 
     // ✅ Verify the schoolId in JWT is valid for this user
-    const isValidSchool = await this.verifyUserSchoolAccess(user.id, userSchoolId, user.role);
+    // The JWT strategy loaded this user's admin profiles moments ago, in this same request.
+    const loadedAdmins = (user as { schoolAdmins?: Array<{ schoolId: string }> }).schoolAdmins;
+    const isValidSchool =
+      user.role === 'SCHOOL_ADMIN' && Array.isArray(loadedAdmins) && loadedAdmins.some((a) => a.schoolId === userSchoolId)
+        ? true
+        : await this.verifyUserSchoolAccess(user.id, userSchoolId, user.role);
     if (!isValidSchool) {
       throw new ForbiddenException('Invalid school context');
     }

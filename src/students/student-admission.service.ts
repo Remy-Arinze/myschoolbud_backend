@@ -11,6 +11,14 @@ import { SubmitAdmissionApplicationDto, ApproveAdmissionApplicationDto } from '.
 import { NotificationService } from '../notification/notification.service';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
 
+/** Store MALE / FEMALE; anything else (blank, "UNSPECIFIED") is left unrecorded. */
+export function normalizeGender(value?: string | null): 'MALE' | 'FEMALE' | null {
+  const v = (value || '').trim().toUpperCase();
+  if (v === 'MALE' || v === 'M' || v === 'BOY') return 'MALE';
+  if (v === 'FEMALE' || v === 'F' || v === 'GIRL') return 'FEMALE';
+  return null;
+}
+
 @Injectable()
 export class StudentAdmissionService {
   constructor(
@@ -30,246 +38,208 @@ export class StudentAdmissionService {
    * If new, creates student account and sends email with public ID
    */
   async addStudent(schoolId: string, studentData: AddStudentDto): Promise<any> {
-    // Validate school exists
-    const school = await this.schoolRepository.findById(schoolId);
-    if (!school) {
-      throw new BadRequestException('School not found');
-    }
-
-    // Check student limit based on subscription tier
-    const studentLimit = await this.subscriptionsService.checkStudentLimit(school.id);
-    if (!studentLimit.canAdd) {
-      throw new ForbiddenException(studentLimit.message);
-    }
-
-    // Check if student email exists globally (in entire Agora system)
-    if (studentData.email) {
-      const existingUser = await this.prisma.user.findUnique({
-        where: { email: studentData.email },
-        include: {
-          studentProfile: true,
-        },
-      });
-
-      if (existingUser && existingUser.studentProfile) {
-        // Student already exists in Agora system
-        throw new ConflictException(
-          `A student with email ${studentData.email} already exists in the Myschoolbud system. ` +
-          `Please initiate a transfer instead of creating a new admission.`
-        );
-      }
-    }
-
-    // Validate required fields
+    // Cheap checks first: no database needed to reject an incomplete form.
     if (!studentData.firstName || !studentData.lastName || !studentData.dateOfBirth) {
       throw new BadRequestException('First name, last name, and date of birth are required');
     }
-
     if (!studentData.parentName || !studentData.parentPhone) {
       throw new BadRequestException('Parent/Guardian name and phone are required');
     }
 
-    const defaultPassword = await generateSecurePasswordHash();
+    // Everything that only needs the school id, in one round instead of one after another.
+    const [school, studentLimit, existingUser, defaultPassword, academicYear] = await Promise.all([
+      this.schoolRepository.findById(schoolId),
+      this.subscriptionsService.checkStudentLimit(schoolId),
+      studentData.email
+        ? this.prisma.user.findUnique({
+            where: { email: studentData.email },
+            select: { studentProfile: { select: { id: true } } },
+          })
+        : Promise.resolve(null),
+      generateSecurePasswordHash(),
+      studentData.academicYear
+        ? Promise.resolve(studentData.academicYear)
+        : this.resolveAdmissionYear(schoolId, studentData.classArmId),
+    ]);
+    if (!school) {
+      throw new BadRequestException('School not found');
+    }
+    if (!studentLimit.canAdd) {
+      throw new ForbiddenException(studentLimit.message);
+    }
+    if (existingUser?.studentProfile) {
+      // Student already exists in Agora system
+      throw new ConflictException(
+        `A student with email ${studentData.email} already exists in the Myschoolbud system. ` +
+        `Please initiate a transfer instead of creating a new admission.`
+      );
+    }
 
-    // Generate student UID (admission number) and public ID
-    const studentUid = await this.idGenerator.generateStudentId(school.name);
-    const publicId = await this.idGenerator.generatePublicId(school.name, 'student');
+    if (!studentData.classArmId && !studentData.classLevel) {
+      throw new BadRequestException('Either classArmId or classLevel must be provided');
+    }
 
-    // Determine academic year if not provided
-    const academicYear = studentData.academicYear || this.getCurrentAcademicYear();
-
-    // Create user, student, parent, and enrollment in transaction
-    const result = await this.prisma.$transaction(async (tx) => {
-      try {
-        // Find or create parent record (no User account needed)
-        // Check if parent already exists by phone
-        let parentProfile = await tx.parent.findFirst({
-          where: { phone: studentData.parentPhone },
-        });
-
-        if (!parentProfile) {
-          // Create parent profile without User account
-          parentProfile = await tx.parent.create({
-            data: {
-              firstName: studentData.parentName.split(' ')[0] || studentData.parentName,
-              lastName: studentData.parentName.split(' ').slice(1).join(' ') || '',
-              phone: studentData.parentPhone,
-              email: studentData.parentEmail || null,
-              relationship: studentData.parentRelationship,
-              userId: null, // No User account for parents
-            },
-          });
-        }
-
-        // Create student user
-        const studentUser = await tx.user.create({
-          data: {
-            email: studentData.email || null,
-            phone: studentData.phone,
-            passwordHash: defaultPassword,
-            accountStatus: 'SHADOW', // User needs to activate via email
-            role: 'STUDENT',
-          },
-        });
-
-        // Create student profile
-        const newStudent = await tx.student.create({
-          data: {
-            uid: studentUid,
-            publicId: publicId,
-            firstName: studentData.firstName,
-            middleName: studentData.middleName || null,
-            lastName: studentData.lastName,
-            dateOfBirth: new Date(studentData.dateOfBirth),
-            profileImage: studentData.profileImage || null,
-            nationality: studentData.nationality || null,
-            state: studentData.state || null,
-            userId: studentUser.id,
-          },
-          include: {
-            user: true,
-          },
-        });
-
-        // Link parent to student
-        await tx.studentGuardian.create({
-          data: {
-            studentId: newStudent.id,
-            parentId: parentProfile.id,
-            relationship: studentData.parentRelationship,
-            isPrimary: true,
-          },
-        });
-
-        // Find active term to link enrollment to
-        const activeTerm = await tx.term.findFirst({
-          where: {
-            status: TermStatus.ACTIVE,
-            academicSession: {
-              schoolId: school.id,
-              status: SessionStatus.ACTIVE,
-            },
-          },
-          orderBy: {
-            number: 'desc',
-          },
-        });
-
-        // Handle ClassArm enrollment (for PRIMARY/SECONDARY schools using ClassArms)
-        let enrollmentClassLevel = studentData.classLevel;
-        let enrollmentClassArmId: string | null = null;
-        let enrollmentClassId: string | null = null;
-
-        if (studentData.classArmId) {
-          // Validate ClassArm exists and belongs to school
-          const classArm = await tx.classArm.findUnique({
+    // Second round, all reads: the IDs, where the student goes, the parent, and the running terms.
+    const [studentUid, publicId, classArm, matchingClass, existingParent, activeTerms] = await Promise.all([
+      this.idGenerator.generateStudentId(school.name),
+      this.idGenerator.generatePublicId(school.name, 'student'),
+      studentData.classArmId
+        ? this.prisma.classArm.findUnique({
             where: { id: studentData.classArmId },
-            include: {
-              classLevel: true,
+            select: {
+              id: true,
+              name: true,
+              capacity: true,
+              classLevel: { select: { name: true, schoolId: true, type: true } },
+              _count: { select: { enrollments: { where: { isActive: true, academicYear } } } },
             },
-          });
-
-          if (!classArm || classArm.classLevel.schoolId !== school.id) {
-            throw new BadRequestException('ClassArm not found or does not belong to this school');
-          }
-
-          // Validate capacity if set
-          if (classArm.capacity !== null) {
-            const currentEnrollments = await tx.enrollment.count({
-              where: {
-                classArmId: classArm.id,
-                isActive: true,
-                academicYear,
-              },
-            });
-
-            if (currentEnrollments >= classArm.capacity) {
-              throw new BadRequestException(
-                `ClassArm "${classArm.name}" is at full capacity (${classArm.capacity} students)`
-              );
-            }
-          }
-
-          enrollmentClassArmId = classArm.id;
-          enrollmentClassLevel = classArm.classLevel.name; // Auto-populate from ClassArm's ClassLevel
-        } else if (studentData.classLevel) {
-          // Fallback to Class (for schools without ClassArms or TERTIARY - backward compatibility)
-          // Try to find a matching Class
-          const matchingClass = await tx.class.findFirst({
+          })
+        : Promise.resolve(null),
+      !studentData.classArmId && studentData.classLevel
+        ? this.prisma.class.findFirst({
             where: {
               schoolId: school.id,
-              academicYear: academicYear,
+              academicYear,
               OR: [{ name: studentData.classLevel }, { classLevel: studentData.classLevel }],
               isActive: true,
             },
-          });
+            select: { id: true, type: true },
+          })
+        : Promise.resolve(null),
+      this.prisma.parent.findFirst({ where: { phone: studentData.parentPhone }, select: { id: true } }),
+      this.prisma.term.findMany({
+        where: {
+          status: TermStatus.ACTIVE,
+          academicSession: { schoolId: school.id, status: SessionStatus.ACTIVE },
+        },
+        orderBy: { number: 'desc' },
+        select: { id: true, academicSession: { select: { schoolType: true } } },
+      }),
+    ]);
 
-          if (matchingClass) {
-            enrollmentClassId = matchingClass.id;
-          }
-          // If no matching class found, enrollment will be created with just classLevel (backward compatibility)
-        } else {
-          throw new BadRequestException('Either classArmId or classLevel must be provided');
-        }
-
-        // Create enrollment with term link
-        // enrollmentClassLevel is guaranteed to be defined at this point due to validation above
-        if (!enrollmentClassLevel) {
-          throw new BadRequestException('Class level is required for enrollment');
-        }
-
-        await tx.enrollment.create({
-          data: {
-            studentId: newStudent.id,
-            schoolId: school.id,
-            classArmId: enrollmentClassArmId,
-            classId: enrollmentClassId,
-            classLevel: enrollmentClassLevel,
-            academicYear: academicYear,
-            isActive: true,
-            termId: activeTerm?.id || null, // Link to active term if exists
-          },
-        });
-
-        return { student: newStudent, user: studentUser, publicId };
-      } catch (error: any) {
-        if (error.code === 'P2002') {
-          const target = error.meta?.target;
-          if (Array.isArray(target) && target.includes('email')) {
-            throw new ConflictException(`User with email ${studentData.email} already exists`);
-          }
-          if (Array.isArray(target) && target.includes('phone')) {
-            throw new ConflictException(
-              `User with phone number ${studentData.phone} already exists`
-            );
-          }
-          if (Array.isArray(target) && target.includes('publicId')) {
-            throw new ConflictException('Public ID conflict. Please try again.');
-          }
-          if (Array.isArray(target) && target.includes('uid')) {
-            throw new ConflictException('Student ID (UID) conflict. Please try again.');
-          }
-        }
-        throw error;
+    // Placement: a class arm (PRIMARY/SECONDARY) or, for older setups, a class or bare level name.
+    let enrollmentClassLevel = studentData.classLevel;
+    let enrollmentClassArmId: string | null = null;
+    let enrollmentClassId: string | null = null;
+    let section: string | null = null;
+    if (studentData.classArmId) {
+      if (!classArm || classArm.classLevel.schoolId !== school.id) {
+        throw new BadRequestException('ClassArm not found or does not belong to this school');
       }
-    });
-
-    // Send password reset email with public ID (outside transaction)
-    if (studentData.email) {
-      try {
-        await this.authService.sendPasswordResetForNewUser(
-          result.user.id,
-          studentData.email,
-          `${studentData.firstName} ${studentData.lastName}`,
-          'Student',
-          result.publicId,
-          school.name,
-          result.student.uid
+      if (classArm.capacity !== null && classArm._count.enrollments >= classArm.capacity) {
+        throw new BadRequestException(
+          `ClassArm "${classArm.name}" is at full capacity (${classArm.capacity} students)`
         );
-      } catch (error) {
-        console.error('Failed to send password reset email to student:', error);
-        // Don't throw - student is created, email failure is non-critical
       }
+      enrollmentClassArmId = classArm.id;
+      enrollmentClassLevel = classArm.classLevel.name;
+      section = classArm.classLevel.type ?? null;
+    } else if (matchingClass) {
+      enrollmentClassId = matchingClass.id;
+      section = (matchingClass as any).type ?? null;
+    }
+    if (!enrollmentClassLevel) {
+      throw new BadRequestException('Class level is required for enrollment');
+    }
+    // The running term of the student's own section (a mixed school runs one per section).
+    const activeTerm = section ? activeTerms.find((t) => t.academicSession.schoolType === section) : activeTerms[0];
+
+    // One nested create: user, student, guardian link and enrollment land together or not at all.
+    const [firstName, ...rest] = studentData.parentName.trim().split(/\s+/);
+    let newStudent;
+    try {
+      newStudent = await this.prisma.student.create({
+        data: {
+          uid: studentUid,
+          publicId,
+          firstName: studentData.firstName,
+          middleName: studentData.middleName || null,
+          lastName: studentData.lastName,
+          gender: normalizeGender(studentData.gender),
+          dateOfBirth: new Date(studentData.dateOfBirth),
+          profileImage: studentData.profileImage || null,
+          nationality: studentData.nationality || null,
+          state: studentData.state || null,
+          user: {
+            create: {
+              email: studentData.email || null,
+              phone: studentData.phone,
+              passwordHash: defaultPassword,
+              accountStatus: 'SHADOW', // User needs to activate via email
+              role: 'STUDENT',
+            },
+          },
+          guardians: {
+            create: {
+              relationship: studentData.parentRelationship,
+              isPrimary: true,
+              parent: existingParent
+                ? { connect: { id: existingParent.id } }
+                : {
+                    create: {
+                      firstName: firstName || studentData.parentName,
+                      lastName: rest.join(' '),
+                      phone: studentData.parentPhone,
+                      email: studentData.parentEmail || null,
+                      relationship: studentData.parentRelationship,
+                      userId: null, // No User account for parents
+                    },
+                  },
+            },
+          },
+          enrollments: {
+            create: {
+              schoolId: school.id,
+              classArmId: enrollmentClassArmId,
+              classId: enrollmentClassId,
+              classLevel: enrollmentClassLevel,
+              academicYear,
+              isActive: true,
+              termId: activeTerm?.id || null,
+            },
+          },
+        },
+        include: { user: true },
+      });
+    } catch (error: any) {
+      if (error.code === 'P2002') {
+        const target = error.meta?.target;
+        if (Array.isArray(target) && target.includes('email')) {
+          throw new ConflictException(`User with email ${studentData.email} already exists`);
+        }
+        if (Array.isArray(target) && target.includes('phone')) {
+          throw new ConflictException(`User with phone number ${studentData.phone} already exists`);
+        }
+        if (Array.isArray(target) && target.includes('publicId')) {
+          throw new ConflictException('Public ID conflict. Please try again.');
+        }
+        if (Array.isArray(target) && target.includes('uid')) {
+          throw new ConflictException('Student ID (UID) conflict. Please try again.');
+        }
+      }
+      throw error;
+    }
+    const result = { student: newStudent, user: newStudent.user, publicId };
+
+    // Welcome email with the public ID: sent after we answer, so the admin doesn't wait on the mail provider.
+    if (studentData.email) {
+      const email = studentData.email;
+      void Promise.resolve().then(async () => {
+        try {
+          await this.authService.sendPasswordResetForNewUser(
+            result.user.id,
+            email,
+            `${studentData.firstName} ${studentData.lastName}`,
+            'Student',
+            result.publicId,
+            school.name,
+            result.student.uid
+          );
+        } catch (error) {
+          console.error('Failed to send password reset email to student:', error);
+          // Don't throw - student is created, email failure is non-critical
+        }
+      });
     }
 
     return {
@@ -512,6 +482,23 @@ export class StudentAdmissionService {
     }
 
     return rejected;
+  }
+
+  /**
+   * The academic year a new student joins: their arm's year, else the school's running session,
+   * else the calendar guess.
+   */
+  private async resolveAdmissionYear(schoolId: string, classArmId?: string | null): Promise<string> {
+    if (classArmId) {
+      const arm = await this.prisma.classArm.findUnique({ where: { id: classArmId }, select: { academicYear: true } });
+      if (arm?.academicYear) return arm.academicYear;
+    }
+    const session = await this.prisma.academicSession.findFirst({
+      where: { schoolId, status: SessionStatus.ACTIVE },
+      orderBy: { createdAt: 'desc' },
+      select: { name: true },
+    });
+    return session?.name || this.getCurrentAcademicYear();
   }
 
   /**

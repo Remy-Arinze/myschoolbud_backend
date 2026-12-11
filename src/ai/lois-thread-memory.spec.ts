@@ -115,6 +115,11 @@ describe('capability intent', () => {
   it('does not match who owes fees', () => {
     expect(isCapabilityIntent('Who still owes school fees?')).toBe(false);
   });
+
+  it('treats staffing-need and overload questions as reports, not hiring', () => {
+    expect(isCapabilityIntent('Do we need to hire more staff?')).toBe(false);
+    expect(isCapabilityIntent('Which teachers are overloaded? Should we hire staff?')).toBe(false);
+  });
 });
 
 describe('selectCodedDesks with memory', () => {

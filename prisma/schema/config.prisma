@@ -1,6 +1,6 @@
 generator client {
   provider        = "prisma-client-js"
-  previewFeatures = ["prismaSchemaFolder"]
+  previewFeatures = ["prismaSchemaFolder", "relationJoins"]
   // Add the line below!
   binaryTargets   = ["native", "linux-musl-openssl-3.0.x"]
 }

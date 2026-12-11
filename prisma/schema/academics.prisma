@@ -59,7 +59,9 @@ model AcademicSession {
   terms         Term[]
   enrollments   Enrollment[]
   classTeachers ClassTeacher[] // NEW: Teacher assignments scoped to this session
+  feeStructures FeeStructure[]
 
+  studentSubjectChoices StudentSubjectChoice[]
   @@unique([schoolId, name, schoolType])
   @@index([schoolId])
   @@index([status])
@@ -69,23 +71,25 @@ model AcademicSession {
 }
 
 model Term {
-  id                String     @id @default(cuid())
-  name              String // e.g., "1st Term", "2nd Term", "3rd Term"
-  number            Int // 1, 2, or 3
-  startDate         DateTime
-  endDate           DateTime
-  halfTermStart     DateTime? // Optional half-term / mid-term break start
-  halfTermEnd       DateTime? // Optional half-term / mid-term break end
-  midtermStart      DateTime? // Midterm assessment window start
-  midtermEnd        DateTime? // Midterm assessment window end
-  examStart         DateTime? // End-of-term exam window start
-  examEnd           DateTime? // End-of-term exam window end
+  id                       String     @id @default(cuid())
+  name                     String // e.g., "1st Term", "2nd Term", "3rd Term"
+  number                   Int // 1, 2, or 3
+  startDate                DateTime
+  endDate                  DateTime
+  halfTermStart            DateTime? // Optional half-term / mid-term break start
+  halfTermEnd              DateTime? // Optional half-term / mid-term break end
+  midtermStart             DateTime? // Midterm assessment window start
+  midtermEnd               DateTime? // Midterm assessment window end
+  examStart                DateTime? // End-of-term exam window start
+  examEnd                  DateTime? // End-of-term exam window end
   examTimetablePublishedAt DateTime? // Admin published per-subject exam schedule
   examTimetablePublishedBy String?
-  status            TermStatus @default(DRAFT)
-  academicSessionId String
-  createdAt         DateTime   @default(now())
-  updatedAt         DateTime   @updatedAt
+  status                   TermStatus @default(DRAFT)
+  /// Set when an admin ends the term: it stays ACTIVE (and can be undone) until this time, then locks as COMPLETED.
+  endingAt                 DateTime?
+  academicSessionId        String
+  createdAt                DateTime   @default(now())
+  updatedAt                DateTime   @updatedAt
 
   academicSession     AcademicSession      @relation(fields: [academicSessionId], references: [id], onDelete: Cascade)
   enrollments         Enrollment[]
@@ -96,8 +100,10 @@ model Term {
   assessments         Assessment[]
   examTimetableSlots  ExamTimetableSlot[]
   feeSchedules        FeeSchedule[]
+  feeStructures       FeeStructure[]
 
   @@unique([academicSessionId, number])
+  @@index([endingAt])
   @@index([academicSessionId])
   @@index([status])
   @@index([startDate])
@@ -149,6 +155,8 @@ model ClassLevel {
   schemesOfWork  SchemeOfWork[]
   feeSchedules   FeeSchedule[]
 
+  subjectPlan    SubjectPlanEntry[]
+  optionBlocks   OptionBlock[]
   @@unique([schoolId, code])
   @@index([schoolId])
   @@index([facultyId])
@@ -163,16 +171,19 @@ model ClassArm {
   classLevelId   String
   academicYear   String   @default("2024/2025") // Track which academic year the arm belongs to
   classTeacherId String? // Optional primary class teacher for this arm
+  /// SS track (Science, Arts, Commercial...): the electives its students take by default
+  trackId        String?
   isActive       Boolean  @default(true)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  classLevel         ClassLevel               @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
-  classTeacher       Teacher?                 @relation(fields: [classTeacherId], references: [id], onDelete: SetNull)
+  classLevel         ClassLevel                 @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
+  classTeacher       Teacher?                   @relation(fields: [classTeacherId], references: [id], onDelete: SetNull)
+  track              SubjectTrack?              @relation(fields: [trackId], references: [id], onDelete: SetNull)
   enrollments        Enrollment[]
   timetablePeriods   TimetablePeriod[]
   classTeachers      ClassTeacher[]
-  resources          ClassResource[]          @relation("ClassArmResources")
+  resources          ClassResource[]            @relation("ClassArmResources")
   curriculumProgress CurriculumItemProgress[]
   assessments        Assessment[]
   examTimetableSlots ExamTimetableSlot[]
@@ -196,10 +207,10 @@ model Room {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  school           School            @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  timetablePeriods TimetablePeriod[]
+  school             School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  timetablePeriods   TimetablePeriod[]
   examTimetableSlots ExamTimetableSlot[]
-  events           Event[]
+  events             Event[]
 
   @@unique([schoolId, code])
   @@index([schoolId])

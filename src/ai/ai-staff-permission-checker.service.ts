@@ -29,6 +29,7 @@ const STUDENT_BLOCKED_TOOLS = [
   'get_now_in_class',
   'list_staff',
   'who_teaches',
+  'get_teaching_load',
   'get_attendance_summary',
   'list_fee_debtors',
   'list_admissions',
@@ -47,6 +48,7 @@ const STUDENT_BLOCKED_TOOLS = [
 
 const TEACHER_BLOCKED_TOOLS = [
   'list_lois_insights',
+  'get_teaching_load',
   'list_fee_debtors',
   'list_admissions',
   'propose_timetable',
@@ -145,6 +147,17 @@ export class AiStaffPermissionCheckerService {
       case 'list_staff':
         if (!(await this.schoolAdminHasPermission(id, PermissionResource.STAFF, PermissionType.READ))) {
           throw new ForbiddenException('You need Staff (read) access to list staff.');
+        }
+        return;
+      case 'get_teaching_load':
+        if (
+          !(await this.schoolAdminHasAny(id, [
+            { resource: PermissionResource.SUBJECTS, type: PermissionType.READ },
+            { resource: PermissionResource.TIMETABLES, type: PermissionType.READ },
+            { resource: PermissionResource.STAFF, type: PermissionType.READ },
+          ]))
+        ) {
+          throw new ForbiddenException('You need Subjects, Timetables, or Staff (read) to see teaching loads.');
         }
         return;
       case 'who_teaches':

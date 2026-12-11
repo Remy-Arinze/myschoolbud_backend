@@ -108,10 +108,15 @@ describe('EmailService', () => {
       expect(mockTransporter.sendMail).toHaveBeenCalledWith(
         expect.objectContaining({
           to: email,
-          subject: expect.stringContaining('Myschoolbud verification code'),
+          subject: `${otp} is your Myschoolbud verification code`,
           html: expect.stringContaining(otp),
+          text: expect.stringContaining(`@myschoolbud.com #${otp}`),
         })
       );
+      const mail = mockTransporter.sendMail.mock.calls[0][0];
+      expect(mail.html).toContain('Copy code');
+      expect(mail.html).toContain('OneTimePasscode');
+      expect(mail.headers.Precedence).toBeUndefined();
     });
   });
 

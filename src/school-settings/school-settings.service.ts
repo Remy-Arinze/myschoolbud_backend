@@ -1,3 +1,4 @@
+import { runtimePoliciesCache } from './runtime-policies-cache';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import {
@@ -96,10 +97,29 @@ export class SchoolSettingsService {
     @InjectQueue(VECTOR_QUEUE_NAME) private readonly vectorQueue: Queue,
   ) {}
 
+  /**
+   * Schools whose policy rows are known to exist (or are being created right now).
+   * The rows are created once and never removed, so each school pays for the ten upserts
+   * once per process, not on every settings read: on a remote database those upserts were
+   * filling the connection pool on every page load.
+   */
+  private readonly defaultsEnsured = new Map<string, Promise<void>>();
+
   async ensureDefaults(schoolId: string): Promise<void> {
     if (!schoolId) {
       throw new BadRequestException('School context is required to load settings.');
     }
+    let pending = this.defaultsEnsured.get(schoolId);
+    if (!pending) {
+      pending = this.createDefaults(schoolId);
+      this.defaultsEnsured.set(schoolId, pending);
+      // A failed attempt must be retried next time, not remembered.
+      pending.catch(() => this.defaultsEnsured.delete(schoolId));
+    }
+    return pending;
+  }
+
+  private async createDefaults(schoolId: string): Promise<void> {
     await Promise.all([
       this.prisma.schoolStructureConfig.upsert({
         where: { schoolId },
@@ -345,20 +365,26 @@ export class SchoolSettingsService {
     const { bellScheduleTemplates, ...policy } = dto;
     await this.prisma.timetablePolicy.update({ where: { schoolId }, data: policy });
     if (bellScheduleTemplates?.length) {
+      // One school day per school type: update it in place (and clear any older copies),
+      // so the times a school saves are always the ones its timetables use.
       for (const tpl of bellScheduleTemplates) {
-        if (tpl.id) {
-          await this.prisma.bellScheduleTemplate.update({
-            where: { id: tpl.id },
-            data: { periods: tpl.periods as Prisma.InputJsonValue, isDefault: tpl.isDefault ?? true },
-          });
+        const existing = await this.prisma.bellScheduleTemplate.findMany({
+          where: { schoolId, schoolType: tpl.schoolType },
+          orderBy: { updatedAt: 'desc' },
+          select: { id: true },
+        });
+        const keep = (tpl.id && existing.find((e) => e.id === tpl.id)?.id) || existing[0]?.id;
+        const data = { periods: tpl.periods as unknown as Prisma.InputJsonValue, isDefault: tpl.isDefault ?? true };
+        if (keep) {
+          await this.prisma.$transaction([
+            this.prisma.bellScheduleTemplate.update({ where: { id: keep }, data }),
+            this.prisma.bellScheduleTemplate.deleteMany({
+              where: { schoolId, schoolType: tpl.schoolType, id: { not: keep } },
+            }),
+          ]);
         } else {
           await this.prisma.bellScheduleTemplate.create({
-            data: {
-              schoolId,
-              schoolType: tpl.schoolType,
-              periods: tpl.periods as Prisma.InputJsonValue,
-              isDefault: tpl.isDefault ?? true,
-            },
+            data: { schoolId, schoolType: tpl.schoolType, ...data },
           });
         }
       }
@@ -684,7 +710,13 @@ export class SchoolSettingsService {
 
   /** Non-sensitive policy subset for teacher/student/admin UIs. */
   async getRuntimePolicies(schoolId: string): Promise<RuntimePolicies> {
+    // Defaults first (once per school per process): their upserts count as writes and would
+    // otherwise invalidate the very entry this call is filling.
     await this.ensureDefaults(schoolId);
+    return runtimePoliciesCache.get(schoolId, () => this.loadRuntimePolicies(schoolId));
+  }
+
+  private async loadRuntimePolicies(schoolId: string): Promise<RuntimePolicies> {
     const [school, structure, grading, attendance, timetable, bellScheduleTemplates, assessmentTemplates] =
       await Promise.all([
         this.prisma.school.findUniqueOrThrow({

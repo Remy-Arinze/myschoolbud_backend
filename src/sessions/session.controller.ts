@@ -70,6 +70,33 @@ export class SessionController {
     return ResponseDto.ok(data, 'Students migrated successfully');
   }
 
+  @Get('overview')
+  @RequirePermission(PermissionResource.SESSIONS, PermissionType.READ)
+  @ApiOperation({ summary: "School year page: every section's latest session and terms in one call" })
+  async getYearOverview(
+    @Param('schoolId') schoolId: string,
+    // Set for admins locked to one section (the section scope fills it in): only theirs is returned
+    @Query('schoolType') schoolType?: string,
+  ) {
+    const data = await this.sessionService.getYearOverview(schoolId);
+    if (schoolType) {
+      data.sections = data.sections.filter((s) => s.schoolType === schoolType.toUpperCase());
+    }
+    return ResponseDto.ok(data, 'School year retrieved');
+  }
+
+  @Get('promotion-preview')
+  @RequirePermission(PermissionResource.SESSIONS, PermissionType.READ)
+  @ApiOperation({ summary: 'Who moves to which class if a section starts a new year now' })
+  async getPromotionPreview(
+    @Param('schoolId') schoolId: string,
+    @Query('schoolType') schoolType?: string,
+    @Query('name') name?: string,
+  ) {
+    const data = await this.sessionService.getPromotionPreview(schoolId, schoolType, name ?? '');
+    return ResponseDto.ok(data, 'Promotion preview');
+  }
+
   @Get('active')
   // No permission required - active session is foundational data needed across the dashboard
   @ApiOperation({ summary: 'Get active session and term for the school' })
@@ -161,10 +188,22 @@ export class SessionController {
   })
   async endTerm(
     @Param('schoolId') schoolId: string,
-    @Query('schoolType') schoolType?: string
+    @Query('schoolType') schoolType?: string,
+    @Query('undoHours') undoHours?: string,
   ): Promise<ResponseDto<{ term: TermDto }>> {
-    const data = await this.sessionService.endTerm(schoolId, schoolType);
-    return ResponseDto.ok(data, 'Term ended successfully');
+    const data = await this.sessionService.endTerm(schoolId, schoolType, { undoHours: undoHours ? Number(undoHours) : 0 });
+    return ResponseDto.ok(data, data.term.endingAt ? 'Term will end when the undo window closes' : 'Term ended successfully');
+  }
+
+  @Post('cancel-term-ending')
+  @RequirePermission(PermissionResource.SESSIONS, PermissionType.ADMIN)
+  @ApiOperation({ summary: 'Undo a pending term end before it locks' })
+  async cancelTermEnding(
+    @Param('schoolId') schoolId: string,
+    @Body() body: { termId: string },
+  ): Promise<ResponseDto<{ term: TermDto }>> {
+    const data = await this.sessionService.cancelTermEnding(schoolId, body.termId);
+    return ResponseDto.ok(data, 'Term end undone');
   }
 
   @Post('end-session')

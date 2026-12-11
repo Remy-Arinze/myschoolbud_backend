@@ -60,6 +60,9 @@ model Subject {
   assessments         Assessment[]
   examTimetableSlots  ExamTimetableSlot[]
 
+  planEntries SubjectPlanEntry[]
+  studentChoices StudentSubjectChoice[]
+  optionBlockOptions OptionBlockOption[]
   @@unique([schoolId, code, schoolType])
   @@index([schoolId])
   @@index([schoolType])
@@ -80,6 +83,8 @@ model TimetablePeriod {
   roomId     String?
   classId    String? // Direct assignment to Class (for PRIMARY/SECONDARY)
   classArmId String? // Assignment to ClassArm (optional, for sections)
+  /// An option block lesson: every arm of the level has it at this time; each student goes to their own option
+  optionBlockId String?
   termId     String
   createdAt  DateTime   @default(now())
   updatedAt  DateTime   @updatedAt
@@ -90,6 +95,7 @@ model TimetablePeriod {
   teacher  Teacher?  @relation(fields: [teacherId], references: [id], onDelete: SetNull)
   room     Room?     @relation(fields: [roomId], references: [id], onDelete: SetNull)
   classArm ClassArm? @relation(fields: [classArmId], references: [id], onDelete: Cascade)
+  optionBlock OptionBlock? @relation(fields: [optionBlockId], references: [id], onDelete: SetNull)
   term     Term      @relation(fields: [termId], references: [id], onDelete: Cascade)
 
   @@unique([termId, classId, dayOfWeek, startTime])
@@ -97,6 +103,7 @@ model TimetablePeriod {
   @@index([termId])
   @@index([classId])
   @@index([classArmId])
+  @@index([optionBlockId])
   @@index([teacherId])
   @@index([roomId])
   @@index([subjectId])
@@ -105,17 +112,26 @@ model TimetablePeriod {
 }
 
 model AgoraSubject {
-  id          String   @id @default(cuid())
-  name        String // "English Language", "Mathematics"
-  code        String   @unique // "ENG", "MTH", "BSC"
-  category    String? // "CORE", "ELECTIVE", "VOCATIONAL"
-  schoolTypes String[] // ["PRIMARY"], ["PRIMARY", "SECONDARY"], etc.
+  id           String   @id @default(cuid())
+  name         String // "English Language", "Mathematics"
+  code         String   @unique // "ENG", "MTH", "BSC"
+  category     String? // "CORE", "ELECTIVE", "VOCATIONAL"
+  schoolTypes  String[] // ["PRIMARY"], ["PRIMARY", "SECONDARY"], etc.
   /// PRIMARY | JUNIOR | SENIOR — JSS vs SS (and primary) within a school type
   levelStreams String[] @default([])
-  description String?
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  /// CORE | SCIENCE | HUMANITIES | BUSINESS | TRADE | LANGUAGE | FAITH | ARTS — how the subject is grouped on screens
+  field        String?
+  /// CURRENT = in the national template; LEGACY = older curriculum, still offered for classes that follow it
+  edition      String   @default("CURRENT")
+  /// For a LEGACY subject: the code of the subject that replaced it (Basic Science -> Intermediate Science)
+  replacedByCode String?
+  /// Where the national template places it: [{ stream: PRIMARY|JUNIOR|SENIOR, kind: COMPULSORY|ELECTIVE|TRADE|FAITH|LANGUAGE|OPTIONAL, periods: number }]
+  /// Schools start from this and change anything; nothing reads it after a school's own plan exists.
+  offerings    Json?
+  description  String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   curriculumTemplates    AgoraCurriculumTemplate[]
   agoraCurriculumSources AgoraCurriculumSource[]
@@ -429,7 +445,7 @@ model AgoraCurriculumTopic {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  curriculum     AgoraCurriculum         @relation(fields: [curriculumId], references: [id], onDelete: Cascade)
+  curriculum       AgoraCurriculum         @relation(fields: [curriculumId], references: [id], onDelete: Cascade)
   schemeWeekTopics SchemeOfWorkWeekTopic[]
 
   @@unique([curriculumId, stableKey])
@@ -441,29 +457,29 @@ model AgoraCurriculumTopic {
 }
 
 model SchoolCurriculumTopic {
-  id                     String   @id @default(cuid())
-  schoolId               String
-  schoolCurriculumDocId  String?
-  subjectId              String
-  gradeLevel             String
-  termNumber             Int      @default(1)
-  stableKey              String
-  title                  String
-  description            String?
-  weekNumber             Int      @default(0)
-  subTopics              String[]
-  learningOutcomes       String[]
+  id                      String   @id @default(cuid())
+  schoolId                String
+  schoolCurriculumDocId   String?
+  subjectId               String
+  gradeLevel              String
+  termNumber              Int      @default(1)
+  stableKey               String
+  title                   String
+  description             String?
+  weekNumber              Int      @default(0)
+  subTopics               String[]
+  learningOutcomes        String[]
   studentFriendlyOutcomes String[]
-  suggestedActivities    String[]
-  resources              String[]
-  assessmentType         String?
-  order                  Int      @default(0)
-  createdAt              DateTime @default(now())
-  updatedAt              DateTime @updatedAt
+  suggestedActivities     String[]
+  resources               String[]
+  assessmentType          String?
+  order                   Int      @default(0)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
 
-  school               School                  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  schoolCurriculumDoc  SchoolCurriculumDoc?    @relation(fields: [schoolCurriculumDocId], references: [id], onDelete: SetNull)
-  schemeWeekTopics     SchemeOfWorkWeekTopic[]
+  school              School                  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  schoolCurriculumDoc SchoolCurriculumDoc?    @relation(fields: [schoolCurriculumDocId], references: [id], onDelete: SetNull)
+  schemeWeekTopics    SchemeOfWorkWeekTopic[]
 
   @@unique([schoolId, stableKey])
   @@index([schoolId])
@@ -593,21 +609,21 @@ model SchemeOfWorkWeek {
   deliveredBy String? // Teacher ID who marked as delivered
 
   /// Attestation note shown in audit (why / what was covered)
-  deliveryNote String?
+  deliveryNote       String?
   /// Required when marking a past week delivered
-  catchUpReason SchemeDeliveryCatchUpReason?
+  catchUpReason      SchemeDeliveryCatchUpReason?
   /// Optional lesson note file (Cloudinary / storage)
   lessonNoteUrl      String?
   lessonNotePublicId String?
   lessonNoteFileName String?
   /// 0–100 confidence from proof attached (attestation, note, file)
-  deliveryConfidence Int @default(0)
+  deliveryConfidence Int                          @default(0)
 
   order     Int      @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  schemeOfWork SchemeOfWork              @relation(fields: [schemeOfWorkId], references: [id], onDelete: Cascade)
+  schemeOfWork SchemeOfWork               @relation(fields: [schemeOfWorkId], references: [id], onDelete: Cascade)
   topics       SchemeOfWorkWeekTopic[]
   deliveries   SchemeOfWorkWeekDelivery[]
 
@@ -625,8 +641,8 @@ model SchemeOfWorkWeekTopic {
   stableKey          String
   order              Int     @default(0)
 
-  week        SchemeOfWorkWeek      @relation(fields: [schemeOfWorkWeekId], references: [id], onDelete: Cascade)
-  agoraTopic  AgoraCurriculumTopic? @relation(fields: [agoraTopicId], references: [id], onDelete: SetNull)
+  week        SchemeOfWorkWeek       @relation(fields: [schemeOfWorkWeekId], references: [id], onDelete: Cascade)
+  agoraTopic  AgoraCurriculumTopic?  @relation(fields: [agoraTopicId], references: [id], onDelete: SetNull)
   schoolTopic SchoolCurriculumTopic? @relation(fields: [schoolTopicId], references: [id], onDelete: SetNull)
 
   @@unique([schemeOfWorkWeekId, stableKey])
@@ -636,12 +652,12 @@ model SchemeOfWorkWeekTopic {
 }
 
 model SchemeOfWorkWeekDelivery {
-  id         String                    @id @default(cuid())
+  id         String                   @id @default(cuid())
   weekId     String
   classArmId String?
   classId    String?
   teacherId  String
-  status     SchemeWeekDeliveryStatus  @default(PENDING)
+  status     SchemeWeekDeliveryStatus @default(PENDING)
 
   deliveredAt        DateTime?
   deliveryNote       String?
@@ -649,7 +665,7 @@ model SchemeOfWorkWeekDelivery {
   lessonNoteUrl      String?
   lessonNotePublicId String?
   lessonNoteFileName String?
-  deliveryConfidence Int      @default(0)
+  deliveryConfidence Int                          @default(0)
   combinedIntoWeekId String?
 
   createdAt DateTime @default(now())
@@ -694,4 +710,99 @@ model ExamTimetableSlot {
   @@index([subjectId])
   @@index([classArmId])
   @@index([classId])
+}
+
+/// Which subjects a class level takes and how often: the school's own plan, seeded from the national
+/// template and then theirs to change. Arms inherit their level's plan; the timetable, gradebook and
+/// teacher assignments read it.
+model SubjectPlanEntry {
+  id             String   @id @default(cuid())
+  schoolId       String
+  classLevelId   String
+  subjectId      String
+  /// COMPULSORY | ELECTIVE | TRADE | FAITH | LANGUAGE | OPTIONAL
+  kind           String   @default("COMPULSORY")
+  periodsPerWeek Int      @default(2)
+  /// How many of the week's periods run as back-to-back doubles (e.g. practicals)
+  doublesPerWeek Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  school     School     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  classLevel ClassLevel @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
+  subject    Subject    @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([classLevelId, subjectId])
+  @@index([schoolId])
+}
+
+/// A named set of electives (SS Science, Arts, Commercial...). Arms pick one; their students
+/// take these electives unless their own choices say otherwise.
+model SubjectTrack {
+  id         String   @id @default(cuid())
+  schoolId   String
+  name       String
+  /// Elective subjects in this track
+  subjectIds String[] @default([])
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  school School     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  arms   ClassArm[]
+
+  @@unique([schoolId, name])
+  @@index([schoolId])
+}
+
+/// Electives grouped to run at the same time in every arm of a level (Block A: Physics,
+/// Literature or Accounting). Each option is its own group with its own teacher; students
+/// go to the option they chose, from whichever arm.
+model OptionBlock {
+  id             String   @id @default(cuid())
+  schoolId       String
+  classLevelId   String
+  name           String
+  periodsPerWeek Int      @default(3)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  school     School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  classLevel ClassLevel          @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
+  options    OptionBlockOption[]
+  periods    TimetablePeriod[]
+
+  @@unique([classLevelId, name])
+  @@index([schoolId])
+}
+
+model OptionBlockOption {
+  id        String  @id @default(cuid())
+  blockId   String
+  subjectId String
+  teacherId String?
+
+  block   OptionBlock @relation(fields: [blockId], references: [id], onDelete: Cascade)
+  subject Subject     @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  teacher Teacher?    @relation(fields: [teacherId], references: [id], onDelete: SetNull)
+
+  @@unique([blockId, subjectId])
+  @@index([teacherId])
+}
+
+/// A student's own elective (or trade, faith, language) for a session. No rows = the arm's track.
+model StudentSubjectChoice {
+  id                String   @id @default(cuid())
+  schoolId          String
+  studentId         String
+  academicSessionId String
+  subjectId         String
+  createdAt         DateTime @default(now())
+
+  school          School          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student         Student         @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  academicSession AcademicSession @relation(fields: [academicSessionId], references: [id], onDelete: Cascade)
+  subject         Subject         @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, academicSessionId, subjectId])
+  @@index([schoolId, academicSessionId])
 }

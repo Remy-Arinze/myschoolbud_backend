@@ -1,3 +1,4 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../database/prisma.service';
@@ -76,6 +77,7 @@ export class PaymentsService {
     private readonly subscriptionBillingService: SubscriptionBillingService,
     private readonly metricsService: MetricsService,
     private readonly audit: SubscriptionAuditService,
+    private readonly events: EventEmitter2,
   ) {
     this.secretKey = this.configService.get<string>('PAYSTACK_SECRET_KEY') || null;
 
@@ -410,6 +412,16 @@ export class PaymentsService {
    */
   async processWebhook(event: string, data: any): Promise<void> {
     this.logger.log(`Processing webhook: ${event}`);
+
+    // School fees share this webhook (Paystack allows one URL per account): hand them to the
+    // bursary, which re-verifies with Paystack before confirming anything.
+    if (
+      (event === 'charge.success' || event === 'charge.failed') &&
+      (data?.metadata?.product === 'SCHOOL_FEES' || String(data?.reference || '').startsWith('msb_fee_'))
+    ) {
+      await this.events.emitAsync('paystack.school-fee', { event, data });
+      return;
+    }
 
     // Handle initial payment success (standard transaction)
     if (event === 'charge.success') {

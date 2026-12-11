@@ -148,18 +148,13 @@ export class ClassService {
    * (otherwise a school still in 2025/2026 sees no classes once the calendar rolls over).
    */
   private async resolveAcademicYear(schoolId: string, schoolType?: string): Promise<string> {
-    const session =
-      (schoolType
-        ? await this.prisma.academicSession.findFirst({
-            where: { schoolId, status: 'ACTIVE', schoolType },
-            select: { name: true },
-          })
-        : null) ??
-      (await this.prisma.academicSession.findFirst({
-        where: { schoolId, status: 'ACTIVE' },
-        orderBy: { createdAt: 'desc' },
-        select: { name: true },
-      }));
+    // One read: all active sessions (a school has one per type at most), then pick.
+    const active = await this.prisma.academicSession.findMany({
+      where: { schoolId, status: 'ACTIVE' },
+      orderBy: { createdAt: 'desc' },
+      select: { name: true, schoolType: true },
+    });
+    const session = (schoolType ? active.find((a) => a.schoolType === schoolType) : undefined) ?? active[0];
     return session?.name || this.getCurrentAcademicYear();
   }
 
@@ -189,18 +184,18 @@ export class ClassService {
 
     const structure = await this.schoolSettingsService.getStructureConfig(school.id);
     if (structure.teacherScope === 'ALL_SCHOOL') {
-      const academicYearAll = this.getCurrentAcademicYear();
+      // Each section's own running session decides its year
       const [arms, tertiary] = await Promise.all([
-        this.getClasses(schoolId, academicYearAll),
-        this.getClasses(schoolId, academicYearAll, ClassType.TERTIARY),
+        this.getClasses(schoolId),
+        this.getClasses(schoolId, undefined, ClassType.TERTIARY),
       ]);
       const byId = new Map<string, ClassDto>();
       for (const cls of [...arms, ...tertiary]) byId.set(cls.id, cls);
       return [...byId.values()];
     }
 
-    // Get current academic year
-    const academicYear = this.getCurrentAcademicYear();
+    // The teacher's section's running session decides the year, as on the admin screens
+    const academicYear = await this.resolveAcademicYear(school.id, teacher.schoolType ?? undefined);
 
     // Check if school uses ClassArms (for PRIMARY/SECONDARY)
     const usesClassArms = await this.schoolUsesClassArms(school.id, academicYear);
@@ -212,7 +207,7 @@ export class ClassService {
       const classArmIds = new Set<string>();
 
       // 1. Get ClassArms from ClassTeacher records (form teacher for PRIMARY)
-      const classTeacherAssignments = await (this.prisma as any).classTeacher.findMany({
+      const [classTeacherAssignments, timetablePeriods] = await Promise.all([(this.prisma as any).classTeacher.findMany({
         where: {
           teacherId: teacher.id,
           classArmId: { not: null },
@@ -226,14 +221,10 @@ export class ClassService {
         select: {
           classArmId: true,
         },
-      });
-      classTeacherAssignments.forEach((ct: any) => {
-        if (ct.classArmId) classArmIds.add(ct.classArmId);
-      });
-
-      // 2. Get ClassArms from TimetablePeriod records (for SECONDARY schools)
-      // This is where teachers are assigned via timetable
-      const timetablePeriods = await this.prisma.timetablePeriod.findMany({
+      }),
+      // 2. ClassArms from TimetablePeriod records (for SECONDARY schools),
+      // where teachers are assigned via the timetable
+      this.prisma.timetablePeriod.findMany({
         where: {
           teacherId: teacher.id,
           classArmId: { not: null },
@@ -243,6 +234,9 @@ export class ClassService {
           classArmId: true,
         },
         distinct: ['classArmId'],
+      })]);
+      classTeacherAssignments.forEach((ct: any) => {
+        if (ct.classArmId) classArmIds.add(ct.classArmId);
       });
       timetablePeriods.forEach((period: any) => {
         if (period.classArmId) classArmIds.add(period.classArmId);
@@ -273,41 +267,33 @@ export class ClassService {
         orderBy: [{ classLevel: { level: 'asc' } }, { name: 'asc' }],
       });
 
-      // Get student counts and subject info for each ClassArm
+      // Student counts and the subjects this teacher teaches, for every arm at once
+      const armIds = classArms.map((arm: any) => arm.id);
+      const [counts, lessons] = await Promise.all([
+        this.prisma.enrollment.groupBy({
+          by: ['classArmId'],
+          where: { schoolId: school.id, classArmId: { in: armIds }, isActive: true, academicYear },
+          _count: { _all: true },
+        }),
+        this.prisma.timetablePeriod.findMany({
+          where: { teacherId: teacher.id, classArmId: { in: armIds }, type: 'LESSON' },
+          select: { classArmId: true, subjectId: true, subject: { select: { id: true, name: true } } },
+          distinct: ['classArmId', 'subjectId'],
+        }),
+      ]);
+      const countByArm = new Map(counts.map((c) => [c.classArmId, c._count._all]));
+      const subjectsByArm = new Map<string, string[]>();
+      for (const l of lessons) {
+        if (!l.classArmId || !l.subject) continue;
+        const list = subjectsByArm.get(l.classArmId) ?? [];
+        list.push(l.subject.name);
+        subjectsByArm.set(l.classArmId, list);
+      }
+
       const classArmsWithCounts = await Promise.all(
         classArms.map(async (arm: any) => {
-          const studentsCount = await this.prisma.enrollment.count({
-            where: {
-              schoolId: school.id,
-              classArmId: arm.id,
-              isActive: true,
-              academicYear,
-            },
-          });
-
-          // For SECONDARY, get the subjects this teacher teaches in this class from timetable
-          const subjectsInClass = await this.prisma.timetablePeriod.findMany({
-            where: {
-              teacherId: teacher.id,
-              classArmId: arm.id,
-              type: 'LESSON',
-            },
-            select: {
-              subject: {
-                select: {
-                  id: true,
-                  name: true,
-                },
-              },
-            },
-            distinct: ['subjectId'],
-          });
-
-          // Build teacher info - include subjects from timetable
-          const teacherSubjects = subjectsInClass
-            .filter((p: any) => p.subject)
-            .map((p: any) => p.subject.name)
-            .join(', ');
+          const studentsCount = countByArm.get(arm.id) ?? 0;
+          const teacherSubjects = (subjectsByArm.get(arm.id) ?? []).join(', ');
 
           return {
             id: arm.id,
@@ -421,90 +407,6 @@ export class ClassService {
   /**
    * Get classes as ClassArms (for schools using ClassArms)
    */
-  private async getClassesAsClassArms(
-    school: any,
-    academicYear: string,
-    typeFilter?: ClassType
-  ): Promise<ClassDto[]> {
-    const where: any = {
-      classLevel: {
-        schoolId: school.id,
-      },
-      academicYear,
-      isActive: true,
-    };
-
-    // Filter by type if provided (only PRIMARY/SECONDARY)
-    if (typeFilter && typeFilter !== ClassType.TERTIARY) {
-      where.classLevel = {
-        ...where.classLevel,
-        type: typeFilter,
-      };
-    } else {
-      // For PRIMARY/SECONDARY only
-      where.classLevel = {
-        ...where.classLevel,
-        type: { in: ['PRIMARY', 'SECONDARY'] },
-      };
-    }
-
-    const classArms = await this.classArmModel.findMany({
-      where,
-      include: {
-        classLevel: true,
-        classTeachers: {
-          include: {
-            teacher: true,
-          },
-        },
-      },
-      orderBy: [{ classLevel: { level: 'asc' } }, { name: 'asc' }],
-    });
-
-    // Get student counts for all ClassArms
-    const classArmsWithCounts = await Promise.all(
-      classArms.map(async (arm: any) => {
-        const studentsCount = await this.prisma.enrollment.count({
-          where: {
-            schoolId: school.id,
-            classArmId: arm.id,
-            isActive: true,
-            academicYear,
-          },
-        });
-
-        return {
-          id: arm.id,
-          name: `${arm.classLevel.name} ${arm.name}`, // e.g., "JSS 1 Gold"
-          code: null,
-          classLevel: arm.classLevel.name,
-          type: arm.classLevel.type,
-          academicYear: arm.academicYear,
-          description: null,
-          isActive: arm.isActive,
-          createdAt: arm.createdAt,
-          updatedAt: arm.updatedAt,
-          schoolId: school.id,
-          studentsCount,
-          teachers: (arm.classTeachers || []).map((ct: any) => ({
-            id: ct.id,
-            teacherId: ct.teacher.id,
-            firstName: ct.teacher.firstName,
-            lastName: ct.teacher.lastName,
-            email: ct.teacher.email,
-            subject: ct.subject || ct.teacher.subject,
-            isPrimary: ct.isPrimary,
-            createdAt: ct.createdAt,
-          })),
-          classArmId: arm.id,
-          classLevelId: arm.classLevelId,
-        };
-      })
-    );
-
-    return classArmsWithCounts.map((arm: any) => this.mapToClassDto(arm));
-  }
-
   /**
    * Get all classes for a school
    * - PRIMARY/SECONDARY: Returns ClassArms only (new system)
@@ -516,13 +418,14 @@ export class ClassService {
     academicYear?: string,
     typeFilter?: ClassType
   ): Promise<ClassDto[]> {
-    const school = await this.schoolRepository.findById(schoolId);
+    // The school check and the year lookup don't depend on each other: one round, not two.
+    const [school, targetAcademicYear] = await Promise.all([
+      this.schoolRepository.findById(schoolId),
+      academicYear ? Promise.resolve(academicYear) : this.resolveAcademicYear(schoolId, typeFilter),
+    ]);
     if (!school) {
       throw new BadRequestException('School not found');
     }
-
-    // Use provided academic year or default to current
-    const targetAcademicYear = academicYear || (await this.resolveAcademicYear(school.id, typeFilter));
 
     const enrollmentCountWhere = {
       schoolId: school.id,
@@ -541,7 +444,7 @@ export class ClassService {
         include: {
           classTeachers: {
             include: {
-              teacher: true,
+              teacher: { select: { id: true, firstName: true, lastName: true, email: true, subject: true } },
             },
           },
           _count: {
@@ -588,7 +491,7 @@ export class ClassService {
         classLevel: true,
         classTeachers: {
           include: {
-            teacher: true,
+            teacher: { select: { id: true, firstName: true, lastName: true, email: true, subject: true } },
           },
         },
         _count: {
@@ -1080,6 +983,20 @@ export class ClassService {
         }
 
         armUpdatePayload.name = newArmName || 'A'; // Default to 'A' if empty
+
+        // Two arms of one level can't share a name; say so instead of a database error.
+        const clash = await this.prisma.classArm.findFirst({
+          where: {
+            classLevelId: classArm.classLevelId,
+            academicYear: classArm.academicYear,
+            name: { equals: armUpdatePayload.name, mode: 'insensitive' },
+            id: { not: classArm.id },
+          },
+          select: { id: true },
+        });
+        if (clash) {
+          throw new BadRequestException(`${classArm.classLevel.name} already has an arm called ${armUpdatePayload.name}.`);
+        }
       }
 
       if (Object.keys(armUpdatePayload).length === 0) {
@@ -1209,10 +1126,94 @@ export class ClassService {
    * Supports both Classes (backward compatibility) and ClassArms (for PRIMARY/SECONDARY)
    * @param forceDelete - If true, will unenroll students and delete even if students are enrolled
    */
+  /**
+   * What removing a class arm would touch, so the page can ask the right question
+   * before anything happens: where its students go, and whether it carries history.
+   */
+  async getArmRemovalCheck(schoolId: string, armId: string) {
+    const arm = await this.prisma.classArm.findFirst({
+      where: { id: armId, classLevel: { schoolId } },
+      include: { classLevel: { select: { id: true, name: true } } },
+    });
+    if (!arm) throw new NotFoundException('Class not found');
+
+    const [students, pastEnrollments, assessments, progress, deliveries, periods, teacherLinks, siblings] = await Promise.all([
+      this.prisma.enrollment.count({ where: { classArmId: arm.id, isActive: true } }),
+      this.prisma.enrollment.count({ where: { classArmId: arm.id, isActive: false } }),
+      this.prisma.assessment.count({ where: { classArmId: arm.id } }),
+      this.prisma.curriculumItemProgress.count({ where: { classArmId: arm.id } }),
+      this.prisma.schemeOfWorkWeekDelivery.count({ where: { classArmId: arm.id } }),
+      this.prisma.timetablePeriod.count({ where: { classArmId: arm.id } }),
+      this.prisma.classTeacher.count({ where: { classArmId: arm.id } }),
+      this.prisma.classArm.findMany({
+        where: { classLevelId: arm.classLevelId, id: { not: arm.id }, isActive: true },
+        select: {
+          id: true,
+          name: true,
+          capacity: true,
+          _count: { select: { enrollments: { where: { isActive: true } } } },
+        },
+        orderBy: { name: 'asc' },
+      }),
+    ]);
+
+    const plan = students > 0 && siblings.length > 1 ? await this.planArmSpread(arm.id, siblings) : null;
+
+    return {
+      id: arm.id,
+      name: `${arm.classLevel.name} ${arm.name}`,
+      students,
+      // How "spread across the other arms" would split them: same plan the delete applies.
+      spread: plan
+        ? siblings.map((s) => ({
+            id: s.id,
+            name: `${arm.classLevel.name} ${s.name}`,
+            adds: plan.get(s.id)?.length ?? 0,
+          }))
+        : null,
+      // Past students, marks or lesson records: deleting would orphan them.
+      hasHistory: pastEnrollments + assessments + progress + deliveries > 0,
+      timetablePeriods: periods,
+      teacherAssignments: teacherLinks + (arm.classTeacherId ? 1 : 0),
+      siblings: siblings.map((s) => ({
+        id: s.id,
+        name: `${arm.classLevel.name} ${s.name}`,
+        students: s._count.enrollments,
+        capacity: s.capacity,
+      })),
+    };
+  }
+
+  /**
+   * Split an arm's students across its sibling arms: each student, in name order, goes to
+   * the arm that still has room, then has the fewest students (ties: alphabetical arm), so
+   * the arms end up even. Students have no gender on record yet, so the mix isn't balanced.
+   */
+  private async planArmSpread(
+    armId: string,
+    siblings: { id: string; name?: string; capacity: number | null; _count: { enrollments: number } }[],
+  ): Promise<Map<string, string[]>> {
+    const moving = await this.prisma.enrollment.findMany({
+      where: { classArmId: armId, isActive: true },
+      select: { id: true, student: { select: { lastName: true, firstName: true } } },
+      orderBy: [{ student: { lastName: 'asc' } }, { student: { firstName: 'asc' } }],
+    });
+    const state = siblings.map((s) => ({ id: s.id, capacity: s.capacity ?? null, total: s._count.enrollments }));
+    const full = (x: (typeof state)[number]) => (x.capacity != null && x.total >= x.capacity ? 1 : 0);
+    const plan = new Map<string, string[]>();
+    for (const m of moving) {
+      const best = state.reduce((a, b) => (full(b) - full(a) || b.total - a.total) < 0 ? b : a);
+      best.total += 1;
+      plan.set(best.id, [...(plan.get(best.id) ?? []), m.id]);
+    }
+    return plan;
+  }
+
   async deleteClass(
     schoolId: string,
     classId: string,
-    forceDelete: boolean = false
+    forceDelete: boolean = false,
+    moveToArmId?: string,
   ): Promise<void> {
     // Validate school exists
     const school = await this.schoolRepository.findById(schoolId);
@@ -1229,38 +1230,55 @@ export class ClassService {
     });
 
     if (classArm && classArm.classLevel.schoolId === school.id) {
-      // It's a ClassArm - check for enrollments before deleting
-      const enrollmentCount = await this.prisma.enrollment.count({
-        where: {
-          classArmId: classArm.id,
-          isActive: true,
-        },
-      });
+      // A class arm. Students are never dropped out of the school by removing their
+      // class: they move to another arm of the same level, or the arm stays.
+      const check = await this.getArmRemovalCheck(school.id, classArm.id);
+      const label = check.name;
 
-      if (enrollmentCount > 0 && !forceDelete) {
+      if (check.hasHistory) {
         throw new BadRequestException(
-          `Cannot delete ClassArm "${classArm.classLevel.name} ${classArm.name}" because it has ${enrollmentCount} active student enrollment(s). Please transfer or remove students first, or use force delete.`
+          `${label} has records from past terms (former students, marks or lesson progress), so it can't be deleted. Move its students to another arm instead.`
         );
       }
 
-      // If force deleting, unenroll all students first
-      if (enrollmentCount > 0 && forceDelete) {
-        await this.prisma.enrollment.updateMany({
-          where: {
-            classArmId: classArm.id,
-            isActive: true,
-          },
-          data: {
-            isActive: false,
-          },
-        });
+      if (check.students > 0) {
+        if (!moveToArmId) {
+          throw new BadRequestException(
+            `${label} has ${check.students} student${check.students === 1 ? '' : 's'}. Choose another ${classArm.classLevel.name} arm to move them to first.`
+          );
+        }
+        if (moveToArmId === 'spread') {
+          const siblings = await this.prisma.classArm.findMany({
+            where: { classLevelId: classArm.classLevelId, id: { not: classArm.id }, isActive: true },
+            select: { id: true, capacity: true, _count: { select: { enrollments: { where: { isActive: true } } } } },
+          });
+          if (siblings.length === 0) {
+            throw new BadRequestException(`There's no other ${classArm.classLevel.name} arm to move them to.`);
+          }
+          const plan = await this.planArmSpread(classArm.id, siblings);
+          await this.prisma.$transaction([
+            ...[...plan.entries()].map(([armId, ids]) =>
+              this.prisma.enrollment.updateMany({ where: { id: { in: ids } }, data: { classArmId: armId } }),
+            ),
+            this.prisma.classArm.delete({ where: { id: classArm.id } }),
+          ]);
+          return;
+        }
+        const target = check.siblings.find((s) => s.id === moveToArmId);
+        if (!target) {
+          throw new BadRequestException(`Students can only move to another ${classArm.classLevel.name} arm.`);
+        }
+        await this.prisma.$transaction([
+          this.prisma.enrollment.updateMany({
+            where: { classArmId: classArm.id, isActive: true },
+            data: { classArmId: target.id },
+          }),
+          this.prisma.classArm.delete({ where: { id: classArm.id } }),
+        ]);
+        return;
       }
 
-      // Delete ClassArm
-      await (this.prisma as any).classArm.delete({
-        where: { id: classArm.id },
-      });
-
+      await this.prisma.classArm.delete({ where: { id: classArm.id } });
       return;
     }
 

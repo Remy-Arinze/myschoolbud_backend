@@ -54,6 +54,7 @@ export class AiAgentToolsService {
       get_timetable: 'Class timetable',
       list_staff: 'Staff directory',
       who_teaches: 'Who teaches',
+      get_teaching_load: 'Teaching load',
       get_attendance_summary: 'Attendance',
       list_fee_debtors: 'Fee debtors',
       list_admissions: 'Admissions',
@@ -90,6 +91,7 @@ export class AiAgentToolsService {
       get_timetable: 'Loading the class timetable...',
       list_staff: 'Looking up staff...',
       who_teaches: 'Checking who teaches that class...',
+      get_teaching_load: 'Checking teaching loads...',
       get_attendance_summary: 'Reviewing recent attendance...',
       list_fee_debtors: 'Checking outstanding fees...',
       list_admissions: 'Opening admission applications...',
@@ -239,6 +241,9 @@ export class AiAgentToolsService {
 
       case 'who_teaches':
         return this.schoolQuery.whoTeaches(args || {}, scopedContext);
+
+      case 'get_teaching_load':
+        return this.curatorTools.getTeachingLoad(args || {}, scopedContext);
 
       case 'get_attendance_summary':
         return this.schoolQuery.getAttendanceSummary(args || {}, scopedContext);

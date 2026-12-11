@@ -210,19 +210,14 @@ export class IdGeneratorService {
       const shortId = this.generateShortId();
       publicId = `AG-${schoolShort}-${shortId}`;
 
-      const adminExists = await this.prisma.schoolAdmin.findFirst({
-        where: { publicId },
-      });
-      const teacherExists = await this.prisma.teacher.findFirst({
-        where: { publicId },
-      });
-      const studentExists =
+      // Collision checks are independent: ask all three tables at once.
+      const [adminExists, teacherExists, studentExists] = await Promise.all([
+        this.prisma.schoolAdmin.findFirst({ where: { publicId }, select: { id: true } }),
+        this.prisma.teacher.findFirst({ where: { publicId }, select: { id: true } }),
         type === 'student'
-          ? await this.prisma.student.findFirst({
-              where: { publicId },
-            })
-          : null;
-
+          ? this.prisma.student.findFirst({ where: { publicId }, select: { id: true } })
+          : Promise.resolve(null),
+      ]);
       exists = !!(adminExists || teacherExists || studentExists);
     }
 

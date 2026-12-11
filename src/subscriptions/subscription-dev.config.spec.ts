@@ -1,5 +1,7 @@
 import {
   addPaidPeriod,
+  addGracePeriod,
+  parseDurationMs,
   applyDevPlanOverrides,
   applyDevStudentCap,
   DEFAULT_DEV_FREE_MAX_STUDENTS,
@@ -22,6 +24,7 @@ const KEYS = [
   'DEV_SUBSCRIPTION_PERIOD_DAYS',
   'DEV_SUBSCRIPTION_PERIOD_WEEKS',
   'DEV_SUBSCRIPTION_GRACE_DAYS',
+  'DEV_SUBSCRIPTION_GRACE',
   'DEV_PRO_MAX_STUDENTS',
   'DEV_FREE_MAX_STUDENTS',
 ] as const;
@@ -170,5 +173,29 @@ describe('subscription-dev.config', () => {
     });
     expect(free.maxStudents).toBe(2);
     expect(free.features).toEqual([{ text: '2 Students', included: true }]);
+  });
+
+  it('reads minutes and hours so expiry and downgrade can be tested in an hour', () => {
+    expect(parseDurationMs('30m')).toBe(30 * 60_000);
+    expect(parseDurationMs('2h')).toBe(2 * 3_600_000);
+    expect(parseDurationMs('3 days')).toBe(3 * 86_400_000);
+    expect(parseDurationMs('1w')).toBe(7 * 86_400_000);
+    expect(parseDurationMs('soon')).toBeUndefined();
+
+    process.env.DEV_FAST_SUBSCRIPTION = 'true';
+    process.env.DEV_SUBSCRIPTION_PERIOD = '30m';
+    process.env.DEV_SUBSCRIPTION_GRACE = '15m';
+    process.env.DEV_SUBSCRIPTION_GRACE_DAYS = '5';
+    const start = new Date('2026-12-11T09:00:00Z');
+    expect(addPaidPeriod(start, false).toISOString()).toBe('2026-12-11T09:30:00.000Z');
+    expect(addPaidPeriod(start, true).toISOString()).toBe('2026-12-11T09:30:00.000Z');
+    expect(addGracePeriod(start).toISOString()).toBe('2026-12-11T09:15:00.000Z');
+    expect(getSubscriptionGraceDays()).toBe(1);
+  });
+
+  it('keeps the 14-day grace when fast mode is off, whatever the dev grace says', () => {
+    process.env.DEV_SUBSCRIPTION_GRACE = '15m';
+    const start = new Date('2026-12-11T09:00:00Z');
+    expect(addGracePeriod(start).toISOString()).toBe('2026-12-25T09:00:00.000Z');
   });
 });

@@ -100,6 +100,7 @@ describe('SessionService', () => {
       schoolRepository.findById.mockResolvedValue(mockSchool as any);
       (prisma.academicSession.findFirst as jest.Mock).mockResolvedValue(mockSession as any);
       (prisma.term.findFirst as jest.Mock).mockResolvedValue(null); // No overlapping term
+      (prisma.term as any).findMany = jest.fn().mockResolvedValue([]); // no other terms to collide with
       (prisma.term.create as jest.Mock).mockResolvedValue(mockTerm as any);
 
       const result = await service.createTerm(mockSchoolId, mockSessionId, mockDto);

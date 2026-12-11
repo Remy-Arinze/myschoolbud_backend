@@ -80,6 +80,9 @@ export const DEFAULT_ADMISSION_POLICY: Prisma.AdmissionPolicyCreateWithoutSchool
 export const DEFAULT_TIMETABLE_POLICY: Prisma.TimetablePolicyCreateWithoutSchoolInput = {
   defaultPeriodLengthMinutes: 40,
   maxPeriodsPerTeacherPerDay: 6,
+  maxPeriodsPerTeacherPerWeek: 30,
+  minPeriodsPerTeacherPerWeek: 18,
+  nearFullPercent: 90,
   roomCapacityWarningEnabled: true,
   examBlackoutEnabled: true,
   substituteNotifyRoles: [],
@@ -101,7 +104,7 @@ export const DEFAULT_NOTIFICATION_POLICY: Prisma.NotificationPolicyCreateWithout
 
 export const DEFAULT_FINANCE_POLICY: Prisma.FinancePolicyCreateWithoutSchoolInput = {
   paymentMethods: ['BANK_TRANSFER', 'PAYSTACK', 'CASH'],
-  feeVisibleToStudents: false,
+  feeVisibleToStudents: true,
 };
 
 export const DEFAULT_CURRICULUM_POLICY: Prisma.CurriculumPolicyCreateWithoutSchoolInput = {

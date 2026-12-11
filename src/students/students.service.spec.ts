@@ -122,6 +122,7 @@ describe('StudentsService', () => {
       (prisma.classLevel.findMany as jest.Mock).mockResolvedValue([]);
       (prisma.student.findMany as jest.Mock).mockResolvedValue(mockStudents as any);
       (prisma.student.count as jest.Mock).mockResolvedValue(1);
+      (prisma.user as any).groupBy = jest.fn().mockResolvedValue([{ accountStatus: 'ACTIVE', _count: { _all: 1 } }]);
 
       const result = await service.findAll(mockTenantId, mockPagination);
 

@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsOptional, IsEnum, IsString } from 'class-validator';
+import { IsOptional, IsEnum, IsString, IsIn } from 'class-validator';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { ClassType } from '../../schools/dto/create-class.dto';
 
@@ -20,4 +20,13 @@ export class GetStudentsDto extends PaginationDto {
   @IsOptional()
   @IsString()
   search?: string = undefined;
+
+  @ApiProperty({
+    description: 'Filter by account status: active, pending (not set up) or suspended',
+    enum: ['active', 'pending', 'suspended'],
+    required: false,
+  })
+  @IsOptional()
+  @IsIn(['active', 'pending', 'suspended'])
+  status?: 'active' | 'pending' | 'suspended' = undefined;
 }

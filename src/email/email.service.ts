@@ -1168,6 +1168,68 @@ export class EmailService {
     return this.configService.get<string>('MAIL_REPLY_TO') || fromEmail || '';
   }
 
+  /**
+   * Headers that keep OTP mail out of bulk/newsletter treatment so Gmail
+   * can surface the Copy-code action in the message and notification.
+   */
+  private otpMailHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {
+      ...this.getEmailHeaders(),
+      'X-Priority': '1',
+      Importance: 'high',
+    };
+    delete headers['Precedence'];
+    return headers;
+  }
+
+  /**
+   * Copy-friendly OTP payload:
+   * - code in the subject so lock-screen / Gmail notifications can copy it
+   * - JSON-LD OneTimePasscode so Gmail can inject a Copy-code chip
+   * - origin-bound `@domain #code` line for iOS/Android autofill
+   * - large selectable code block with a Copy-code label in the HTML
+   */
+  private otpCopySupport(otpCode: string): {
+    jsonLd: string;
+    originLine: string;
+    codeBlockHtml: string;
+    subject: string;
+    verificationSentence: string;
+  } {
+    const originLine = `@myschoolbud.com #${otpCode}`;
+    const verificationSentence = `Your Myschoolbud verification code is ${otpCode}`;
+    const jsonLd = `<script type="application/ld+json">${JSON.stringify({
+      '@context': 'http://schema.org',
+      '@type': 'EmailMessage',
+      description: verificationSentence,
+      about: {
+        '@type': 'OneTimePasscode',
+        code: otpCode,
+      },
+    })}</script>`;
+    const codeBlockHtml = `
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin: 30px 0;">
+              <tr>
+                <td align="center" style="background-color: #eff6ff; border: 2px solid #3b82f6; padding: 24px 20px; border-radius: 8px;">
+                  <p style="margin: 0 0 8px; color: #1e40af; font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase;">Verification code</p>
+                  <p style="margin: 0; color: #1e40af; font-size: 36px; font-weight: 700; letter-spacing: 8px; font-family: 'Courier New', Consolas, monospace; -webkit-user-select: all; user-select: all;">${otpCode}</p>
+                  <p style="margin: 14px 0 0; color: #1e40af; font-size: 13px; font-weight: 700;">Copy code</p>
+                </td>
+              </tr>
+            </table>
+            <div style="display:none; font-size:0; line-height:0; max-height:0; overflow:hidden; opacity:0;">
+              ${verificationSentence}
+              ${originLine}
+            </div>`;
+    return {
+      jsonLd,
+      originLine,
+      codeBlockHtml,
+      subject: `${otpCode} is your Myschoolbud verification code`,
+      verificationSentence,
+    };
+  }
+
   async verifyConnection(): Promise<boolean> {
     if (this.driver !== 'gmail' || !this.transporter) {
       this.logger.log(`Skipping SMTP verify (driver=${this.driver})`);
@@ -1505,6 +1567,62 @@ export class EmailService {
   }
 
   /**
+   * Fee notices (bills, receipts, reminders). One clean, school-branded layout; every value is
+   * escaped because `message` can be the school's own words. `cta.path` is resolved on the
+   * school's own portal; leave `cta` out for recipients without a login (guardians).
+   */
+  async sendFeeNoticeEmail(opts: {
+    schoolId: string;
+    schoolName: string;
+    to: string;
+    subject: string;
+    heading: string;
+    greeting: string;
+    message: string;
+    rows?: Array<[string, string]>;
+    note?: string | null;
+    cta?: { label: string; path: string } | null;
+    tone?: 'info' | 'success' | 'warning';
+  }): Promise<void> {
+    const esc = (v: string) =>
+      v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const para = (v: string) => esc(v).replace(/\r?\n/g, '<br>');
+    const accent = opts.tone === 'success' ? '#059669' : opts.tone === 'warning' ? '#d97706' : '#2563eb';
+    const base = opts.cta ? await this.resolveFrontendUrl(opts.schoolId) : '';
+    const rows = (opts.rows ?? [])
+      .map(
+        ([k, v], i) =>
+          `<tr><td style="padding:10px 0;color:#6b7280;font-size:14px;${i ? 'border-top:1px solid #f1f5f9;' : ''}">${esc(k)}</td><td style="padding:10px 0;text-align:right;font-weight:600;color:#111827;font-size:14px;${i ? 'border-top:1px solid #f1f5f9;' : ''}">${esc(v)}</td></tr>`,
+      )
+      .join('');
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${esc(opts.subject)}</title></head>
+<body style="margin:0;padding:24px 12px;background:#f3f4f6;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1f2937;">
+<div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e5e7eb;">
+  <div style="padding:18px 24px;border-bottom:1px solid #f1f5f9;font-size:13px;font-weight:600;color:#6b7280;letter-spacing:.02em;">${esc(opts.schoolName)} · Bursary</div>
+  <div style="padding:28px 24px 8px;">
+    <div style="width:40px;height:4px;border-radius:4px;background:${accent};margin-bottom:18px;"></div>
+    <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#111827;">${esc(opts.heading)}</h1>
+    <p style="margin:0 0 10px;font-size:15px;line-height:1.6;">${esc(opts.greeting)}</p>
+    <p style="margin:0 0 18px;font-size:15px;line-height:1.6;">${para(opts.message)}</p>
+    ${rows ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:4px 0 18px;">${rows}</table>` : ''}
+    ${opts.cta ? `<div style="margin:8px 0 22px;"><a href="${esc(base + opts.cta.path)}" style="display:inline-block;background:${accent};color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:12px 22px;border-radius:10px;">${esc(opts.cta.label)}</a></div>` : ''}
+    ${opts.note ? `<p style="margin:0 0 20px;font-size:13px;line-height:1.6;color:#6b7280;">${para(opts.note)}</p>` : ''}
+  </div>
+  <div style="padding:16px 24px;background:#f9fafb;font-size:12px;color:#9ca3af;line-height:1.5;">Sent by ${esc(opts.schoolName)} through Myschoolbud. Questions about this? Reply to the school's bursary directly.</div>
+</div></body></html>`;
+
+    await this.dispatchMail({
+      from: await this.formattedFromForSchool(opts.schoolId),
+      replyTo: this.getReplyTo(),
+      to: opts.to,
+      subject: opts.subject,
+      headers: this.getEmailHeaders(),
+      html,
+    });
+    this.logger.log(`Fee notice sent: "${opts.subject}"`);
+  }
+
+  /**
    * Send school profile edit verification email
    */
   async sendSchoolProfileEditVerificationEmail(
@@ -1638,23 +1756,20 @@ export class EmailService {
       throw new Error('Email configuration error: No FROM address');
     }
 
-    // Get display name and reply-to from environment
-    const fromName = this.configService.get<string>('MAIL_FROM_NAME') || 'Bud';
-    const replyTo = this.configService.get<string>('MAIL_REPLY_TO') || fromEmail;
+    const otp = this.otpCopySupport(otpCode);
 
-    // Generate unique Message-ID
-    const messageId = `<${Date.now()}-${Math.random().toString(36).substring(2, 15)}@myschoolbud.com>`;
-
-    // Plain text version for better deliverability
+    // Plain text version for better deliverability + OS copy/autofill
     const textVersion = `Hi ${name},
 
-You've requested to log in to your School Bud account. Use the verification code below to complete your login:
+You've requested to log in to your School Bud account.
 
-${otpCode}
+${otp.verificationSentence}
 
 This code will expire in 10 minutes. Do not share this code with anyone.
 
 If you didn't request this code, please ignore this email or contact support immediately.
+
+${otp.originLine}
 
 © ${new Date().getFullYear()} School Bud. All rights reserved.
 
@@ -1664,11 +1779,8 @@ If you didn't request this code, please ignore this email or contact support imm
       from: this.getFormattedFrom(),
       replyTo: this.getReplyTo(),
       to: email,
-      subject: 'Myschoolbud verification code',
-      headers: {
-        ...this.getEmailHeaders(),
-        'X-Priority': '1', // High priority for OTP emails
-      },
+      subject: otp.subject,
+      headers: this.otpMailHeaders(),
       html: `
         <!DOCTYPE html>
         <html>
@@ -1676,6 +1788,7 @@ If you didn't request this code, please ignore this email or contact support imm
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
           <title>Login Verification Code</title>
+          ${otp.jsonLd}
         </head>
         <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
           ${this.getEmailHeaderHtml()}
@@ -1683,12 +1796,8 @@ If you didn't request this code, please ignore this email or contact support imm
             <h2 style="color: #1f2937; margin-top: 0;">Login Verification Code</h2>
             <p>Hi ${name},</p>
             <p>You've requested to log in to your School Bud account. Use the verification code below to complete your login:</p>
-            
-            <div style="background-color: #eff6ff; border: 2px solid #3b82f6; padding: 20px; margin: 30px 0; border-radius: 8px; text-align: center;">
-              <p style="margin: 0; color: #1e40af; font-size: 32px; font-weight: 600; letter-spacing: 4px; font-family: 'Courier New', monospace;">
-                ${otpCode}
-              </p>
-            </div>
+            <p>${otp.verificationSentence}</p>
+            ${otp.codeBlockHtml}
 
             <p style="color: #6b7280; font-size: 14px;">
               <strong>Important:</strong> This code will expire in 10 minutes. Do not share this code with anyone.
@@ -1740,6 +1849,7 @@ If you didn't request this code, please ignore this email or contact support imm
       throw new Error('Email configuration error: No FROM address');
     }
 
+    const otp = this.otpCopySupport(otpCode);
     const html = `
       <!DOCTYPE html>
       <html>
@@ -1747,6 +1857,7 @@ If you didn't request this code, please ignore this email or contact support imm
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Verify Password Change</title>
+        ${otp.jsonLd}
       </head>
       <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
         ${this.getEmailHeaderHtml()}
@@ -1754,9 +1865,8 @@ If you didn't request this code, please ignore this email or contact support imm
           <h2 style="color: #1f2937; margin-top: 0;">Verify Your Password Change</h2>
           <p>Hi ${name},</p>
           <p>You requested to change your password. Use the verification code below to complete the change:</p>
-          <div style="background-color: #eff6ff; border: 2px solid #3b82f6; padding: 20px; margin: 30px 0; border-radius: 8px; text-align: center;">
-            <p style="margin: 0; color: #1e40af; font-size: 32px; font-weight: 600; letter-spacing: 4px; font-family: 'Courier New', monospace;">${otpCode}</p>
-          </div>
+          <p>${otp.verificationSentence}</p>
+          ${otp.codeBlockHtml}
           <p style="color: #6b7280; font-size: 14px;">This code expires in 10 minutes. Do not share it with anyone.</p>
           <div style="background-color: #fef3c7; border-left: 4px solid #f59e0b; padding: 15px; margin: 20px 0; border-radius: 4px;">
             <p style="margin: 0; color: #92400e; font-size: 14px;">If you didn't request this change, please secure your account and contact support.</p>
@@ -1772,9 +1882,10 @@ If you didn't request this code, please ignore this email or contact support imm
       from: this.getFormattedFrom(),
       replyTo: this.getReplyTo(),
       to: email,
-      subject: 'Verify your password change – Myschoolbud',
-      headers: { ...this.getEmailHeaders(), 'X-Priority': '1' },
+      subject: otp.subject,
+      headers: this.otpMailHeaders(),
       html,
+      text: `Hi ${name},\n\n${otp.verificationSentence}\n\nThis code expires in 10 minutes. Do not share it with anyone.\n\n${otp.originLine}\n`,
     });
     this.logger.log(`Password change OTP email sent to ${email}`);
   }
@@ -1798,6 +1909,7 @@ If you didn't request this code, please ignore this email or contact support imm
 
     const frontendUrl = this.getFrontendUrl().replace(/\/+$/, '');
     const continueUrl = `${frontendUrl}/auth/forgot-password?identifier=${encodeURIComponent(email)}`;
+    const otp = this.otpCopySupport(otpCode);
 
     const html = `
       <!DOCTYPE html>
@@ -1806,6 +1918,7 @@ If you didn't request this code, please ignore this email or contact support imm
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Reset Your Password</title>
+        ${otp.jsonLd}
       </head>
       <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
         ${this.getEmailHeaderHtml()}
@@ -1813,9 +1926,8 @@ If you didn't request this code, please ignore this email or contact support imm
           <h2 style="color: #1f2937; margin-top: 0;">Reset Your Password</h2>
           <p>Hi ${name},</p>
           <p>We received a request to reset your password. Enter this 6-digit code on the Myschoolbud reset page, then choose a new password:</p>
-          <div style="background-color: #eff6ff; border: 2px solid #3b82f6; padding: 20px; margin: 30px 0; border-radius: 8px; text-align: center;">
-            <p style="margin: 0; color: #1e40af; font-size: 32px; font-weight: 600; letter-spacing: 4px; font-family: 'Courier New', monospace;">${otpCode}</p>
-          </div>
+          <p>${otp.verificationSentence}</p>
+          ${otp.codeBlockHtml}
           <p style="color: #6b7280; font-size: 14px;">This code expires in 10 minutes. Do not share it with anyone.</p>
           <div style="text-align: center; margin: 24px 0;">
             <a href="${continueUrl}" style="background-color: #3b82f6; color: white; padding: 12px 30px; text-decoration: none; border-radius: 6px; display: inline-block; font-weight: bold;">Enter code and set password</a>
@@ -1833,9 +1945,10 @@ If you didn't request this code, please ignore this email or contact support imm
       from: this.getFormattedFrom(),
       replyTo: this.getReplyTo(),
       to: email,
-      subject: 'Your password reset code – Myschoolbud',
-      headers: { ...this.getEmailHeaders(), 'X-Priority': '1' },
+      subject: otp.subject,
+      headers: this.otpMailHeaders(),
       html,
+      text: `Hi ${name},\n\n${otp.verificationSentence}\n\nThis code expires in 10 minutes. Do not share it with anyone.\n\n${otp.originLine}\n`,
     });
     this.logger.log(`Password reset OTP email sent to ${email}`);
   }

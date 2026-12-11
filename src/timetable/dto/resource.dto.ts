@@ -118,6 +118,8 @@ export class SubjectDto {
 
   @ApiProperty({ required: false, type: [String], description: 'PRIMARY / JUNIOR / SENIOR from the catalog' })
   agoraLevelStreams?: string[];
+  /** Library field (CORE, SCIENCE, HUMANITIES, BUSINESS, TRADE, LANGUAGE, FAITH, ARTS) for grouping */
+  field?: string;
 
   @ApiProperty({ required: false })
   category?: string;

@@ -46,34 +46,34 @@ enum CurriculumSourceMode {
 }
 
 model SchoolStructureConfig {
-  id                     String               @id @default(cuid())
-  schoolId               String               @unique
-  terminologyOverrides   Json?
-  defaultClassArmNames   String[]             @default(["A", "B", "C"])
-  classLevelNamingMode   ClassLevelNamingMode @default(STANDARD)
-  subjectRegistryMode    SubjectRegistryMode  @default(AGORA_PLUS_CUSTOM)
-  defaultAgoraSubjectIds String[]             @default([])
-  facultyStructureVisible Boolean             @default(true)
-  teacherScope           TeacherScopeMode     @default(ASSIGNED_ONLY)
-  customRoles            String[]             @default([])
-  admissionApproverRoles String[]             @default([])
-  transferApproverRoles  String[]             @default([])
-  createdAt              DateTime             @default(now())
-  updatedAt              DateTime             @updatedAt
+  id                      String               @id @default(cuid())
+  schoolId                String               @unique
+  terminologyOverrides    Json?
+  defaultClassArmNames    String[]             @default(["A", "B", "C"])
+  classLevelNamingMode    ClassLevelNamingMode @default(STANDARD)
+  subjectRegistryMode     SubjectRegistryMode  @default(AGORA_PLUS_CUSTOM)
+  defaultAgoraSubjectIds  String[]             @default([])
+  facultyStructureVisible Boolean              @default(true)
+  teacherScope            TeacherScopeMode     @default(ASSIGNED_ONLY)
+  customRoles             String[]             @default([])
+  admissionApproverRoles  String[]             @default([])
+  transferApproverRoles   String[]             @default([])
+  createdAt               DateTime             @default(now())
+  updatedAt               DateTime             @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 }
 
 model SchoolHolidayPreset {
-  id             String   @id @default(cuid())
-  schoolId       String
-  name           String
-  startDate      DateTime
-  endDate        DateTime
-  recurringRule  String?
-  schoolType     String?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id            String   @id @default(cuid())
+  schoolId      String
+  name          String
+  startDate     DateTime
+  endDate       DateTime
+  recurringRule String?
+  schoolType    String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
@@ -81,28 +81,28 @@ model SchoolHolidayPreset {
 }
 
 model GradingPolicy {
-  id                                  String                @id @default(cuid())
-  schoolId                            String                @unique
-  gradeScaleType                      GradeScaleType        @default(PERCENTAGE)
-  gradeScaleBands                     Json?
-  passMark                            Decimal               @default(40)
-  defaultCaWeight                     Decimal               @default(40)
-  defaultExamWeight                   Decimal               @default(60)
-  defaultLateDuePenalty               Decimal               @default(0)
-  defaultLateTimerPenalty             Decimal               @default(0)
-  defaultIntegrityEnabled             Boolean               @default(false)
-  defaultViolationThreshold           Int                   @default(1)
-  defaultPointsPerViolation           Decimal               @default(0)
-  defaultAllowLateSubmissionAfterDue  Boolean               @default(false)
-  defaultAllowLateSubmissionAfterTimer Boolean              @default(false)
-  templatesMode                       TemplatesMode         @default(TEACHER_DISCRETION)
-  gradeLockDaysAfterTermEnd           Int                   @default(7)
-  reportCardReleaseMode               ReportCardReleaseMode @default(MANUAL)
-  gradeApprovalRequired               Boolean               @default(false)
-  gradeApproverRoles                  String[]              @default([])
-  minAttendancePercentForExam         Decimal               @default(75)
-  createdAt                           DateTime              @default(now())
-  updatedAt                           DateTime              @updatedAt
+  id                                   String                @id @default(cuid())
+  schoolId                             String                @unique
+  gradeScaleType                       GradeScaleType        @default(PERCENTAGE)
+  gradeScaleBands                      Json?
+  passMark                             Decimal               @default(40)
+  defaultCaWeight                      Decimal               @default(40)
+  defaultExamWeight                    Decimal               @default(60)
+  defaultLateDuePenalty                Decimal               @default(0)
+  defaultLateTimerPenalty              Decimal               @default(0)
+  defaultIntegrityEnabled              Boolean               @default(false)
+  defaultViolationThreshold            Int                   @default(1)
+  defaultPointsPerViolation            Decimal               @default(0)
+  defaultAllowLateSubmissionAfterDue   Boolean               @default(false)
+  defaultAllowLateSubmissionAfterTimer Boolean               @default(false)
+  templatesMode                        TemplatesMode         @default(TEACHER_DISCRETION)
+  gradeLockDaysAfterTermEnd            Int                   @default(7)
+  reportCardReleaseMode                ReportCardReleaseMode @default(MANUAL)
+  gradeApprovalRequired                Boolean               @default(false)
+  gradeApproverRoles                   String[]              @default([])
+  minAttendancePercentForExam          Decimal               @default(75)
+  createdAt                            DateTime              @default(now())
+  updatedAt                            DateTime              @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 }
@@ -186,6 +186,12 @@ model TimetablePolicy {
   schoolId                   String   @unique
   defaultPeriodLengthMinutes Int      @default(40)
   maxPeriodsPerTeacherPerDay Int      @default(6)
+  /// Weekly teaching load the who-teaches board warns past; a teacher can have their own.
+  maxPeriodsPerTeacherPerWeek Int     @default(30)
+  minPeriodsPerTeacherPerWeek Int     @default(18) // Below this a teacher counts as under-used (advisory)
+  nearFullPercent            Int      @default(90) // Share of the max at which a teacher counts as near full
+  /// Teachers already alerted as having too many lessons, so a save doesn't repeat the alert.
+  loadAlertedTeacherIds      String[] @default([])
   roomCapacityWarningEnabled Boolean  @default(true)
   examBlackoutEnabled        Boolean  @default(true)
   substituteNotifyRoles      String[] @default([])
@@ -225,33 +231,40 @@ model NotificationPolicy {
 }
 
 model FeeCategory {
-  id          String   @id @default(cuid())
-  schoolId    String
-  name        String
-  description String?
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id                String       @id @default(cuid())
+  schoolId          String
+  name              String
+  description       String?
+  isActive          Boolean      @default(true)
+  /// Bursary: mandatory vs optional (bus, trips), how often it is charged, and whether unpaid blocks clearance.
+  kind              FeeKind      @default(MANDATORY)
+  frequency         FeeFrequency @default(PER_TERM)
+  clearanceRelevant Boolean      @default(true)
+  glCode            String?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
 
-  school    School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  schedules FeeSchedule[]
+  school         School             @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  schedules      FeeSchedule[]
+  structureLines FeeStructureLine[]
+  invoiceLines   InvoiceLine[]
 
   @@unique([schoolId, name])
   @@index([schoolId])
 }
 
 model FeeSchedule {
-  id                 String    @id @default(cuid())
+  id                 String   @id @default(cuid())
   schoolId           String
   categoryId         String
   classLevelId       String?
   termId             String?
   amount             Decimal
   dueDate            DateTime
-  lateGraceDays      Int       @default(0)
-  latePenaltyPercent Decimal   @default(0)
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  lateGraceDays      Int      @default(0)
+  latePenaltyPercent Decimal  @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   school     School      @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   category   FeeCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
@@ -264,12 +277,23 @@ model FeeSchedule {
 }
 
 model FinancePolicy {
-  id                   String   @id @default(cuid())
-  schoolId             String   @unique
-  paymentMethods       String[] @default(["BANK_TRANSFER", "PAYSTACK", "CASH"])
-  feeVisibleToStudents Boolean  @default(false)
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  id                    String                @id @default(cuid())
+  schoolId              String                @unique
+  paymentMethods        String[]              @default(["BANK_TRANSFER", "PAYSTACK", "CASH"])
+  feeVisibleToStudents  Boolean               @default(false)
+  /// Bursary (ADR-025): WARN = TAC needs a typed reason when a clearance-relevant balance is owed.
+  transferClearanceMode TransferClearanceMode @default(WARN)
+  /// Who pays Schoolbud's processing fee on online payments (ADR-025: default PAYER).
+  platformFeeBearer     PlatformFeeBearer     @default(PAYER)
+  receiptFooter         String?
+  /// Scheduled fee reminders on/off (the rules live in FeeReminder).
+  remindersEnabled      Boolean               @default(true)
+  /// Email fee notices (bills, receipts, reminders) as well as the in-app inbox.
+  emailFeeNotices       Boolean               @default(true)
+  /// Copy those emails to guardians on file (contact records only; no parent login).
+  emailGuardians        Boolean               @default(true)
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 }
@@ -290,18 +314,18 @@ model CurriculumPolicy {
 }
 
 model SecurityPolicy {
-  id                                    String   @id @default(cuid())
-  schoolId                              String   @unique
-  sessionTimeoutMinutes                 Int      @default(480)
-  passwordMinLength                     Int      @default(8)
-  passwordRequireSpecialChar            Boolean  @default(true)
-  passwordResetDays                     Int      @default(90)
-  auditLogRetentionDays                 Int      @default(365)
-  alumniDataRetentionYears              Int      @default(7)
-  studentPhotoConsentRequired           Boolean  @default(false)
-  sensitiveChangesRequireEmailVerification Boolean @default(true)
-  createdAt                             DateTime @default(now())
-  updatedAt                             DateTime @updatedAt
+  id                                       String   @id @default(cuid())
+  schoolId                                 String   @unique
+  sessionTimeoutMinutes                    Int      @default(480)
+  passwordMinLength                        Int      @default(8)
+  passwordRequireSpecialChar               Boolean  @default(true)
+  passwordResetDays                        Int      @default(90)
+  auditLogRetentionDays                    Int      @default(365)
+  alumniDataRetentionYears                 Int      @default(7)
+  studentPhotoConsentRequired              Boolean  @default(false)
+  sensitiveChangesRequireEmailVerification Boolean  @default(true)
+  createdAt                                DateTime @default(now())
+  updatedAt                                DateTime @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 }
@@ -325,22 +349,22 @@ model StudentRecordAudit {
 }
 
 model SchoolCloudBackup {
-  id          String   @id @default(cuid())
-  schoolId    String
-  provider    String   // 'GOOGLE_DRIVE' | 'DROPBOX' | 'MEGA'
-  isConnected Boolean  @default(false)
+  id               String    @id @default(cuid())
+  schoolId         String
+  provider         String // 'GOOGLE_DRIVE' | 'DROPBOX' | 'MEGA'
+  isConnected      Boolean   @default(false)
   // OAuth providers (Google Drive, Dropbox)
-  accessToken  String?  // AES-256-GCM encrypted
-  refreshToken String?  // AES-256-GCM encrypted
-  tokenExpiry  DateTime?
+  accessToken      String? // AES-256-GCM encrypted
+  refreshToken     String? // AES-256-GCM encrypted
+  tokenExpiry      DateTime?
   // MEGA credentials
-  megaEmail    String?  // AES-256-GCM encrypted
-  megaPassword String?  // AES-256-GCM encrypted
+  megaEmail        String? // AES-256-GCM encrypted
+  megaPassword     String? // AES-256-GCM encrypted
   // Audit
   lastBackupAt     DateTime?
-  lastBackupStatus String?   // 'SUCCESS' | 'FAILED'
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  lastBackupStatus String? // 'SUCCESS' | 'FAILED'
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 

@@ -20,6 +20,9 @@ export class StudentDto {
   @ApiProperty({ example: '2010-05-15', description: 'Date of birth' })
   dateOfBirth: string;
 
+  @ApiPropertyOptional({ description: "MALE or FEMALE when recorded" })
+  gender?: string | null;
+
   @ApiProperty({ example: false, description: 'Whether profile is locked' })
   profileLocked: boolean;
 
@@ -87,6 +90,8 @@ export class StudentWithEnrollmentDto extends StudentDto {
     classLevel: string;
     academicYear: string;
     enrollmentDate: string;
+    classArmId?: string | null;
+    classArmName?: string | null;
     school: {
       id: string;
       name: string;

@@ -18,21 +18,23 @@ enum AdmissionStatus {
 }
 
 model Student {
-  id            String   @id @default(cuid())
-  uid           String   @unique
-  publicId      String?  @unique // Format: AG-{schoolname}-{short alphanumeric}
-  firstName     String
-  lastName      String
-  middleName    String?
-  dateOfBirth   DateTime
-  profileImage  String? // Cloudinary URL for student profile image
-  photoConsentGiven Boolean @default(false)
-  profileLocked Boolean  @default(false)
-  nationality   String? // e.g. Nigerian, Ghanaian
-  state         String? // e.g. Lagos, Abuja (state/region of origin or residence)
-  healthInfo    Json? // Health information (bloodGroup, allergies, medications, emergencyContact, emergencyContactPhone, medicalNotes)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id                String   @id @default(cuid())
+  uid               String   @unique
+  publicId          String?  @unique // Format: AG-{schoolname}-{short alphanumeric}
+  firstName         String
+  lastName          String
+  /// MALE | FEMALE; null when the school never recorded it
+  gender            String?
+  middleName        String?
+  dateOfBirth       DateTime
+  profileImage      String? // Cloudinary URL for student profile image
+  photoConsentGiven Boolean  @default(false)
+  profileLocked     Boolean  @default(false)
+  nationality       String? // e.g. Nigerian, Ghanaian
+  state             String? // e.g. Lagos, Abuja (state/region of origin or residence)
+  healthInfo        Json? // Health information (bloodGroup, allergies, medications, emergencyContact, emergencyContactPhone, medicalNotes)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
   userId String @unique
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -48,12 +50,18 @@ model Student {
   studyDecks            StudyDeck[]
   studySessions         StudySession[]
   dailyReviewPlans      DailyReviewPlan[]
+  invoices              Invoice[]
+  payments              Payment[]
 
+  subjectChoices    StudentSubjectChoice[]
   @@index([uid])
   @@index([userId])
   @@index([publicId])
 }
 
+/// ON ICE (2026-12-03): parent access is paused. Parent / StudentGuardian are contact
+/// records only — do NOT add parent login, a PARENT role, pay links or bursary flows
+/// until docs/adr/025-bursary-product-decisions.md is superseded.
 model Parent {
   id           String   @id @default(cuid())
   firstName    String
@@ -147,15 +155,18 @@ model Transfer {
   tacUsedAt      DateTime? // When TAC was used (one-time use)
   tacUsedBy      String? // School ID that used the TAC
 
-  reason          String?
-  requestedBy     String?
-  approvedBy      String?
-  approvedAt      DateTime?
-  rejectedAt      DateTime?
-  rejectionReason String?
-  completedAt     DateTime? // When transfer was completed
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  reason                String?
+  requestedBy           String?
+  approvedBy            String?
+  approvedAt            DateTime?
+  rejectedAt            DateTime?
+  rejectionReason       String?
+  completedAt           DateTime? // When transfer was completed
+  /// Bursary (ADR-025): balance snapshot at TAC time — for the SENDING school only. Never expose to the receiving school.
+  financeSnapshot       Json?
+  financeOverrideReason String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
   student    Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
   fromSchool School  @relation("TransferFrom", fields: [fromSchoolId], references: [id])
@@ -194,27 +205,27 @@ model CourseRegistration {
 }
 
 model AdmissionApplication {
-  id                    String          @id @default(cuid())
-  schoolId              String
-  firstName             String
-  middleName            String?
-  lastName              String
-  email                 String
-  phone                 String?
-  dateOfBirth           DateTime
-  gender                String
-  address               String?
-  nationality           String
-  state                 String
-  classLevel            String?
-  classArmId            String?
-  academicYear          String?
+  id           String   @id @default(cuid())
+  schoolId     String
+  firstName    String
+  middleName   String?
+  lastName     String
+  email        String
+  phone        String?
+  dateOfBirth  DateTime
+  gender       String
+  address      String?
+  nationality  String
+  state        String
+  classLevel   String?
+  classArmId   String?
+  academicYear String?
 
   // Parent info
-  parentName            String
-  parentPhone           String
-  parentEmail           String?
-  parentRelationship    String
+  parentName         String
+  parentPhone        String
+  parentEmail        String?
+  parentRelationship String
 
   // Health info
   bloodGroup            String?
@@ -224,16 +235,16 @@ model AdmissionApplication {
   emergencyContactPhone String?
   medicalNotes          String?
 
-  status                AdmissionStatus @default(PENDING)
-  reviewedBy            String?         // SchoolAdmin ID
-  reviewedAt            DateTime?
-  rejectionReason       String?
+  status          AdmissionStatus @default(PENDING)
+  reviewedBy      String? // SchoolAdmin ID
+  reviewedAt      DateTime?
+  rejectionReason String?
 
-  createdAt             DateTime        @default(now())
-  updatedAt             DateTime        @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  school                School          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  documents             AdmissionDocument[]
+  school    School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  documents AdmissionDocument[]
 
   @@index([schoolId])
   @@index([status])

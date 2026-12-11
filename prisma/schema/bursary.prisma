@@ -1,0 +1,564 @@
+// =============================================================================
+// Bursary (Schoolbud "Bursary Pro") — fees, invoices, payments, receipts, ledger.
+// Design + decisions: docs/adr/025-bursary-product-decisions.md
+//
+// Rules:
+//  - Money is Decimal(14,2) in naira. Paystack amounts are converted to kobo at the edge.
+//  - StudentAccountLedger is append-only. Corrections are reversing entries, never updates.
+//  - Schoolbud never holds school money (see ADR-025 compliance guardrails).
+//  - Parent access is ON ICE — no parent-facing models here.
+// =============================================================================
+
+enum FeeKind {
+  MANDATORY
+  OPTIONAL
+}
+
+enum FeeFrequency {
+  ONE_OFF
+  PER_TERM
+  PER_SESSION
+}
+
+enum FeeStructureStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum FeeTargetScope {
+  SCHOOL
+  FACULTY
+  CLASS_LEVEL // a class (JSS1) or, for TERTIARY, a department
+  CLASS_ARM // an arm (Gold) or, for TERTIARY, a level (100L)
+}
+
+enum InvoiceStatus {
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  WAIVED
+  VOID
+}
+
+enum InvoiceAdjustmentType {
+  DISCOUNT
+  WAIVER
+  SCHOLARSHIP
+  PENALTY
+  WRITE_OFF
+  OPENING_BALANCE
+  /// A fee plan's price changed after the bill went out (see FeePriceChange).
+  PRICE_INCREASE
+  PRICE_DECREASE
+}
+
+/// When a fee plan's new prices take effect.
+enum FeePriceEffective {
+  NEXT_BILL // from the plan's next bill; bills already sent keep their price
+  NEXT_SESSION // from the first bill of the next session
+  NOW // also this term's bills, by adjustment
+}
+
+enum FeePriceChangeStatus {
+  PENDING // waiting for someone else to approve (changes bills already sent)
+  SCHEDULED // waiting for the next session
+  APPLIED
+  REJECTED
+  CANCELLED
+}
+
+enum BursaryApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum PaymentChannel {
+  PAYSTACK
+  BANK_TRANSFER
+  REMITA
+  CASH
+  POS
+  OTHER
+}
+
+enum PaymentStatus {
+  PENDING // awaiting bursar confirmation (e.g. student-uploaded proof) or provider webhook
+  CONFIRMED
+  SETTLED // provider has paid the school's bank (online payments only)
+  REJECTED
+  REVERSED
+  DISPUTED
+}
+
+/// Who collected the money. Only SCHOOLBUD-collected payments carry a platform fee.
+enum PaymentCollector {
+  SCHOOLBUD
+  EXTERNAL
+}
+
+enum LedgerEntryType {
+  INVOICE
+  ADJUSTMENT
+  PAYMENT
+  PAYMENT_REVERSAL
+  INVOICE_VOID
+}
+
+enum TransferClearanceMode {
+  BLOCK
+  WARN
+  OFF
+}
+
+enum PlatformFeeBearer {
+  PAYER
+  SCHOOL
+}
+
+/// How often a pocket bills. ONE_OFF pockets bill once (a trip, an event).
+enum FeeRecurrence {
+  PER_TERM
+  PER_SESSION
+  ONE_OFF
+}
+
+enum FeePocketStatus {
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+/// A standing fee ("School fees", "Bus", "Hostel"). Its setup is the live definition; every term (or
+/// session) it is billed as a cycle: a locked FeeStructure snapshot, so past bills never change.
+model FeePocket {
+  id            String          @id @default(cuid())
+  schoolId      String
+  name          String
+  description   String?
+  /// Template the pocket started from (drives its icon and colour in the UI).
+  template      String?
+  recurrence    FeeRecurrence   @default(PER_TERM)
+  status        FeePocketStatus @default(ACTIVE)
+  /// Bill each new term/session automatically, and bill students who enrol late.
+  autoBill      Boolean         @default(true)
+  /// Recurring pockets: due this many days after the term/session starts.
+  dueOffsetDays Int             @default(14)
+  /// { targets: [{scope, scopeId}], lines: [{categoryId, amount, isOptional, rates?: {classLevelId: amount}}], dueDate? }
+  setup         Json
+  createdById   String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  school       School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  cycles       FeeStructure[]
+  reminders    FeeReminder[]
+  priceChanges FeePriceChange[]
+
+  @@index([schoolId, status])
+}
+
+/// A change to a fee plan's prices: what changed, from when, and who asked and approved.
+/// The plan's price history is this table.
+model FeePriceChange {
+  id                String               @id @default(cuid())
+  schoolId          String
+  pocketId          String
+  effective         FeePriceEffective
+  status            FeePriceChangeStatus
+  /// NEXT_SESSION: applies to the first session starting after this date (the current session's start).
+  afterSessionEnd   DateTime? // applies to the first session that ends after this date (the current session's end)
+  /// The cycle whose bills were changed (NOW).
+  cycleId           String?
+  /// Setups before and after (same shape as FeePocket.setup), and the readable per-fee diff.
+  before            Json
+  after             Json
+  changes           Json
+  /// NOW: also charge students who had already paid in full.
+  includePaid       Boolean              @default(false)
+  notify            Boolean              @default(false)
+  reason            String?
+  billsChanged      Int                  @default(0)
+  netChange         Decimal              @default(0) @db.Decimal(14, 2)
+  requestedById     String
+  decidedById       String?
+  decidedAt         DateTime?
+  appliedAt         DateTime?
+  createdAt         DateTime             @default(now())
+
+  pocket      FeePocket           @relation(fields: [pocketId], references: [id], onDelete: Cascade)
+  adjustments InvoiceAdjustment[]
+
+  @@index([pocketId, createdAt])
+  @@index([schoolId, status])
+}
+
+/// A scheduled fee reminder rule. Sent at 08:00 Lagos to students (and guardians by email) who
+/// still owe on a bill. offsetDays < 0 = before the due date, 0 = on it, > 0 = after it.
+model FeeReminder {
+  id              String   @id @default(cuid())
+  schoolId        String
+  /// Only bills from this pocket; null = every bill.
+  pocketId        String?
+  offsetDays      Int
+  /// After-due rules: send again every N days until `repeatUntilDays` after the due date.
+  repeatEveryDays Int?
+  repeatUntilDays Int?
+  /// The school's own words. Placeholders: {student} {amount} {due} {fee} {school}.
+  message         String?
+  isActive        Boolean  @default(true)
+  createdById     String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  school School     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  pocket FeePocket? @relation(fields: [pocketId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId, isActive])
+  @@index([pocketId])
+}
+
+model FeeStructure {
+  id                String             @id @default(cuid())
+  schoolId          String
+  /// Set when this structure is one billing cycle of a pocket.
+  pocketId          String?
+  name              String
+  description       String?
+  academicSessionId String?
+  termId            String?
+  /// Section this bill run is for (PRIMARY/SECONDARY/TERTIARY) when sections keep their own calendars.
+  /// Null: a shared calendar, or an older run that covered every section by term name.
+  schoolType        String?
+  status            FeeStructureStatus @default(DRAFT)
+  version           Int                @default(1)
+  publishedAt       DateTime?
+  publishedById     String? // userId
+  createdById       String? // userId
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  school          School               @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicSession AcademicSession?     @relation(fields: [academicSessionId], references: [id], onDelete: SetNull)
+  term            Term?                @relation(fields: [termId], references: [id], onDelete: SetNull)
+  pocket          FeePocket?           @relation(fields: [pocketId], references: [id], onDelete: SetNull)
+  lines           FeeStructureLine[]
+  targets         FeeStructureTarget[]
+  invoices        Invoice[]
+
+  @@index([schoolId])
+  @@index([schoolId, status])
+  @@index([termId])
+  @@index([pocketId])
+}
+
+model FeeStructureTarget {
+  id          String         @id @default(cuid())
+  structureId String
+  scope       FeeTargetScope
+  scopeId     String? // null when scope = SCHOOL
+
+  structure FeeStructure @relation(fields: [structureId], references: [id], onDelete: Cascade)
+
+  @@index([structureId])
+}
+
+model FeeStructureLine {
+  id          String   @id @default(cuid())
+  structureId String
+  categoryId  String
+  amount      Decimal  @db.Decimal(14, 2)
+  dueDate     DateTime
+  isOptional  Boolean  @default(false)
+  sortOrder   Int      @default(0)
+  /// Who this line applies to within the structure: null = everyone; {levelIds} or {exceptLevelIds}
+  /// (per-class pricing: one line per price band).
+  appliesTo   Json?
+
+  structure FeeStructure @relation(fields: [structureId], references: [id], onDelete: Cascade)
+  category  FeeCategory  @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  @@index([structureId])
+  @@index([categoryId])
+}
+
+model Invoice {
+  id               String        @id @default(cuid())
+  schoolId         String
+  studentId        String
+  enrollmentId     String?
+  structureId      String?
+  number           String // e.g. INV-2026-000123 (per school)
+  title            String
+  status           InvoiceStatus @default(ISSUED)
+  totalAmount      Decimal       @db.Decimal(14, 2)
+  adjustmentsTotal Decimal       @default(0) @db.Decimal(14, 2) // signed: penalties +, discounts -
+  amountPaid       Decimal       @default(0) @db.Decimal(14, 2)
+  balance          Decimal       @db.Decimal(14, 2)
+  dueDate          DateTime
+  issuedAt         DateTime      @default(now())
+  voidedAt         DateTime?
+  voidReason       String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  school      School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student     Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  structure   FeeStructure?       @relation(fields: [structureId], references: [id], onDelete: SetNull)
+  lines       InvoiceLine[]
+  adjustments InvoiceAdjustment[]
+  allocations PaymentAllocation[]
+
+  @@unique([schoolId, number])
+  @@unique([structureId, studentId]) // idempotent publish
+  @@index([schoolId, status])
+  @@index([schoolId, studentId])
+  @@index([schoolId, dueDate])
+}
+
+model InvoiceLine {
+  id                String   @id @default(cuid())
+  invoiceId         String
+  categoryId        String?
+  description       String
+  amount            Decimal  @db.Decimal(14, 2)
+  amountPaid        Decimal  @default(0) @db.Decimal(14, 2)
+  dueDate           DateTime
+  isOptional        Boolean  @default(false)
+  accepted          Boolean  @default(true) // optional lines can be declined (then excluded from totals)
+  clearanceRelevant Boolean  @default(true)
+  sortOrder         Int      @default(0)
+
+  invoice     Invoice             @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  category    FeeCategory?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  allocations PaymentAllocation[]
+
+  @@index([invoiceId])
+}
+
+model InvoiceAdjustment {
+  id            String                @id @default(cuid())
+  schoolId      String
+  invoiceId     String
+  type          InvoiceAdjustmentType
+  amount        Decimal               @db.Decimal(14, 2) // always positive; direction comes from type
+  reason        String
+  status        BursaryApprovalStatus @default(PENDING)
+  requestedById String // userId
+  decidedById   String? // userId
+  decidedAt     DateTime?
+  /// Set when a fee plan price change made this adjustment.
+  priceChangeId String?
+  /// The fee a price change moved (no FK: the fee can be deleted later). A bill's price for a fee is
+  /// its line amount plus these PRICE_INCREASE/PRICE_DECREASE adjustments.
+  categoryId    String?
+  createdAt     DateTime              @default(now())
+
+  school      School          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  invoice     Invoice         @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  priceChange FeePriceChange? @relation(fields: [priceChangeId], references: [id], onDelete: SetNull)
+
+  @@index([schoolId, status])
+  @@index([invoiceId])
+  @@index([priceChangeId])
+}
+
+model Payment {
+  id              String           @id @default(cuid())
+  schoolId        String
+  studentId       String
+  /// Amount credited to the student's account at the school (excludes Schoolbud's processing fee).
+  amount          Decimal          @db.Decimal(14, 2)
+  channel         PaymentChannel
+  status          PaymentStatus    @default(PENDING)
+  collectedBy     PaymentCollector @default(EXTERNAL)
+  /// Online payments only: what the payer was charged, Schoolbud's fee, the provider's fee, and what the school nets.
+  grossAmount     Decimal?         @db.Decimal(14, 2)
+  platformFee     Decimal          @default(0) @db.Decimal(14, 2)
+  providerFee     Decimal          @default(0) @db.Decimal(14, 2)
+  schoolNet       Decimal?         @db.Decimal(14, 2)
+  providerRef     String? // Paystack reference, Remita RRR, bank/teller reference
+  payerName       String?
+  narration       String?
+  proofUrl        String?
+  paidAt          DateTime
+  recordedById    String? // userId
+  recordedByRole  String? // SCHOOL_ADMIN | STUDENT | SYSTEM
+  confirmedById   String?
+  confirmedAt     DateTime?
+  rejectionReason String?
+  reversedAt      DateTime?
+  reversalReason  String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  school      School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student     Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  allocations PaymentAllocation[]
+  receipt     Receipt?
+
+  @@unique([schoolId, providerRef])
+  @@index([schoolId, status])
+  @@index([schoolId, studentId])
+  @@index([schoolId, paidAt])
+}
+
+model PaymentAllocation {
+  id            String   @id @default(cuid())
+  paymentId     String
+  invoiceId     String
+  invoiceLineId String
+  amount        Decimal  @db.Decimal(14, 2)
+  createdAt     DateTime @default(now())
+
+  payment     Payment     @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoice     Invoice     @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoiceLine InvoiceLine @relation(fields: [invoiceLineId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@index([invoiceId])
+}
+
+model Receipt {
+  id         String    @id @default(cuid())
+  schoolId   String
+  paymentId  String    @unique
+  studentId  String
+  number     String // e.g. RCT-2026-000123 (per school)
+  verifyCode String    @unique // public QR verification code
+  amount     Decimal   @db.Decimal(14, 2)
+  issuedAt   DateTime  @default(now())
+  voidedAt   DateTime?
+  voidReason String?
+
+  school  School  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@unique([schoolId, number])
+  @@index([schoolId, studentId])
+}
+
+/// Append-only. Balance = sum(debit) - sum(credit) per (schoolId, studentId).
+model StudentAccountLedger {
+  id          String          @id @default(cuid())
+  schoolId    String
+  studentId   String
+  entryType   LedgerEntryType
+  refId       String // invoice, adjustment or payment id
+  description String
+  debit       Decimal         @default(0) @db.Decimal(14, 2)
+  credit      Decimal         @default(0) @db.Decimal(14, 2)
+  createdAt   DateTime        @default(now())
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId, studentId, createdAt])
+  @@index([refId])
+}
+
+/// Sequential, gap-free numbers per school/kind/year (invoices, receipts).
+model BursaryCounter {
+  schoolId String
+  kind     String // INVOICE | RECEIPT
+  year     Int
+  value    Int    @default(0)
+
+  @@id([schoolId, kind, year])
+}
+
+/// Paystack subaccount per school (option A split payments; phase 2).
+model SchoolPaymentAccount {
+  id                      String    @id @default(cuid())
+  schoolId                String    @unique
+  provider                String    @default("PAYSTACK")
+  subaccountCode          String?   @unique
+  bankCode                String?
+  bankName                String?
+  accountName             String?
+  accountLast4            String?
+  status                  String    @default("PENDING") // PENDING | ACTIVE | SUSPENDED
+  /// Per-school processing-fee override in kobo (pilots, deals). Null = platform default.
+  platformFeeOverrideKobo Int?
+  verifiedAt              DateTime?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+}
+
+/// A request to connect or change where fees are paid out. Confirmed with an emailed code; a change
+/// to an existing account then waits 24 hours (and can be stopped) before money is redirected.
+model PayoutAccountChange {
+  id              String    @id @default(cuid())
+  schoolId        String
+  requestedById   String
+  bankCode        String
+  bankName        String?
+  accountName     String
+  /// Full number, kept only until the change is applied or stopped (then cleared; last 4 stay).
+  accountNumber   String?
+  accountLast4    String
+  /// AWAITING_CODE | SCHEDULED | APPLIED | CANCELLED | EXPIRED
+  status          String    @default("AWAITING_CODE")
+  codeHash        String?
+  codeExpiresAt   DateTime?
+  attempts        Int       @default(0)
+  confirmedAt     DateTime?
+  effectiveAt     DateTime?
+  /// sha256 of the "This wasn't me" link token.
+  cancelTokenHash String?   @unique
+  cancelledById   String?
+  cancelledVia    String?
+  appliedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([schoolId, status])
+  @@index([status, effectiveAt])
+}
+
+/// Schoolbud's flat processing fee, editable by super admins. Append-only history; latest effective row wins.
+/// Fallback when empty: env PLATFORM_FEE_FLAT_NGN (default 50).
+model PlatformFeeSetting {
+  id            String   @id @default(cuid())
+  amountKobo    Int
+  effectiveFrom DateTime @default(now())
+  changedById   String?
+  reason        String?
+  createdAt     DateTime @default(now())
+
+  @@index([effectiveFrom])
+}
+
+model FinanceAuditLog {
+  id          String   @id @default(cuid())
+  schoolId    String
+  actorUserId String?
+  action      String // e.g. STRUCTURE_PUBLISHED, PAYMENT_RECORDED, ADJUSTMENT_APPROVED
+  entityType  String
+  entityId    String
+  before      Json?
+  after       Json?
+  createdAt   DateTime @default(now())
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId, createdAt])
+  @@index([entityType, entityId])
+}
+
+/// Someone the school owner has allowed to see finance insights (revenue, collection, growth).
+/// The owner always can; nobody else can unless listed here — principals included.
+model FinanceInsightsGrant {
+  id          String   @id @default(cuid())
+  schoolId    String
+  adminId     String   @unique
+  grantedById String?
+  createdAt   DateTime @default(now())
+
+  school School      @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  admin  SchoolAdmin @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId])
+}

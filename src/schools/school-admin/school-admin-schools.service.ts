@@ -31,7 +31,7 @@ import { UserWithContext } from '../../auth/types/user-with-context.type';
 import { CloudinaryService } from '../../storage/cloudinary/cloudinary.service';
 import { EmailService } from '../../email/email.service';
 import { randomBytes } from 'crypto';
-import { AdminAccessTier, hasPrincipalAccess } from '../dto/permission.dto';
+import { AdminAccessTier, hasPrincipalAccess, isSchoolOwnerRole } from '../dto/permission.dto';
 import { LiveStatusService } from '../../live-status/live-status.service';
 import { Prisma, SessionStatus, TermStatus, SchemeOfWorkStatus } from '@prisma/client';
 import { RedisService } from '../../common/redis/redis.service';
@@ -282,16 +282,17 @@ export class SchoolAdminSchoolsService {
     const lastMonth = new Date(now);
     lastMonth.setMonth(lastMonth.getMonth() - 1);
     const typeFilter = this.enrollmentSchoolTypeSql(schoolId, schoolType);
-    const classTypeFilter = schoolType
-      ? Prisma.sql`AND type = ${schoolType}`
+    const teacherTypeFilter = schoolType
+      ? Prisma.sql`AND t."schoolType" = ${schoolType}`
       : Prisma.empty;
+    const admissionTypeFilter = this.admissionSchoolTypeSql(schoolId, schoolType);
 
     const [enrollmentPair, teacherPair, classPair, admissionPair, recentEnrollments] =
       await Promise.all([
         this.prisma.$queryRaw<Array<{ current: number; previous: number }>>`
           SELECT
-            COUNT(*) FILTER (WHERE e."isActive" = true)::int AS current,
-            COUNT(*) FILTER (WHERE e."isActive" = true AND e."createdAt" <= ${lastMonth})::int AS previous
+            COUNT(DISTINCT e."studentId") FILTER (WHERE e."isActive" = true)::int AS current,
+            COUNT(DISTINCT e."studentId") FILTER (WHERE e."isActive" = true AND e."createdAt" <= ${lastMonth})::int AS previous
           FROM "Enrollment" e
           WHERE e."schoolId" = ${schoolId}
           ${typeFilter}
@@ -302,15 +303,9 @@ export class SchoolAdminSchoolsService {
             COUNT(*) FILTER (WHERE t."createdAt" <= ${lastMonth})::int AS previous
           FROM "Teacher" t
           WHERE t."schoolId" = ${schoolId}
+          ${teacherTypeFilter}
         `,
-        this.prisma.$queryRaw<Array<{ current: number; previous: number }>>`
-          SELECT
-            COUNT(*) FILTER (WHERE c."isActive" = true)::int AS current,
-            COUNT(*) FILTER (WHERE c."isActive" = true AND c."createdAt" <= ${lastMonth})::int AS previous
-          FROM "Class" c
-          WHERE c."schoolId" = ${schoolId}
-          ${classTypeFilter}
-        `,
+        this.activeClassCountQuery(schoolId, schoolType, lastMonth),
         Promise.resolve(
           this.prisma.$queryRaw<Array<{ current: number; previous: number }>>`
             SELECT
@@ -319,6 +314,7 @@ export class SchoolAdminSchoolsService {
             FROM "AdmissionApplication" a
             WHERE a."schoolId" = ${schoolId}
               AND a.status = 'PENDING'::"AdmissionStatus"
+              ${admissionTypeFilter}
           `
         ).catch(() => [{ current: 0, previous: 0 }]),
         this.prisma.enrollment.findMany({
@@ -326,7 +322,17 @@ export class SchoolAdminSchoolsService {
             schoolId,
             isActive: true,
             ...(schoolType
-              ? { class: { type: schoolType as any, isActive: true } }
+              ? {
+                  OR: [
+                    { class: { type: schoolType as any, isActive: true } },
+                    {
+                      classArm: {
+                        isActive: true,
+                        classLevel: { type: schoolType as any, isActive: true },
+                      },
+                    },
+                  ],
+                }
               : {}),
           },
           include: {
@@ -339,6 +345,12 @@ export class SchoolAdminSchoolsService {
                 profileImage: true,
                 uid: true,
                 publicId: true,
+              },
+            },
+            classArm: {
+              select: {
+                name: true,
+                classLevel: { select: { name: true } },
               },
             },
           },
@@ -363,15 +375,20 @@ export class SchoolAdminSchoolsService {
       pendingAdmissionsChange: admissions.current - admissions.previous,
     };
 
-    const recentStudents: RecentStudentDto[] = recentEnrollments.map((enrollment) => ({
-      id: enrollment.student.id,
-      name: `${enrollment.student.firstName} ${enrollment.student.middleName ? `${enrollment.student.middleName} ` : ''}${enrollment.student.lastName}`.trim(),
-      profileImage: enrollment.student.profileImage ?? null,
-      classLevel: enrollment.classLevel || 'N/A',
-      admissionNumber: enrollment.student.uid || enrollment.student.publicId || 'N/A',
-      status: enrollment.isActive ? 'active' : 'inactive',
-      createdAt: enrollment.createdAt.toISOString().split('T')[0],
-    }));
+    const recentStudents: RecentStudentDto[] = recentEnrollments.map((enrollment) => {
+      const armLabel = enrollment.classArm
+        ? `${enrollment.classArm.classLevel.name} ${enrollment.classArm.name}`.trim()
+        : null;
+      return {
+        id: enrollment.student.id,
+        name: `${enrollment.student.firstName} ${enrollment.student.middleName ? `${enrollment.student.middleName} ` : ''}${enrollment.student.lastName}`.trim(),
+        profileImage: enrollment.student.profileImage ?? null,
+        classLevel: armLabel || enrollment.classLevel || 'N/A',
+        admissionNumber: enrollment.student.uid || enrollment.student.publicId || 'N/A',
+        status: enrollment.isActive ? 'active' : 'inactive',
+        createdAt: enrollment.createdAt.toISOString().split('T')[0],
+      };
+    });
 
     const payload: SchoolDashboardDto = { stats, recentStudents };
     await this.redis.setJson(cacheKey, payload);
@@ -401,8 +418,8 @@ export class SchoolAdminSchoolsService {
     weekStart.setHours(0, 0, 0, 0);
 
     const typeFilter = this.enrollmentSchoolTypeSql(schoolId, schoolType);
-    const classTypeFilter = schoolType
-      ? Prisma.sql`AND type = ${schoolType}`
+    const teacherTypeFilter = schoolType
+      ? Prisma.sql`AND t."schoolType" = ${schoolType}`
       : Prisma.empty;
 
     const [enrollmentMonths, teacherMonths, classMonths, enrollmentDays, distributionRows] =
@@ -422,18 +439,10 @@ export class SchoolAdminSchoolsService {
           FROM "Teacher" t
           WHERE t."schoolId" = ${schoolId}
             AND t."createdAt" >= ${sixMonthsAgo}
+          ${teacherTypeFilter}
           GROUP BY 1
         `,
-        this.prisma.$queryRaw<Array<{ month: Date; count: number }>>`
-          SELECT date_trunc('month', timezone('Africa/Lagos', c."createdAt")) AS month,
-                 COUNT(*)::int AS count
-          FROM "Class" c
-          WHERE c."schoolId" = ${schoolId}
-            AND c."isActive" = true
-            AND c."createdAt" >= ${sixMonthsAgo}
-          ${classTypeFilter}
-          GROUP BY 1
-        `,
+        this.activeClassMonthQuery(schoolId, schoolType, sixMonthsAgo),
         this.prisma.$queryRaw<Array<{ day: Date; count: number }>>`
           SELECT date_trunc('day', timezone('Africa/Lagos', e."createdAt")) AS day,
                  COUNT(*)::int AS count
@@ -509,11 +518,110 @@ export class SchoolAdminSchoolsService {
         SELECT c.id FROM "Class" c
         WHERE c."schoolId" = ${schoolId} AND c.type = ${schoolType} AND c."isActive" = true
       )
+      OR e."classArmId" IN (
+        SELECT ca.id FROM "ClassArm" ca
+        INNER JOIN "ClassLevel" cl ON cl.id = ca."classLevelId"
+        WHERE cl."schoolId" = ${schoolId}
+          AND cl.type = ${schoolType}
+          AND cl."isActive" = true
+          AND ca."isActive" = true
+      )
+      OR e."classLevel" IN (
+        SELECT cl.name FROM "ClassLevel" cl
+        WHERE cl."schoolId" = ${schoolId} AND cl.type = ${schoolType} AND cl."isActive" = true
+      )
       OR e."classLevel" IN (
         SELECT c.name FROM "Class" c
         WHERE c."schoolId" = ${schoolId} AND c.type = ${schoolType} AND c."isActive" = true
       )
     )`;
+  }
+
+  private admissionSchoolTypeSql(schoolId: string, schoolType?: string): Prisma.Sql {
+    if (!schoolType) return Prisma.empty;
+    return Prisma.sql`AND (
+      a."classArmId" IN (
+        SELECT ca.id FROM "ClassArm" ca
+        INNER JOIN "ClassLevel" cl ON cl.id = ca."classLevelId"
+        WHERE cl."schoolId" = ${schoolId}
+          AND cl.type = ${schoolType}
+          AND cl."isActive" = true
+      )
+      OR a."classLevel" IN (
+        SELECT cl.name FROM "ClassLevel" cl
+        WHERE cl."schoolId" = ${schoolId} AND cl.type = ${schoolType} AND cl."isActive" = true
+      )
+      OR a."classLevel" IN (
+        SELECT c.name FROM "Class" c
+        WHERE c."schoolId" = ${schoolId} AND c.type = ${schoolType} AND c."isActive" = true
+      )
+    )`;
+  }
+
+  private activeClassCountQuery(
+    schoolId: string,
+    schoolType: string | undefined,
+    lastMonth: Date,
+  ) {
+    if (schoolType === 'PRIMARY' || schoolType === 'SECONDARY') {
+      return this.prisma.$queryRaw<Array<{ current: number; previous: number }>>`
+        SELECT
+          COUNT(*) FILTER (WHERE ca."isActive" = true)::int AS current,
+          COUNT(*) FILTER (WHERE ca."isActive" = true AND ca."createdAt" <= ${lastMonth})::int AS previous
+        FROM "ClassArm" ca
+        INNER JOIN "ClassLevel" cl ON cl.id = ca."classLevelId"
+        WHERE cl."schoolId" = ${schoolId}
+          AND cl.type = ${schoolType}
+          AND cl."isActive" = true
+      `;
+    }
+
+    const classTypeFilter = schoolType
+      ? Prisma.sql`AND c.type = ${schoolType}`
+      : Prisma.empty;
+    return this.prisma.$queryRaw<Array<{ current: number; previous: number }>>`
+      SELECT
+        COUNT(*) FILTER (WHERE c."isActive" = true)::int AS current,
+        COUNT(*) FILTER (WHERE c."isActive" = true AND c."createdAt" <= ${lastMonth})::int AS previous
+      FROM "Class" c
+      WHERE c."schoolId" = ${schoolId}
+      ${classTypeFilter}
+    `;
+  }
+
+  private activeClassMonthQuery(
+    schoolId: string,
+    schoolType: string | undefined,
+    sixMonthsAgo: Date,
+  ) {
+    if (schoolType === 'PRIMARY' || schoolType === 'SECONDARY') {
+      return this.prisma.$queryRaw<Array<{ month: Date; count: number }>>`
+        SELECT date_trunc('month', timezone('Africa/Lagos', ca."createdAt")) AS month,
+               COUNT(*)::int AS count
+        FROM "ClassArm" ca
+        INNER JOIN "ClassLevel" cl ON cl.id = ca."classLevelId"
+        WHERE cl."schoolId" = ${schoolId}
+          AND cl.type = ${schoolType}
+          AND cl."isActive" = true
+          AND ca."isActive" = true
+          AND ca."createdAt" >= ${sixMonthsAgo}
+        GROUP BY 1
+      `;
+    }
+
+    const classTypeFilter = schoolType
+      ? Prisma.sql`AND c.type = ${schoolType}`
+      : Prisma.empty;
+    return this.prisma.$queryRaw<Array<{ month: Date; count: number }>>`
+      SELECT date_trunc('month', timezone('Africa/Lagos', c."createdAt")) AS month,
+             COUNT(*)::int AS count
+      FROM "Class" c
+      WHERE c."schoolId" = ${schoolId}
+        AND c."isActive" = true
+        AND c."createdAt" >= ${sixMonthsAgo}
+      ${classTypeFilter}
+      GROUP BY 1
+    `;
   }
 
   private async resolveSetupClasses(
@@ -640,6 +748,7 @@ export class SchoolAdminSchoolsService {
       schemeCount,
       classInfo,
       studentCount,
+      schoolDayCount,
     ] = await Promise.all([
       this.prisma.event.count({
         where: {
@@ -661,7 +770,12 @@ export class SchoolAdminSchoolsService {
             : {}),
         },
       }),
-      this.prisma.teacher.count({ where: { schoolId } }),
+      this.prisma.teacher.count({
+        where: {
+          schoolId,
+          ...(schoolType ? { schoolType } : {}),
+        },
+      }),
       termId
         ? this.prisma.timetablePeriod.count({
             where: {
@@ -692,9 +806,23 @@ export class SchoolAdminSchoolsService {
           schoolId,
           isActive: true,
           ...(schoolType
-            ? { class: { type: schoolType as any, isActive: true } }
+            ? {
+                OR: [
+                  { class: { type: schoolType as any, isActive: true } },
+                  {
+                    classArm: {
+                      isActive: true,
+                      classLevel: { type: schoolType as any, isActive: true },
+                    },
+                  },
+                ],
+              }
             : {}),
         },
+      }),
+      // The school's own bell times (saving the day, even unchanged, counts as checked)
+      this.prisma.bellScheduleTemplate.count({
+        where: { schoolId, ...(schoolType ? { schoolType: schoolType as any } : {}) },
       }),
     ]);
 
@@ -707,6 +835,8 @@ export class SchoolAdminSchoolsService {
       hasSubjects: subjectCount > 0,
       hasClasses: classCount > 0,
       hasStaff: teacherCount > 0,
+      // A school already building timetables has clearly accepted its day
+      hasSchoolDay: schoolDayCount > 0 || timetableCount > 0,
       hasTimetable: timetableCount > 0,
       hasCurriculum: schemeCount > 0,
       hasStudents: studentCount > 0,
@@ -794,115 +924,33 @@ export class SchoolAdminSchoolsService {
     // - All: Unassigned teachers (newly imported)
     let teacherIdsForSchoolType: string[] | undefined;
     if (schoolType) {
-      const teacherIdSets = new Set<string>();
-
-      // Get all Class records of the specified school type (for backward compatibility)
-      const classesOfType = await this.prisma.class.findMany({
-        where: {
-          schoolId,
-          type: schoolType,
-          isActive: true,
-        },
-        select: { id: true },
-      });
-      const classIds = classesOfType.map((c) => c.id);
-
-      // Also get ClassArm IDs for PRIMARY/SECONDARY (new ClassLevel + ClassArm system)
-      let classArmIds: string[] = [];
-      if (schoolType === 'PRIMARY' || schoolType === 'SECONDARY') {
-        const classLevels = await this.prisma.classLevel.findMany({
+      // Two queries side by side instead of up to six one after another (each ~200ms on the dev DB).
+      // Class teachers: everyone for PRIMARY; only form teachers for SECONDARY/TERTIARY.
+      const [classTeachers, subjectTeachers] = await Promise.all([
+        this.prisma.classTeacher.findMany({
           where: {
-            schoolId,
-            type: schoolType,
-            isActive: true,
+            ...(schoolType === 'PRIMARY' ? {} : { isPrimary: true }),
+            OR: [
+              { class: { schoolId, type: schoolType, isActive: true } },
+              ...(schoolType === 'PRIMARY' || schoolType === 'SECONDARY'
+                ? [{ classArm: { isActive: true, classLevel: { schoolId, type: schoolType, isActive: true } } }]
+                : []),
+            ],
           },
-          include: {
-            classArms: {
-              where: { isActive: true },
-              select: { id: true },
-            },
-          },
-        });
-        classArmIds = classLevels.flatMap((cl) => cl.classArms.map((arm) => arm.id));
-      }
-
-      // Get teachers assigned to Classes (backward compatibility)
-      if (classIds.length > 0) {
-        if (schoolType === 'PRIMARY') {
-          // For PRIMARY: Include all teachers assigned to primary classes
-          const classTeachers = await this.prisma.classTeacher.findMany({
-            where: {
-              classId: { in: classIds },
-            },
-            select: { teacherId: true },
-            distinct: ['teacherId'],
-          });
-          classTeachers.forEach((ct) => teacherIdSets.add(ct.teacherId));
-        } else {
-          // For SECONDARY/TERTIARY: Include form teachers (isPrimary: true) for classes of that type
-          const formTeachers = await this.prisma.classTeacher.findMany({
-            where: {
-              classId: { in: classIds },
-              isPrimary: true,
-            },
-            select: { teacherId: true },
-            distinct: ['teacherId'],
-          });
-          formTeachers.forEach((ft) => teacherIdSets.add(ft.teacherId));
-        }
-      }
-
-      // Get teachers assigned to ClassArms (new system for PRIMARY/SECONDARY)
-      if (classArmIds.length > 0) {
-        if (schoolType === 'PRIMARY') {
-          // For PRIMARY: Include all teachers assigned to primary class arms
-          const classArmTeachers = await this.prisma.classTeacher.findMany({
-            where: {
-              classArmId: { in: classArmIds },
-            },
-            select: { teacherId: true },
-            distinct: ['teacherId'],
-          });
-          classArmTeachers.forEach((ct) => teacherIdSets.add(ct.teacherId));
-        } else if (schoolType === 'SECONDARY') {
-          // For SECONDARY: Include form teachers for class arms
-          const formTeachers = await this.prisma.classTeacher.findMany({
-            where: {
-              classArmId: { in: classArmIds },
-              isPrimary: true,
-            },
-            select: { teacherId: true },
-            distinct: ['teacherId'],
-          });
-          formTeachers.forEach((ft) => teacherIdSets.add(ft.teacherId));
-        }
-      }
-
-      // For SECONDARY/TERTIARY: Also include teachers assigned to subjects of that schoolType
-      if (schoolType === 'SECONDARY' || schoolType === 'TERTIARY') {
-        const subjectsOfType = await this.prisma.subject.findMany({
-          where: {
-            schoolId,
-            schoolType,
-            isActive: true,
-          },
-          select: { id: true },
-        });
-        const subjectIds = subjectsOfType.map((s) => s.id);
-
-        if (subjectIds.length > 0) {
-          const subjectTeachers = await this.prisma.subjectTeacher.findMany({
-            where: {
-              subjectId: { in: subjectIds },
-            },
-            select: { teacherId: true },
-            distinct: ['teacherId'],
-          });
-          subjectTeachers.forEach((st) => teacherIdSets.add(st.teacherId));
-        }
-      }
-
-      teacherIdsForSchoolType = Array.from(teacherIdSets);
+          select: { teacherId: true },
+          distinct: ['teacherId'],
+        }),
+        schoolType === 'SECONDARY' || schoolType === 'TERTIARY'
+          ? this.prisma.subjectTeacher.findMany({
+              where: { subject: { schoolId, schoolType, isActive: true } },
+              select: { teacherId: true },
+              distinct: ['teacherId'],
+            })
+          : Promise.resolve([] as { teacherId: string }[]),
+      ]);
+      teacherIdsForSchoolType = [
+        ...new Set([...classTeachers, ...subjectTeachers].map((t) => t.teacherId)),
+      ];
     }
 
     // Fetch staff with cap (bounded) to avoid unbounded memory for large schools
@@ -923,10 +971,6 @@ export class SchoolAdminSchoolsService {
               ],
             }
             : {}),
-          // Exclude School Owner from general staff list
-          role: {
-            not: 'School Owner',
-          },
         },
         include: { user: true },
         orderBy: { createdAt: 'desc' },
@@ -1008,9 +1052,11 @@ export class SchoolAdminSchoolsService {
       });
     }
 
+    const visibleAdmins = allAdmins.filter((admin) => !isSchoolOwnerRole(admin.role));
+
     // Combine and map to DTO format
     const allStaff: StaffListItemDto[] = [
-      ...allAdmins.map((admin) => ({
+      ...visibleAdmins.map((admin) => ({
         id: admin.id,
         type: 'admin' as const,
         firstName: admin.firstName,
@@ -1091,24 +1137,9 @@ export class SchoolAdminSchoolsService {
       }),
     ];
 
-    // Get current live activities for all teachers and admins in parallel
-    const allStaffRaw = allStaff;
-    const allStaffIds = allStaffRaw.map(s => s.id);
-    const liveActivities = await this.liveStatusService.getCurrentActivities(
-      schoolId,
-      allStaffIds,
-      'STAFF'
-    );
-
-    // Merge activities into staff records
-    const staffWithActivities = allStaffRaw.map(staff => ({
-      ...staff,
-      currentActivity: liveActivities[staff.id] || null,
-    }));
-
     // Apply filtering by role and search
-    let filteredStaff = staffWithActivities;
-    
+    let filteredStaff = allStaff;
+
     // Sort by creation date (newest first)
     filteredStaff.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
@@ -1130,17 +1161,40 @@ export class SchoolAdminSchoolsService {
 
     // Extract unique roles from all staff (before pagination)
     const availableRolesSet = new Set<string>();
-    allAdmins.forEach((admin) => {
+    visibleAdmins.forEach((admin) => {
       if (admin.role) availableRolesSet.add(admin.role);
     });
     if (filteredTeachers.length > 0) {
       availableRolesSet.add('Teacher');
     }
 
+    // Counts are taken before the status filter, so every tab keeps showing its own number.
+    const statusCounts = {
+      active: filteredStaff.filter((s) => s.accountStatus === 'ACTIVE').length,
+      pending: filteredStaff.filter((s) => s.accountStatus === 'SHADOW').length,
+      suspended: filteredStaff.filter((s) => s.accountStatus === 'SUSPENDED').length,
+    };
+    const STATUS_OF = { active: 'ACTIVE', pending: 'SHADOW', suspended: 'SUSPENDED' } as const;
+    const wantedStatus = query.status && STATUS_OF[query.status];
+    if (wantedStatus) {
+      filteredStaff = filteredStaff.filter((s) => s.accountStatus === wantedStatus);
+    }
+
     // Apply pagination
     const totalCount = filteredStaff.length;
     const totalPages = Math.ceil(totalCount / limit);
-    const paginatedStaff = filteredStaff.slice(skip, skip + limit);
+    const pageStaff = filteredStaff.slice(skip, skip + limit);
+
+    // Live activity only for the people on this page, not the whole staff room.
+    const liveActivities = await this.liveStatusService.getCurrentActivities(
+      schoolId,
+      pageStaff.map((s) => s.id),
+      'STAFF'
+    );
+    const paginatedStaff = pageStaff.map((staff) => ({
+      ...staff,
+      currentActivity: liveActivities[staff.id] || null,
+    }));
 
     const meta: StaffListMetaDto = {
       total: totalCount,
@@ -1149,6 +1203,7 @@ export class SchoolAdminSchoolsService {
       totalPages,
       hasNext: page < totalPages,
       hasPrev: page > 1,
+      statusCounts,
     };
 
     return {

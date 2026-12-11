@@ -298,53 +298,58 @@ export class ExportService {
       throw new ForbiddenException('Term does not belong to this school');
     }
 
-    const fees = await this.prisma.fee.findMany({
+    // Bursary invoices for this term: billed from the term's fee structures, or issued during it
+    const invoices = await this.prisma.invoice.findMany({
       where: {
         schoolId,
-        enrollment: { termId },
+        status: { not: 'VOID' },
+        OR: [
+          { structure: { termId } },
+          { structureId: null, issuedAt: { gte: term.startDate, lte: term.endDate } },
+        ],
       },
-      include: {
-        enrollment: {
-          include: { student: true },
-        },
-      },
-      orderBy: [{ enrollment: { student: { lastName: 'asc' } } }],
+      include: { student: true },
+      orderBy: [{ student: { lastName: 'asc' } }, { issuedAt: 'asc' }],
     });
+
+    // Each student's class that term, in one lookup
+    const enrollments = invoices.length
+      ? await this.prisma.enrollment.findMany({
+        where: { schoolId, termId, studentId: { in: [...new Set(invoices.map((i) => i.studentId))] } },
+        select: { studentId: true, classLevel: true, classArm: { select: { name: true } } },
+      })
+      : [];
+    const classOf = new Map(
+      enrollments.map((e) => [e.studentId, `${e.classLevel}${e.classArm ? ` ${e.classArm.name}` : ''}`]),
+    );
 
     const columns = [
       'first_name',
       'last_name',
       'public_id',
       'class_level',
+      'invoice_number',
       'fee_description',
       'amount',
       'amount_paid',
       'balance',
       'due_date',
-      'paid_date',
       'status',
     ];
 
-    const rows = fees.map((f) => {
-      const amount = Number(f.amount);
-      // amount_paid defaults to 0 in v1 (payment integration pending)
-      const amountPaid = 0;
-      const balance = amount - amountPaid;
-
-      return {
-        first_name: f.enrollment.student.firstName,
-        last_name: f.enrollment.student.lastName,
-        public_id: f.enrollment.student.publicId ?? '',
-        class_level: f.enrollment.classLevel,
-        fee_description: f.description,
-        amount,
-        amount_paid: amountPaid,
-        balance,
-        due_date: this.formatDate(f.dueDate),
-        paid_date: this.formatDate(f.paidDate) ?? '',
-        status: f.status,
-      };
-    });
+    const rows = invoices.map((inv) => ({
+      first_name: inv.student.firstName,
+      last_name: inv.student.lastName,
+      public_id: inv.student.publicId ?? '',
+      class_level: classOf.get(inv.studentId) ?? '',
+      invoice_number: inv.number,
+      fee_description: inv.title,
+      amount: Number(inv.totalAmount) + Number(inv.adjustmentsTotal),
+      amount_paid: Number(inv.amountPaid),
+      balance: Number(inv.balance),
+      due_date: this.formatDate(inv.dueDate),
+      status: inv.status,
+    }));
 
     const buffer = await this.csv.serialize(columns, rows);
 

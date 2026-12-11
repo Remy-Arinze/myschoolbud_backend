@@ -5,10 +5,11 @@
  * Enable with DEV_FAST_SUBSCRIPTION=true. Always ignored when NODE_ENV=production.
  *
  *   DEV_FAST_SUBSCRIPTION=true
- *   DEV_SUBSCRIPTION_PERIOD=1w        # shorthand: 1w, 2w, 3d, 5 days
+ *   DEV_SUBSCRIPTION_PERIOD=1w        # shorthand: 30m, 2h, 3d, 1w (minutes/hours for quick tests)
  *   DEV_SUBSCRIPTION_PERIOD_WEEKS=1   # or set weeks directly
  *   DEV_SUBSCRIPTION_PERIOD_DAYS=3    # or set days directly
- *   DEV_SUBSCRIPTION_GRACE_DAYS=3     # waiting window after expiry (any day count)
+ *   DEV_SUBSCRIPTION_GRACE=30m        # waiting window after expiry, same shorthand (wins over GRACE_DAYS)
+ *   DEV_SUBSCRIPTION_GRACE_DAYS=3     # or a whole number of days
  *   DEV_PRO_MAX_STUDENTS=5            # Pro student cap (easy to fill)
  *   DEV_FREE_MAX_STUDENTS=2           # Free cap after downgrade (must be below Pro to test lock/pick)
  *
@@ -56,32 +57,74 @@ export function parsePeriodToDays(raw: string): number | undefined {
   return n;
 }
 
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+
+/** `30m`, `2h`, `3d`, `1w`, `5 days` or a bare number (days), as milliseconds. */
+export function parseDurationMs(raw: string): number | undefined {
+  const match = raw
+    .trim()
+    .toLowerCase()
+    .match(/^(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|week|weeks)?$/);
+  if (!match) return undefined;
+  const n = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(n) || n < 1) return undefined;
+  const unit = match[2] ?? 'd';
+  if (unit.startsWith('m')) return n * MINUTE_MS;
+  if (unit.startsWith('h')) return n * 60 * MINUTE_MS;
+  if (unit.startsWith('w')) return n * 7 * DAY_MS;
+  return n * DAY_MS;
+}
+
 /** Fast cycle is never honoured in production, even if the env flag is set. */
 export function isFastSubscriptionMode(): boolean {
   if (process.env.NODE_ENV === 'production') return false;
   return envFlag('DEV_FAST_SUBSCRIPTION');
 }
 
-export function getSubscriptionPeriodDays(): number {
-  if (!isFastSubscriptionMode()) {
-    return 0;
-  }
+/** Fast-mode paid period in milliseconds (0 when fast mode is off). */
+export function getSubscriptionPeriodMs(): number {
+  if (!isFastSubscriptionMode()) return 0;
 
   const shorthand = process.env.DEV_SUBSCRIPTION_PERIOD?.trim();
   if (shorthand) {
-    const parsed = parsePeriodToDays(shorthand);
+    const parsed = parseDurationMs(shorthand);
     if (parsed) return parsed;
   }
 
   const weeks = envOptionalPositiveInt('DEV_SUBSCRIPTION_PERIOD_WEEKS');
-  if (weeks) return weeks * 7;
+  if (weeks) return weeks * 7 * DAY_MS;
 
-  return envPositiveInt('DEV_SUBSCRIPTION_PERIOD_DAYS', DEFAULT_DEV_PERIOD_DAYS);
+  return envPositiveInt('DEV_SUBSCRIPTION_PERIOD_DAYS', DEFAULT_DEV_PERIOD_DAYS) * DAY_MS;
+}
+
+/** Fast-mode paid period in whole days, rounded up (0 when fast mode is off). */
+export function getSubscriptionPeriodDays(): number {
+  return Math.ceil(getSubscriptionPeriodMs() / DAY_MS);
+}
+
+/** Grace window after expiry, in milliseconds. */
+export function getSubscriptionGraceMs(): number {
+  if (!isFastSubscriptionMode()) return PRODUCTION_GRACE_DAYS * DAY_MS;
+  const shorthand = process.env.DEV_SUBSCRIPTION_GRACE?.trim();
+  if (shorthand) {
+    const parsed = parseDurationMs(shorthand);
+    if (parsed) return parsed;
+  }
+  return envPositiveInt('DEV_SUBSCRIPTION_GRACE_DAYS', DEFAULT_DEV_GRACE_DAYS) * DAY_MS;
 }
 
 export function getSubscriptionGraceDays(): number {
   if (!isFastSubscriptionMode()) return PRODUCTION_GRACE_DAYS;
-  return envPositiveInt('DEV_SUBSCRIPTION_GRACE_DAYS', DEFAULT_DEV_GRACE_DAYS);
+  return Math.max(1, Math.ceil(getSubscriptionGraceMs() / DAY_MS));
+}
+
+/** When grace ends for a subscription that expired (or failed payment) at `from`. */
+export function addGracePeriod(from: Date): Date {
+  if (isFastSubscriptionMode()) return new Date(from.getTime() + getSubscriptionGraceMs());
+  const end = new Date(from);
+  end.setUTCDate(end.getUTCDate() + PRODUCTION_GRACE_DAYS);
+  return end;
 }
 
 export function getSubscriptionGraceReminderDays(): number[] {
@@ -123,8 +166,7 @@ export function applyDevStudentCap(tier: string | undefined, maxStudents: number
 export function addPaidPeriod(base: Date, isYearly: boolean): Date {
   const end = new Date(base);
   if (isFastSubscriptionMode()) {
-    end.setUTCDate(end.getUTCDate() + getSubscriptionPeriodDays());
-    return end;
+    return new Date(end.getTime() + getSubscriptionPeriodMs());
   }
   if (isYearly) {
     end.setFullYear(end.getFullYear() + 1);
@@ -151,11 +193,11 @@ export function applyDevPlanOverrides<T extends { tierCode: string; maxStudents:
 }
 
 export function describeFastSubscriptionMode(): string {
-  const periodDays = getSubscriptionPeriodDays();
-  const weeks = periodDays % 7 === 0 ? ` (${periodDays / 7}w)` : '';
+  const human = (ms: number) =>
+    ms % DAY_MS === 0 ? `${ms / DAY_MS}d` : ms % (60 * MINUTE_MS) === 0 ? `${ms / (60 * MINUTE_MS)}h` : `${Math.round(ms / MINUTE_MS)}m`;
   return (
-    `DEV_FAST_SUBSCRIPTION is ON: paid period=${periodDays}d${weeks}, ` +
-    `grace=${getSubscriptionGraceDays()}d, Pro max students=${getDevProMaxStudents()}, ` +
+    `DEV_FAST_SUBSCRIPTION is ON: paid period=${human(getSubscriptionPeriodMs())}, ` +
+    `grace=${human(getSubscriptionGraceMs())}, Pro max students=${getDevProMaxStudents()}, ` +
     `Free max students=${getDevFreeMaxStudents()}. ` +
     'Ignored when NODE_ENV=production.'
   );

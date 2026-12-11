@@ -776,27 +776,30 @@ export class AiInsightsService {
     today.setUTCHours(0, 0, 0, 0);
     const week = weekStartYmd();
 
-    const overdue = await this.prisma.fee.findMany({
+    // Bursary invoices past their due date with money still owed
+    const invoices = await this.prisma.invoice.findMany({
       where: {
         schoolId,
-        paidDate: null,
+        status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
+        balance: { gt: 0 },
         dueDate: { lt: today },
-        status: { notIn: ['PAID', 'WAIVED', 'CANCELLED'] },
-        enrollment: { schoolId, isActive: true },
+        student: { enrollments: { some: { schoolId, isActive: true } } },
       },
       take: 80,
       select: {
-        amount: true,
-        description: true,
+        balance: true,
+        title: true,
         dueDate: true,
-        enrollment: {
-          select: {
-            studentId: true,
-            student: { select: { firstName: true, lastName: true } },
-          },
-        },
+        studentId: true,
+        student: { select: { firstName: true, lastName: true } },
       },
     });
+    const overdue = invoices.map((inv) => ({
+      amount: inv.balance,
+      description: inv.title,
+      dueDate: inv.dueDate,
+      enrollment: { studentId: inv.studentId, student: inv.student },
+    }));
 
     if (overdue.length === 0) return [];
 

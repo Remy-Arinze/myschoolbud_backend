@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { authCache } from './auth-cache';
 import { JwtService } from '@nestjs/jwt';
 import {
   UnauthorizedException,
@@ -34,6 +35,7 @@ describe('AuthService', () => {
   let passwordOtpService: { create: jest.Mock };
 
   beforeEach(async () => {
+    authCache.clear();
     jest.clearAllMocks();
     (bcrypt.compare as jest.Mock).mockResolvedValue(true);
     (bcrypt.hash as jest.Mock).mockResolvedValue('hashed-password');

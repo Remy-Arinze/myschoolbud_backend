@@ -265,33 +265,36 @@ export class SubscriptionsService {
    * Get subscription summary (lightweight version for frontend)
    */
   async getSubscriptionSummary(schoolId: string): Promise<SubscriptionSummaryDto> {
-    const subscription = await this.getOrCreateSubscription(schoolId);
-    const row = await (this.prisma.subscription as any).findUnique({
-      where: { schoolId },
-      select: {
-        billingPhase: true,
-        gracePeriodEndsAt: true,
-        endDate: true,
-        isRecurring: true,
-        paystackSubscriptionCode: true,
-      },
-    });
+    // Shown on every dashboard page: the plan, its billing state and the usage counts are
+    // independent reads, so they go in one round.
+    const [subscription, row, [studentCount, teacherCount, adminCount]] = await Promise.all([
+      this.getOrCreateSubscription(schoolId),
+      (this.prisma.subscription as any).findUnique({
+        where: { schoolId },
+        select: {
+          billingPhase: true,
+          gracePeriodEndsAt: true,
+          endDate: true,
+          isRecurring: true,
+          paystackSubscriptionCode: true,
+        },
+      }),
+      Promise.all([
+        this.prisma.student.count({
+          where: {
+            enrollments: { some: { schoolId, isActive: true, billingLocked: false } },
+          },
+        }),
+        this.prisma.teacher.count({ where: { schoolId, billingSuspended: false } }),
+        this.prisma.schoolAdmin.count({ where: { schoolId, billingSuspended: false } }),
+      ]),
+    ]);
 
     const aiPeriodActive = this.isAiBillingPeriodActive({
       tier: subscription.tier,
       endDate: subscription.endDate ? new Date(subscription.endDate as Date) : null,
       aiCredits: subscription.aiCredits,
     });
-
-    const [studentCount, teacherCount, adminCount] = await Promise.all([
-      this.prisma.student.count({
-        where: {
-          enrollments: { some: { schoolId, isActive: true, billingLocked: false } },
-        },
-      }),
-      this.prisma.teacher.count({ where: { schoolId, billingSuspended: false } }),
-      this.prisma.schoolAdmin.count({ where: { schoolId, billingSuspended: false } }),
-    ]);
 
     return {
       tier: subscription.tier,

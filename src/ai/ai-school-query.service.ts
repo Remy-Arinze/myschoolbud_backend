@@ -1172,31 +1172,54 @@ This is a draft only. Lois has not sent this message. Copy it or send it from th
         : {}),
     };
 
-    const unpaidFees = await this.prisma.fee.findMany({
+    // What students still owe on Bursary invoices
+    const invoices = await this.prisma.invoice.findMany({
       where: {
         schoolId,
-        paidDate: null,
-        status: { notIn: ['PAID', 'WAIVED', 'CANCELLED'] },
-        enrollment: { schoolId, isActive: true, ...classFilter },
+        status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
+        balance: { gt: 0 },
+        student: { enrollments: { some: { schoolId, isActive: true, ...classFilter } } },
       },
       select: {
-        amount: true,
-        description: true,
+        balance: true,
+        title: true,
         dueDate: true,
         status: true,
-        enrollment: {
+        studentId: true,
+        student: {
           select: {
-            studentId: true,
-            debtBalance: true,
-            class: { select: { name: true } },
-            classLevel: true,
-            classArm: { select: { name: true, classLevel: { select: { name: true } } } },
-            student: { select: { firstName: true, lastName: true } },
+            firstName: true,
+            lastName: true,
+            enrollments: {
+              where: { schoolId, isActive: true, ...classFilter },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: {
+                debtBalance: true,
+                class: { select: { name: true } },
+                classLevel: true,
+                classArm: { select: { name: true, classLevel: { select: { name: true } } } },
+              },
+            },
           },
         },
       },
       take: 200,
     });
+    const unpaidFees = invoices.map((inv) => ({
+      amount: inv.balance,
+      description: inv.title,
+      dueDate: inv.dueDate,
+      status: inv.status,
+      enrollment: {
+        studentId: inv.studentId,
+        debtBalance: inv.student.enrollments[0]?.debtBalance ?? 0,
+        class: inv.student.enrollments[0]?.class ?? null,
+        classLevel: inv.student.enrollments[0]?.classLevel ?? '',
+        classArm: inv.student.enrollments[0]?.classArm ?? null,
+        student: { firstName: inv.student.firstName, lastName: inv.student.lastName },
+      },
+    }));
 
     const byStudent = new Map<
       string,

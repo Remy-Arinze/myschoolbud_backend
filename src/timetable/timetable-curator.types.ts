@@ -16,6 +16,8 @@ export type CuratorSchedulePeriod = {
   endTime: string;
   type: CuratorPeriodType;
   label?: string;
+  /** Days it runs; undefined = every working day. */
+  days?: CuratorDay[];
 };
 
 export type CuratorTeacher = {
@@ -30,9 +32,17 @@ export type CuratorSubject = {
   name: string;
   code?: string;
   teachers?: CuratorTeacher[];
+  /** Who teaches this subject in this class (Subjects, Who teaches). When set, every lesson goes to them. */
+  assignedTeacher?: CuratorTeacher | null;
   /** Optional scheme-informed frequency weight (defaults to core 3 / other 2). */
   weight?: number;
+  /** Most lessons a week (from the subject plan). Lois never goes past it. */
+  maxPerWeek?: number;
+  /** An option block stand-in (id `block:<blockId>`): every option's teacher must be free; no single teacher. */
+  blockTeacherIds?: string[];
 };
+
+export const BLOCK_PREFIX = 'block:';
 
 export type CuratorExistingPeriod = {
   dayOfWeek: CuratorDay;
@@ -94,7 +104,20 @@ export type CuratorSolveInput = {
   freePeriodsPerDay?: number;
   maxPeriodsPerTeacherPerDay?: number;
   primaryClassTeacher?: CuratorTeacher | null;
+  /** Lessons teachers already have in other classes this term: never put them in two places at once. */
+  teacherBusy?: CuratorBusySlot[];
+  /** Lessons that must sit at these times (an option block already placed in a sibling arm). */
+  fixedPeriods?: Array<{ dayOfWeek: CuratorDay; startTime: string; endTime: string; subjectId: string; subjectName: string }>;
   random?: () => number;
+};
+
+export type CuratorBusySlot = {
+  teacherId: string;
+  dayOfWeek: string;
+  startTime: string;
+  endTime: string;
+  classId?: string | null;
+  classArmId?: string | null;
 };
 
 export const CURATOR_WORKLOAD_THRESHOLDS = {

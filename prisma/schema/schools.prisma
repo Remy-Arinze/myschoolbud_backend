@@ -1,23 +1,23 @@
 model School {
-  id           String   @id @default(cuid())
+  id           String      @id @default(cuid())
   name         String
-  schoolId     String?  @unique // Unique school identifier (nullable for migration)
+  schoolId     String?     @unique // Unique school identifier (nullable for migration)
   domain       String?
   logo         String? // Cloudinary URL for school logo
   address      String?
   city         String?
   state        String?
-  country      String   @default("Nigeria")
+  country      String      @default("Nigeria")
   phone        String?
   email        String?
-  isActive     Boolean  @default(true)
-  hasPrimary   Boolean  @default(false)
-  hasSecondary Boolean  @default(false)
-  hasTertiary  Boolean  @default(false)
+  isActive     Boolean     @default(true)
+  hasPrimary   Boolean     @default(false)
+  hasSecondary Boolean     @default(false)
+  hasTertiary  Boolean     @default(false)
   /// School instructional weekdays (default Mon–Fri). Weekends outside this list are non-school days.
   workingDays  DayOfWeek[] @default([MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY])
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
 
   // Registration & Verification
   registrationStatus String    @default("VERIFIED") // "UNAPPROVED" | "VERIFIED" | "REJECTED"
@@ -27,64 +27,76 @@ model School {
   rejectionReason    String? // If rejected, why
 
   /// ACTIVE | CLOSING | DEACTIVATED — keep isActive true only while ACTIVE
-  lifecycleStatus              String    @default("ACTIVE")
-  deactivationReason           String?
-  deactivationRequestedAt      DateTime?
-  deactivatesAt                DateTime?
-  deactivatedAt                DateTime?
+  lifecycleStatus               String    @default("ACTIVE")
+  deactivationReason            String?
+  deactivationRequestedAt       DateTime?
+  deactivatesAt                 DateTime?
+  deactivatedAt                 DateTime?
   deactivationRequestedByUserId String?
-  deactivationRequestedByRole  String? // SCHOOL_OWNER | SUPER_ADMIN
+  deactivationRequestedByRole   String? // SCHOOL_OWNER | SUPER_ADMIN
 
-  admins              SchoolAdmin[]
-  teachers            Teacher[]
-  classes             Class[]
-  enrollments         Enrollment[]
-  fees                Fee[]
-  transfersFrom       Transfer[]               @relation("TransferFrom")
-  transfersTo         Transfer[]               @relation("TransferTo")
-  academicSessions    AcademicSession[]
-  classLevels         ClassLevel[]
-  faculties           Faculty[] // For TERTIARY institutions
-  rooms               Room[]
-  subjects            Subject[]
-  curricula           Curriculum[]
-  events              Event[]
-  googleCalendarSyncs GoogleCalendarSync[]
-  subscription        Subscription?
-  toolAccess          SchoolToolAccess[]
-  profileEditTokens   SchoolProfileEditToken[]
-  assessmentTemplates AssessmentTemplate[] // Assessment templates for this school
-  assessments         Assessment[]
-  errors              ApplicationError[]
-  customPlans         SubscriptionPlan[]       @relation("CustomPlanSchool")
-  aiUsageLogs         AiUsageLog[]
-  knowledgeChunks     KnowledgeChunk[]
-  schoolCurricula     SchoolCurriculumDoc[] // School-uploaded curriculum documents
-  schoolCurriculumTopics SchoolCurriculumTopic[]
-  schemesOfWork       SchemeOfWork[] // Generated schemes of work
-  budSubscriptions    BudSubscription[]
-  budPlans            BudPlan[] @relation("BudPlanSchool")
-  admissionApplications AdmissionApplication[]
+  admins                       SchoolAdmin[]
+  teachers                     Teacher[]
+  classes                      Class[]
+  enrollments                  Enrollment[]
+  fees                         Fee[]
+  // Bursary
+  feeStructures                FeeStructure[]
+  feePockets                   FeePocket[]
+  feeReminders                 FeeReminder[]
+  financeInsightsGrants        FinanceInsightsGrant[]
+  invoices                     Invoice[]
+  invoiceAdjustments           InvoiceAdjustment[]
+  bursaryPayments              Payment[]
+  receipts                     Receipt[]
+  ledgerEntries                StudentAccountLedger[]
+  paymentAccount               SchoolPaymentAccount?
+  financeAuditLogs             FinanceAuditLog[]
+  transfersFrom                Transfer[]                    @relation("TransferFrom")
+  transfersTo                  Transfer[]                    @relation("TransferTo")
+  academicSessions             AcademicSession[]
+  classLevels                  ClassLevel[]
+  faculties                    Faculty[] // For TERTIARY institutions
+  rooms                        Room[]
+  subjects                     Subject[]
+  curricula                    Curriculum[]
+  events                       Event[]
+  googleCalendarSyncs          GoogleCalendarSync[]
+  subscription                 Subscription?
+  toolAccess                   SchoolToolAccess[]
+  profileEditTokens            SchoolProfileEditToken[]
+  assessmentTemplates          AssessmentTemplate[] // Assessment templates for this school
+  assessments                  Assessment[]
+  errors                       ApplicationError[]
+  customPlans                  SubscriptionPlan[]            @relation("CustomPlanSchool")
+  aiUsageLogs                  AiUsageLog[]
+  knowledgeChunks              KnowledgeChunk[]
+  schoolCurricula              SchoolCurriculumDoc[] // School-uploaded curriculum documents
+  schoolCurriculumTopics       SchoolCurriculumTopic[]
+  schemesOfWork                SchemeOfWork[] // Generated schemes of work
+  budSubscriptions             BudSubscription[]
+  budPlans                     BudPlan[]                     @relation("BudPlanSchool")
+  admissionApplications        AdmissionApplication[]
   subscriptionBillingAuditLogs SubscriptionBillingAuditLog[]
-  loisConfig            LoisConfig?
-  loisInsights          LoisInsight[]
-  structureConfig       SchoolStructureConfig?
-  holidayPresets        SchoolHolidayPreset[]
-  gradingPolicy         GradingPolicy?
-  roleTemplates         RoleTemplate[]
-  admissionPolicy       AdmissionPolicy?
-  admissionDocuments    AdmissionDocument[]
-  bellScheduleTemplates BellScheduleTemplate[]
-  timetablePolicy       TimetablePolicy?
-  attendancePolicy      AttendancePolicy?
-  notificationPolicy    NotificationPolicy?
-  feeCategories         FeeCategory[]
-  feeSchedules          FeeSchedule[]
-  financePolicy         FinancePolicy?
-  curriculumPolicy      CurriculumPolicy?
-  securityPolicy        SecurityPolicy?
-  studentRecordAudits   StudentRecordAudit[]
-  schoolCloudBackups    SchoolCloudBackup[]
+  loisConfig                   LoisConfig?
+  loisInsights                 LoisInsight[]
+  structureConfig              SchoolStructureConfig?
+  holidayPresets               SchoolHolidayPreset[]
+  gradingPolicy                GradingPolicy?
+  roleTemplates                RoleTemplate[]
+  admissionPolicy              AdmissionPolicy?
+  admissionDocuments           AdmissionDocument[]
+  bellScheduleTemplates        BellScheduleTemplate[]
+  timetablePolicy              TimetablePolicy?
+  attendancePolicy             AttendancePolicy?
+  notificationPolicy           NotificationPolicy?
+  feeCategories                FeeCategory[]
+  feeSchedules                 FeeSchedule[]
+  financePolicy                FinancePolicy?
+  curriculumPolicy             CurriculumPolicy?
+  securityPolicy               SecurityPolicy?
+  studentRecordAudits          StudentRecordAudit[]
+  schoolCloudBackups           SchoolCloudBackup[]
 
   slug                   String?   @unique
   slugLockedAt           DateTime?
@@ -98,6 +110,10 @@ model School {
   slugRedirects       SchoolSlugRedirect[]
   portalTransferCodes PortalTransferCode[]
 
+  subjectPlanEntries SubjectPlanEntry[]
+  subjectTracks      SubjectTrack[]
+  optionBlocks       OptionBlock[]
+  studentSubjectChoices StudentSubjectChoice[]
   @@index([schoolId])
   @@index([isActive])
   @@index([isActive, createdAt])
@@ -337,26 +353,26 @@ model Tool {
 }
 
 model SubscriptionPlan {
-  id             String           @id @default(cuid())
-  tierCode       SubscriptionTier @default(FREE)
-  name           String
-  description    String?
-  monthlyPrice   Decimal          @default(0)
-  yearlyPrice    Decimal          @default(0)
-  paystackMonthlyPlanCode String?  @unique // Paystack plan code for monthly
-  paystackYearlyPlanCode  String?  @unique // Paystack plan code for yearly
-  features       Json? // Format: [{ text: string, included: boolean, isGlowing?: boolean }]
-  highlight      Boolean          @default(false)
-  cta            String           @default("Upgrade")
-  accent         String           @default("blue")
-  isPublic       Boolean          @default(true)
-  customSchoolId String?          @unique // Optional: Link to a specific school for private custom plans
-  maxStudents    Int              @default(-1) // -1 for unlimited
-  maxTeachers    Int              @default(-1)
-  maxAdmins      Int              @default(-1)
-  aiCredits      Int              @default(0)
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
+  id                      String           @id @default(cuid())
+  tierCode                SubscriptionTier @default(FREE)
+  name                    String
+  description             String?
+  monthlyPrice            Decimal          @default(0)
+  yearlyPrice             Decimal          @default(0)
+  paystackMonthlyPlanCode String?          @unique // Paystack plan code for monthly
+  paystackYearlyPlanCode  String?          @unique // Paystack plan code for yearly
+  features                Json? // Format: [{ text: string, included: boolean, isGlowing?: boolean }]
+  highlight               Boolean          @default(false)
+  cta                     String           @default("Upgrade")
+  accent                  String           @default("blue")
+  isPublic                Boolean          @default(true)
+  customSchoolId          String?          @unique // Optional: Link to a specific school for private custom plans
+  maxStudents             Int              @default(-1) // -1 for unlimited
+  maxTeachers             Int              @default(-1)
+  maxAdmins               Int              @default(-1)
+  aiCredits               Int              @default(0)
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
 
   customSchool  School?        @relation("CustomPlanSchool", fields: [customSchoolId], references: [id], onDelete: Cascade)
   subscriptions Subscription[]
@@ -366,31 +382,31 @@ model SubscriptionPlan {
 }
 
 model Subscription {
-  id              String           @id @default(cuid())
-  schoolId        String           @unique
-  tier            SubscriptionTier @default(FREE)
-  planId          String?
-  startDate       DateTime         @default(now())
-  endDate         DateTime?
-  isActive        Boolean          @default(true)
-  maxStudents     Int              @default(-1) // -1 = unlimited (all tiers)
-  maxTeachers     Int              @default(-1) // -1 = unlimited (all tiers)
-  maxAdmins       Int              @default(10) // Limit based on tier (FREE=10, STARTER=25, PRO=50, ENT=unlimited)
-  aiCredits       Int              @default(0) // Monthly AI credits
-  aiCreditsUsed   Int              @default(0) // Credits used this month
-  lastCreditReset DateTime? // When credits were last reset
-  billingPhase              SchoolBillingPhase @default(OK)
-  gracePeriodEndsAt         DateTime?
+  id                         String             @id @default(cuid())
+  schoolId                   String             @unique
+  tier                       SubscriptionTier   @default(FREE)
+  planId                     String?
+  startDate                  DateTime           @default(now())
+  endDate                    DateTime?
+  isActive                   Boolean            @default(true)
+  maxStudents                Int                @default(-1) // -1 = unlimited (all tiers)
+  maxTeachers                Int                @default(-1) // -1 = unlimited (all tiers)
+  maxAdmins                  Int                @default(10) // Limit based on tier (FREE=10, STARTER=25, PRO=50, ENT=unlimited)
+  aiCredits                  Int                @default(0) // Monthly AI credits
+  aiCreditsUsed              Int                @default(0) // Credits used this month
+  lastCreditReset            DateTime? // When credits were last reset
+  billingPhase               SchoolBillingPhase @default(OK)
+  gracePeriodEndsAt          DateTime?
   billingGraceReminderLastAt DateTime?
-  
+
   // Paystack Recurring Billing fields
-  paystackSubscriptionCode   String? @unique
-  paystackEmailToken         String? // For managing subscriptions via Paystack
-  paystackCustomerId         String? // Store customer ID for recurring charges
-  isRecurring                Boolean @default(false)
-  
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  paystackSubscriptionCode String? @unique
+  paystackEmailToken       String? // For managing subscriptions via Paystack
+  paystackCustomerId       String? // Store customer ID for recurring charges
+  isRecurring              Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   school          School                @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   plan            SubscriptionPlan?     @relation(fields: [planId], references: [id])
@@ -409,7 +425,7 @@ model Subscription {
 model PaymentIdempotency {
   id          String   @id @default(cuid())
   eventKey    String   @unique // Usually event_id from Paystack or reference
-  status      String   // PROCESSED, FAILED
+  status      String // PROCESSED, FAILED
   provider    String   @default("PAYSTACK")
   processedAt DateTime @default(now())
   metadata    Json?
@@ -418,16 +434,16 @@ model PaymentIdempotency {
 }
 
 model SubscriptionBillingAuditLog {
-  id           String   @id @default(cuid())
-  schoolId     String
-  action       String   // e.g., RENEWAL, UPGRADE, DOWNGRADE, GRACE_PERIOD_START, LOCKED
-  actorUserId  String?
-  previousTier SubscriptionTier?
-  newTier     SubscriptionTier?
+  id              String            @id @default(cuid())
+  schoolId        String
+  action          String // e.g., RENEWAL, UPGRADE, DOWNGRADE, GRACE_PERIOD_START, LOCKED
+  actorUserId     String?
+  previousTier    SubscriptionTier?
+  newTier         SubscriptionTier?
   previousEndDate DateTime?
-  newEndDate     DateTime?
-  payload      Json?
-  createdAt    DateTime @default(now())
+  newEndDate      DateTime?
+  payload         Json?
+  createdAt       DateTime          @default(now())
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
@@ -513,15 +529,15 @@ model Campaign {
   id            String         @id @default(cuid())
   name          String
   subject       String
-  content       String         // HTML or rich text for the email/in-app body
+  content       String // HTML or rich text for the email/in-app body
   type          String         @default("EMAIL") // EMAIL, IN_APP, BOTH
   target        CampaignTarget @default(ALL_SCHOOLS)
-  targetSchools String[]       // Array of school IDs if target is SPECIFIC_SCHOOLS
+  targetSchools String[] // Array of school IDs if target is SPECIFIC_SCHOOLS
   status        CampaignStatus @default(DRAFT)
   scheduledAt   DateTime?
   sentAt        DateTime?
-  createdBy     String         // Super Admin User ID
-  metrics       Json?          // Store sent/opened/clicked counts
+  createdBy     String // Super Admin User ID
+  metrics       Json? // Store sent/opened/clicked counts
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
 

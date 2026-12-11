@@ -1,3 +1,4 @@
+import { queryAuditEnabled, queryAuditMiddleware } from './common/query-audit';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
@@ -53,6 +54,8 @@ async function bootstrap() {
       crossOriginEmbedderPolicy: isProduction,
     })
   );
+
+  if (queryAuditEnabled) app.use(queryAuditMiddleware);
 
   // Cookie parser for httpOnly refresh token cookies
   app.use(cookieParser());
@@ -158,8 +161,8 @@ async function bootstrap() {
   }
 
   const port = process.env.PORT || 4000;
-  await app.listen(port);
-  logger.log(`🚀 myschoolbud API running on http://localhost:${port}`);
+  await app.listen(port, '0.0.0.0');
+  logger.log(`🚀 myschoolbud API running on http://0.0.0.0:${port}`);
 }
 
 bootstrap();

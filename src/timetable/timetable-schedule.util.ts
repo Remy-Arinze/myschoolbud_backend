@@ -67,6 +67,7 @@ export function scheduleFromBellTemplates(
         endTime: p.endTime,
         type: (p.type as CuratorSchedulePeriod['type']) || 'LESSON',
         label: p.label,
+        ...(Array.isArray(p.days) && p.days.length ? { days: p.days } : {}),
       }));
     }
   }

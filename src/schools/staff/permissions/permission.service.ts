@@ -423,6 +423,8 @@ export class PermissionService implements OnModuleInit {
       TRANSFERS: 'Student Transfers',
       INTEGRATIONS: 'External Integrations',
       SETTINGS: 'School Settings',
+      BURSARY: 'Bursary & Fees',
+      CLEARANCE: 'Student Clearance',
     };
 
     const typeNames: Record<PermissionType, string> = {

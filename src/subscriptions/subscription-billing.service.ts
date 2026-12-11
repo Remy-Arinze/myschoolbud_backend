@@ -9,15 +9,10 @@ import { NotificationService } from '../notification/notification.service';
 import {
   describeFastSubscriptionMode,
   getSubscriptionGraceDays,
+  addGracePeriod,
   getSubscriptionGraceReminderDays,
   isFastSubscriptionMode,
 } from './subscription-dev.config';
-
-function addUtcDays(d: Date, days: number): Date {
-  const x = new Date(d);
-  x.setUTCDate(x.getUTCDate() + days);
-  return x;
-}
 
 function startOfUtcDay(d: Date): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
@@ -168,7 +163,7 @@ export class SubscriptionBillingService implements OnModuleInit {
         continue;
       }
 
-      const graceEnd = addUtcDays(end, getSubscriptionGraceDays());
+      const graceEnd = addGracePeriod(end);
 
       if (now.getTime() <= graceEnd.getTime()) {
         const graceDay = calendarDaysAfter(end, now) + 1;
@@ -530,7 +525,7 @@ export class SubscriptionBillingService implements OnModuleInit {
     // If already in a worse phase, don't upgrade to grace period
     if (sub.billingPhase === SchoolBillingPhase.ADMIN_ACTION_REQUIRED) return;
 
-    const graceEnd = addUtcDays(new Date(), getSubscriptionGraceDays());
+    const graceEnd = addGracePeriod(new Date());
 
     await this.prisma.subscription.update({
       where: { schoolId },

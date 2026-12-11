@@ -7,9 +7,9 @@ export function dashboardCacheKey(
   schoolId: string,
   schoolType?: string | null
 ): string {
-  return `agora:dashboard:${schoolId}:${schoolType || 'all'}:${kind}`;
+  return `agora:dashboard:v2:${schoolId}:${schoolType || 'all'}:${kind}`;
 }
 
 export function dashboardCachePrefix(schoolId: string): string {
-  return `agora:dashboard:${schoolId}:`;
+  return `agora:dashboard:v2:${schoolId}:`;
 }

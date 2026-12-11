@@ -11,6 +11,7 @@ import type { CurriculumService } from '../schools/curriculum/curriculum.service
 import type { SchemeSpineService } from '../schools/curriculum/scheme-spine.service';
 import { UserWithContext } from '../auth/types/user-with-context.type';
 import { TimetableCuratorService } from '../timetable/timetable-curator.service';
+import { TeachingBoardService } from '../timetable/teaching-board.service';
 import { DEFAULT_LIBRARY_TERM_WEEKS } from '../timetable/timetable-curator.constants';
 import { AgentToolContext, AgentToolResult, toolSource } from './ai-lois-source';
 import { AiStaffPermissionCheckerService } from './ai-staff-permission-checker.service';
@@ -27,6 +28,73 @@ export class AiCuratorToolsService {
     private readonly staffPermissions: AiStaffPermissionCheckerService,
     private readonly moduleRef: ModuleRef,
   ) {}
+
+  /**
+   * Teaching load report for Lois. Read only: the same analysis the Who teaches board shows,
+   * cut down to what a person asks about (overloads first). Never proposes or applies moves.
+   */
+  async getTeachingLoad(args: { teacherQuery?: string }, context?: AgentToolContext): Promise<AgentToolResult> {
+    const schoolId = context?.schoolId;
+    if (!schoolId) throw new BadRequestException('School context is required.');
+    const board = this.moduleRef.get(TeachingBoardService, { strict: false });
+    const wanted = String(context?.schoolType ?? '').toUpperCase();
+    const kinds = (['SECONDARY', 'PRIMARY'] as const).filter((k) => !wanted || wanted === k);
+    const levelCounts = await Promise.all(
+      kinds.map((k) => this.prisma.classLevel.count({ where: { schoolId, type: k, isActive: true } })),
+    );
+    const active = kinds.filter((_, i) => levelCounts[i] > 0);
+    const boards = await Promise.all(active.map((k) => board.getBoard(schoolId, k)));
+    const q = args.teacherQuery?.trim().toLowerCase();
+
+    const sections = boards.map((b, i) => {
+      const name = new Map(b.teachers.map((t) => [t.id, t]));
+      const a = b.analysis;
+      const row = (l: (typeof a.teachers)[number]) => {
+        const t = name.get(l.teacherId);
+        return {
+          teacher: t?.name ?? 'Unknown',
+          lessonsAWeek: l.planned,
+          weeklyLimit: l.max,
+          fewestExpected: l.min,
+          ...(l.state === 'OVER_APPROVED'
+            ? { overloadAllowed: true, allowedUpTo: t?.overloadApprovedUpTo, reason: t?.overloadReason ?? null }
+            : {}),
+          ...(t?.loadNote ? { ownLimitReason: t.loadNote } : {}),
+        };
+      };
+      const pick = (states: string[]) =>
+        a.teachers
+          .filter((l) => states.includes(l.state))
+          .filter((l) => !q || (name.get(l.teacherId)?.name ?? '').toLowerCase().includes(q))
+          .sort((x, y) => y.planned / y.max - x.planned / x.max)
+          .map(row);
+      return {
+        section: active[i] === 'PRIMARY' ? 'Primary' : 'Secondary',
+        schoolDefault: { fewestLessons: a.policy.min, weeklyLimit: a.policy.max },
+        tooManyLessons: pick(['OVER']),
+        overloadAllowed: pick(['OVER_APPROVED']),
+        nearlyFull: pick(['NEAR_FULL']),
+        freeTime: q ? pick(['UNDER']) : pick(['UNDER']).slice(0, 8),
+        ...(q ? { healthy: pick(['HEALTHY']) } : {}),
+        teachersNeeded: a.summary.teachersNeeded,
+        lessonsWithNoOneToTeach: a.summary.uncoveredLessons,
+        shortestSubjects: a.gaps.slice(0, 5).map((g) => ({
+          subject: g.subjectName,
+          lessonsShort: g.shortfall,
+          advice: g.advice === 'HIRE' ? `hire ${g.hires}` : g.advice === 'PART_TIME' ? 'part-time teacher' : 'a current teacher with free time could take it',
+        })),
+      };
+    });
+
+    return {
+      data: {
+        sections,
+        note: sections.length ? 'Report only. To act, use Subjects, Who teaches, Teaching load.' : 'No class levels are set up yet.',
+      },
+      usage: null,
+      sources: [toolSource('get_teaching_load', 'Teaching load', '/dashboard/school/subjects?view=teachers')],
+    };
+  }
 
   /** Lazy: CurriculumModule imports AiModule, so these must not be static constructor deps. */
   private getSchemeSpine(): SchemeSpineService {

@@ -18,9 +18,6 @@ export class LiveStatusService {
   ): Promise<Record<string, CurrentActivityDto>> {
     if (userIds.length === 0) return {};
 
-    const activeTermId = await this.getCurrentTermId(schoolId);
-    if (!activeTermId) return {};
-
     const now = new Date();
     // Use Lagos time (consistent with what's stored/displayed)
     const lagosTime = new Intl.DateTimeFormat('en-GB', { 
@@ -33,7 +30,10 @@ export class LiveStatusService {
     const currentTime = lagosTime.filter(p => ['hour', 'minute', 'second'].includes(p.type))
                                .map(p => p.value).join(':');
 
-    if (!dayOfWeek) return {};
+    if (!dayOfWeek || dayOfWeek === 'SATURDAY' || dayOfWeek === 'SUNDAY') return {};
+
+    const activeTermId = await this.getCurrentTermId(schoolId);
+    if (!activeTermId) return {};
 
     // Find all active periods for these users right now
     const periods = await this.prisma.timetablePeriod.findMany({
@@ -72,7 +72,19 @@ export class LiveStatusService {
     return results;
   }
 
+  /** Current term per school, kept a minute: every list page asks, and it only drives the live badge. */
+  private readonly termCache = new Map<string, { at: number; id: string | null }>();
+
   private async getCurrentTermId(schoolId: string): Promise<string | null> {
+    const hit = this.termCache.get(schoolId);
+    if (hit && Date.now() - hit.at < 60_000) return hit.id;
+    const id = await this.loadCurrentTermId(schoolId);
+    if (this.termCache.size > 2000) this.termCache.clear();
+    this.termCache.set(schoolId, { at: Date.now(), id });
+    return id;
+  }
+
+  private async loadCurrentTermId(schoolId: string): Promise<string | null> {
     const session = await this.prisma.academicSession.findFirst({
       where: { schoolId, status: 'ACTIVE' },
       include: { terms: { where: { status: 'ACTIVE' }, take: 1 } },

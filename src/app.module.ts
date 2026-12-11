@@ -1,4 +1,5 @@
 import { Module, NestModule, MiddlewareConsumer, RequestMethod } from '@nestjs/common';
+import { SectionScopeInterceptor } from './common/interceptors/section-scope.interceptor';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { EventEmitterModule } from '@nestjs/event-emitter';
@@ -50,6 +51,7 @@ import { ExportModule } from './export/export.module';
 import { BackupModule } from './backup/backup.module';
 import { PortalsModule } from './portals/portals.module';
 import { BudModule } from './bud/bud.module';
+import { BursaryModule } from './bursary/bursary.module';
 
 @Module({
   imports: [
@@ -121,6 +123,7 @@ import { BudModule } from './bud/bud.module';
     ExportModule,
     BackupModule,
     BudModule,
+    BursaryModule,
     SearchModule,
   ],
   controllers: [AppController],
@@ -140,6 +143,11 @@ import { BudModule } from './bud/bud.module';
     {
       provide: APP_INTERCEPTOR,
       useClass: HttpMetricsInterceptor,
+    },
+    // Admins assigned to one section stay in it, whatever the request asks for
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: SectionScopeInterceptor,
     },
     // Register exception filter as provider to enable dependency injection
     {

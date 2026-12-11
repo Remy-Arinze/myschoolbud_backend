@@ -33,6 +33,9 @@ export class TestUtils {
         delete: jest.fn() as jest.Mock,
         count: jest.fn() as jest.Mock,
       },
+      parent: {
+        findUnique: jest.fn() as jest.Mock,
+      },
       schoolAdmin: {
         findUnique: jest.fn() as jest.Mock,
         findFirst: jest.fn() as jest.Mock,

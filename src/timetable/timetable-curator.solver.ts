@@ -59,10 +59,28 @@ export function solveTimetable(input: CuratorSolveInput): CuratorGeneratedPeriod
     freePeriodsPerDay = 1,
     maxPeriodsPerTeacherPerDay = 6,
     primaryClassTeacher,
+    teacherBusy = [],
+    fixedPeriods = [],
     random = Math.random,
   } = input;
 
+  // teacherId|day → busy intervals in other classes
+  const busyByTeacherDay = new Map<string, Array<[string, string]>>();
+  for (const b of teacherBusy) {
+    const key = `${b.teacherId}|${b.dayOfWeek}`;
+    const list = busyByTeacherDay.get(key) ?? [];
+    list.push([b.startTime, b.endTime]);
+    busyByTeacherDay.set(key, list);
+  }
+  const isBusy = (teacherId: string, day: string, start: string, end: string) =>
+    (busyByTeacherDay.get(`${teacherId}|${day}`) ?? []).some(([s, e]) => s < end && e > start);
+
   const DAYS = workingDays.length ? workingDays : (['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'] as CuratorDay[]);
+  // A period the school day keeps off some days (a shorter Friday) is never filled on those days
+  const runsOn = (start: string, end: string, day: CuratorDay) => {
+    const p = schedule.find((s) => s.startTime === start && s.endTime === end);
+    return !p?.days || p.days.includes(day);
+  };
   const requiresTeacherAssignment = schoolType === 'SECONDARY';
   const isTertiary = schoolType === 'TERTIARY';
   const isPrimary = schoolType === 'PRIMARY';
@@ -105,6 +123,14 @@ export function solveTimetable(input: CuratorSolveInput): CuratorGeneratedPeriod
   const hasPeriodAtTime = (day: CuratorDay, startTime: string, endTime: string) =>
     result.some((p) => p.dayOfWeek === day && p.startTime === startTime && p.endTime === endTime);
 
+  const countSubjectInWeek = (subjectId: string) =>
+    result.filter((p) => p.subjectId === subjectId || p.courseId === subjectId).length;
+  const capById = new Map(subjects.filter((s) => s.maxPerWeek != null).map((s) => [s.id, s.maxPerWeek!]));
+  const underCap = (subjectId: string) => {
+    const cap = capById.get(subjectId);
+    return cap == null || countSubjectInWeek(subjectId) < cap;
+  };
+
   const countSubjectOnDay = (day: CuratorDay, subjectId: string) =>
     result.filter((p) => p.dayOfWeek === day && (p.subjectId === subjectId || p.courseId === subjectId)).length;
 
@@ -137,7 +163,7 @@ export function solveTimetable(input: CuratorSolveInput): CuratorGeneratedPeriod
   if (!hasExistingTimetable) {
     schedule.forEach((period) => {
       if (period.type !== 'LESSON') {
-        DAYS.forEach((day) => {
+        DAYS.filter((day) => !period.days || period.days.includes(day)).forEach((day) => {
           result.push({
             dayOfWeek: day,
             startTime: period.startTime,
@@ -163,11 +189,30 @@ export function solveTimetable(input: CuratorSolveInput): CuratorGeneratedPeriod
     ? Array.from(existingLessonSlots.values()).sort((a, b) => a.startTime.localeCompare(b.startTime))
     : schedule.filter((p) => p.type === 'LESSON');
 
+  // Lessons the plan still needs this week, and empty lesson slots left to put them in
+  const planNeed = () =>
+    subjects.reduce((n, x) => n + (x.maxPerWeek != null ? Math.max(0, x.maxPerWeek - countSubjectInWeek(x.id)) : 0), 0);
+  let freeTaken = 0;
+  const openSlotsLeft = () => {
+    let open = 0;
+    for (const d of DAYS) {
+      for (const lp of lessonPeriods) {
+        if (runsOn(lp.startTime, lp.endTime, d) && !hasSubjectAssigned(d, lp.startTime, lp.endTime)) open++;
+      }
+    }
+    return open - freeTaken;
+  };
+
   const createWeightedPool = (): { id: string; name: string }[] => {
     const pool: { id: string; name: string }[] = [];
     subjects.forEach((item) => {
       const isCore = CURATOR_CORE_SUBJECTS.some((core) => item.name.toLowerCase().includes(core));
-      const weight = item.weight ?? (isCore ? 3 : 2);
+      // Planned subjects lean on what they still need this week, so the plan gets met
+      const weight =
+        item.maxPerWeek != null
+          ? Math.max(0, item.maxPerWeek - countSubjectInWeek(item.id)) * 2
+          : item.weight ?? (isCore ? 3 : 2);
+      if (weight <= 0) return;
       for (let i = 0; i < Math.max(1, Math.round(weight)); i++) {
         pool.push({ id: item.id, name: item.name });
       }
@@ -184,11 +229,43 @@ export function solveTimetable(input: CuratorSolveInput): CuratorGeneratedPeriod
     return copy;
   };
 
+  // Can this subject be taught at this time without putting a teacher in two classes?
+  const canStaff = (subjectId: string, day: CuratorDay, start: string, end: string) => {
+    if (isTertiary) return true;
+    const subject = subjectMap.get(subjectId);
+    if (subject?.blockTeacherIds) return subject.blockTeacherIds.every((t) => !isBusy(t, day, start, end));
+    if (subject?.assignedTeacher) return !isBusy(subject.assignedTeacher.id, day, start, end);
+    if (isPrimary && primaryClassTeacher) return true;
+    if (!requiresTeacherAssignment) return true;
+    const teachers = subject?.teachers || [];
+    if (teachers.length === 0) return true; // placed without a teacher; the school picks one later
+    return teachers.some((t) => !isBusy(t.id, day, start, end));
+  };
+
   const assignTeacher = (
     selected: { id: string; name: string },
     day: CuratorDay,
     periodData: Partial<CuratorGeneratedPeriod>,
+    slot: { startTime: string; endTime: string },
   ) => {
+    // A block's options carry their own teachers
+    if (subjectMap.get(selected.id)?.blockTeacherIds) return;
+    // The school chose who teaches this subject in this class: follow it, even past the
+    // daily cap (warned, never reassigned). In primary this is a specialist over the class teacher.
+    const assigned = !isTertiary ? subjectMap.get(selected.id)?.assignedTeacher : null;
+    if (assigned) {
+      periodData.teacherId = assigned.id;
+      periodData.teacherName = teacherDisplayName(assigned);
+      workloadTracker.set(assigned.id, (workloadTracker.get(assigned.id) || 0) + 1);
+      const dailyKey = `${assigned.id}:${day}`;
+      dailyLoadTracker.set(dailyKey, (dailyLoadTracker.get(dailyKey) || 0) + 1);
+      if ((dailyLoadTracker.get(dailyKey) || 0) > maxPeriodsPerTeacherPerDay) {
+        periodData.hasTeacherWarning = true;
+        periodData.warningMessage = `${periodData.teacherName} is past the daily period cap (${maxPeriodsPerTeacherPerDay})`;
+      }
+      return;
+    }
+
     if (isPrimary && primaryClassTeacher) {
       periodData.teacherId = primaryClassTeacher.id;
       periodData.teacherName = teacherDisplayName(primaryClassTeacher);
@@ -213,6 +290,7 @@ export function solveTimetable(input: CuratorSolveInput): CuratorGeneratedPeriod
 
     const selectedTeacher = selectLeastLoadedTeacher(
       teachers.filter((t) => {
+        if (isBusy(t.id, day, slot.startTime, slot.endTime)) return false;
         const dailyKey = `${t.id}:${day}`;
         const daily = dailyLoadTracker.get(dailyKey) || 0;
         return daily < maxPeriodsPerTeacherPerDay;
@@ -242,16 +320,29 @@ export function solveTimetable(input: CuratorSolveInput): CuratorGeneratedPeriod
     }
   };
 
+  // Pinned lessons first (a block at the times its sibling arms already use)
+  for (const f of fixedPeriods) {
+    if (!DAYS.includes(f.dayOfWeek) || hasSubjectAssigned(f.dayOfWeek, f.startTime, f.endTime)) continue;
+    const data = { type: 'LESSON' as const, subjectId: f.subjectId, subjectName: f.subjectName };
+    if (hasPeriodAtTime(f.dayOfWeek, f.startTime, f.endTime)) {
+      updatePeriodInResult(f.dayOfWeek, f.startTime, f.endTime, data);
+    } else {
+      result.push({ dayOfWeek: f.dayOfWeek, startTime: f.startTime, endTime: f.endTime, ...data });
+    }
+  }
+
   DAYS.forEach((day) => {
     let freePeriodsAddedToday = 0;
     const maxFreeToday = freePeriodsPerDay + (random() > 0.5 ? 1 : 0);
     const totalLessonsToday = lessonPeriods.length;
 
     lessonPeriods.forEach((period, periodIndex) => {
+      if (!runsOn(period.startTime, period.endTime, day)) return;
       if (hasSubjectAssigned(day, period.startTime, period.endTime)) return;
 
       const periodExists = hasPeriodAtTime(day, period.startTime, period.endTime);
-      const pool = shuffle(createWeightedPool());
+      // Subjects that already have their planned lessons this week sit out
+      const pool = shuffle(createWeightedPool()).filter((c) => underCap(c.id));
 
       if (pool.length === 0) {
         if (!periodExists) {
@@ -267,11 +358,14 @@ export function solveTimetable(input: CuratorSolveInput): CuratorGeneratedPeriod
       }
 
       const remainingSlots = Math.max(1, totalLessonsToday - periodIndex);
+      // Only rest a slot when the week still has room for every planned lesson
+      const roomToSpare = planNeed() < openSlotsLeft();
       const shouldBeFree =
-        freePeriodsAddedToday < maxFreeToday && random() < maxFreeToday / remainingSlots;
+        roomToSpare && freePeriodsAddedToday < maxFreeToday && random() < maxFreeToday / remainingSlots;
 
       if (shouldBeFree) {
         freePeriodsAddedToday++;
+        freeTaken++;
         if (!periodExists) {
           result.push({
             dayOfWeek: day,
@@ -285,12 +379,14 @@ export function solveTimetable(input: CuratorSolveInput): CuratorGeneratedPeriod
       }
 
       const previousSubject = getPreviousSubject(day, period.startTime);
+      const staffable = (id: string) => canStaff(id, day, period.startTime, period.endTime);
       let selected = pool.find(
         (candidate) =>
           candidate.id !== previousSubject &&
-          countSubjectOnDay(day, candidate.id) < maxSameSubjectPerDay,
+          countSubjectOnDay(day, candidate.id) < maxSameSubjectPerDay &&
+          staffable(candidate.id),
       );
-      if (!selected && pool.length > 0) selected = pool[0];
+      if (!selected) selected = pool.find((candidate) => staffable(candidate.id));
 
       if (selected) {
         const periodData: Partial<CuratorGeneratedPeriod> = {
@@ -300,7 +396,7 @@ export function solveTimetable(input: CuratorSolveInput): CuratorGeneratedPeriod
           courseId: isTertiary ? selected.id : undefined,
           courseName: isTertiary ? selected.name : undefined,
         };
-        assignTeacher(selected, day, periodData);
+        assignTeacher(selected, day, periodData, period);
         if (periodExists) {
           updatePeriodInResult(day, period.startTime, period.endTime, periodData);
         } else {
@@ -361,6 +457,7 @@ export function analyzeTimetableGeneration(
   lessonPeriods.forEach((period) => {
     if (!period.subjectId) return;
     usedSubjects.add(period.subjectId);
+    if (subjectMap.get(period.subjectId)?.blockTeacherIds || period.subjectId.startsWith('block:')) return;
     if (period.teacherId && period.teacherName) {
       assignedWithTeacher++;
       if (!teacherAssignmentMap.has(period.teacherId)) {

@@ -66,21 +66,21 @@ model AssessmentTemplate {
 }
 
 model Assessment {
-  id                  String    @id @default(cuid())
-  schoolId            String
-  classId             String?
-  classArmId          String?
-  subjectId           String
-  teacherId           String
-  termId              String? // The academic term this assessment belongs to
-  academicYear        String?
-  schemeOfWorkId      String?
-  weekIds             String[] @default([])
-  stableKeys          String[] @default([])
-  title               String
-  description         String?
-  type                String // "QUIZ", "EXAM", "ASSIGNMENT"
-  status              String    @default("DRAFT") // "DRAFT", "PUBLISHED", "CLOSED"
+  id                            String    @id @default(cuid())
+  schoolId                      String
+  classId                       String?
+  classArmId                    String?
+  subjectId                     String
+  teacherId                     String
+  termId                        String? // The academic term this assessment belongs to
+  academicYear                  String?
+  schemeOfWorkId                String?
+  weekIds                       String[]  @default([])
+  stableKeys                    String[]  @default([])
+  title                         String
+  description                   String?
+  type                          String // "QUIZ", "EXAM", "ASSIGNMENT"
+  status                        String    @default("DRAFT") // "DRAFT", "PUBLISHED", "CLOSED"
   dueDate                       DateTime?
   maxScore                      Decimal   @default(100)
   isTimed                       Boolean   @default(false)
@@ -91,16 +91,16 @@ model Assessment {
   lateTimerPenaltyPoints        Decimal   @default(0)
   hasIntegrity                  Boolean   @default(false)
   autoSubmitOnTimeout           Boolean   @default(true)
-  violationThreshold  Int       @default(1)
-  pointsPerViolation  Decimal   @default(0)
-  createdAt           DateTime  @default(now())
-  updatedAt           DateTime  @updatedAt
+  violationThreshold            Int       @default(1)
+  pointsPerViolation            Decimal   @default(0)
+  createdAt                     DateTime  @default(now())
+  updatedAt                     DateTime  @updatedAt
 
-  school   School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  class    Class?    @relation(fields: [classId], references: [id], onDelete: SetNull)
-  classArm ClassArm? @relation(fields: [classArmId], references: [id], onDelete: SetNull)
-  subject  Subject   @relation(fields: [subjectId], references: [id], onDelete: Cascade)
-  teacher  Teacher   @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  school       School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  class        Class?        @relation(fields: [classId], references: [id], onDelete: SetNull)
+  classArm     ClassArm?     @relation(fields: [classArmId], references: [id], onDelete: SetNull)
+  subject      Subject       @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  teacher      Teacher       @relation(fields: [teacherId], references: [id], onDelete: Cascade)
   term         Term?         @relation(fields: [termId], references: [id], onDelete: SetNull)
   schemeOfWork SchemeOfWork? @relation(fields: [schemeOfWorkId], references: [id], onDelete: SetNull)
 
@@ -151,16 +151,16 @@ model AssessmentSubmission {
   gradedAt        DateTime?
 
   // Integrity & Timer fields
-  startedAt        DateTime?
-  examSessionToken String?   @unique
-  violationCount   Int       @default(0)
-  isFlagged        Boolean   @default(false)
-  pointDeductions  Decimal?  @default(0)
-  isAutoSubmitted  Boolean   @default(false)
-  isLateDue        Boolean   @default(false)
-  isLateTimer      Boolean   @default(false)
-  lateDueDeduction Decimal?  @default(0)
-  lateTimerDeduction Decimal? @default(0)
+  startedAt          DateTime?
+  examSessionToken   String?   @unique
+  violationCount     Int       @default(0)
+  isFlagged          Boolean   @default(false)
+  pointDeductions    Decimal?  @default(0)
+  isAutoSubmitted    Boolean   @default(false)
+  isLateDue          Boolean   @default(false)
+  isLateTimer        Boolean   @default(false)
+  lateDueDeduction   Decimal?  @default(0)
+  lateTimerDeduction Decimal?  @default(0)
 
   assessment Assessment            @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   student    Student               @relation(fields: [studentId], references: [id], onDelete: Cascade)

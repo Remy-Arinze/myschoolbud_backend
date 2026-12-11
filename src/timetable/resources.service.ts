@@ -533,7 +533,7 @@ export class ResourcesService {
       include: {
         classLevel: true,
         agoraSubject: {
-          select: { levelStreams: true },
+          select: { levelStreams: true, field: true },
         },
         subjectTeachers: {
           include: {
@@ -641,6 +641,7 @@ export class ResourcesService {
       description: s.description,
       agoraSubjectId: s.agoraSubjectId,
       agoraLevelStreams: s.agoraSubject?.levelStreams,
+      field: s.agoraSubject?.field || undefined,
       isAgoraStandard: s.isAgoraStandard,
       category: s.category,
       isActive: s.isActive,
@@ -1212,6 +1213,9 @@ export class ResourcesService {
       where: {
         isActive: true,
         schoolTypes: { has: schoolType },
+        // New schools start from the current (2025) template; older subjects stay linkable but aren't offered.
+        edition: 'CURRENT',
+        ...(schoolType === 'SECONDARY' ? { levelStreams: { hasSome: ['JUNIOR', 'SENIOR'] } } : {}),
         ...(structure.defaultAgoraSubjectIds?.length
           ? { id: { in: structure.defaultAgoraSubjectIds } }
           : {}),
@@ -1243,8 +1247,9 @@ export class ResourcesService {
   async previewAutoGenerateSubjects(
     schoolId: string,
     schoolType: 'PRIMARY' | 'SECONDARY',
-  ): Promise<{ subjects: { id: string; name: string; code?: string; category?: string }[] }> {
+  ): Promise<{ subjects: { id: string; name: string; code?: string; category?: string; field?: string; offerings?: { stream: string; kind: string; periods: number }[] }[] }> {
     const { globalSubjects, isExisting } = await this.loadAutoGenerateCatalog(schoolId, schoolType);
+    const streams = schoolType === 'PRIMARY' ? ['PRIMARY'] : ['JUNIOR', 'SENIOR'];
     return {
       subjects: globalSubjects
         .filter((s: any) => !isExisting(s))
@@ -1253,6 +1258,10 @@ export class ResourcesService {
           name: s.name,
           code: s.code || undefined,
           category: s.category || undefined,
+          field: s.field || undefined,
+          offerings: Array.isArray(s.offerings)
+            ? (s.offerings as any[]).filter((x) => streams.includes(x.stream))
+            : undefined,
         })),
     };
   }
@@ -1721,16 +1730,25 @@ export class ResourcesService {
     }
 
     // Get all teachers for this school (filtered by school type via their class/subject assignments)
-    const teachers = await this.prisma.teacher.findMany({
-      where: {
-        schoolId: school.id,
-      },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-      },
-    });
+    const [teachers, policy] = await Promise.all([
+      this.prisma.teacher.findMany({
+        where: {
+          schoolId: school.id,
+        },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          maxPeriodsPerWeek: true,
+          minPeriodsPerWeek: true,
+          overloadApprovedUpTo: true,
+        },
+      }),
+      this.prisma.timetablePolicy.findUnique({
+        where: { schoolId: school.id },
+        select: { maxPeriodsPerTeacherPerWeek: true, minPeriodsPerTeacherPerWeek: true, nearFullPercent: true },
+      }),
+    ]);
 
     // Get all periods for this term with subject and class info
     const periods = await this.prisma.timetablePeriod.findMany({
@@ -1810,11 +1828,18 @@ export class ResourcesService {
     });
 
     // Determine workload status
-    const getStatus = (periods: number): 'LOW' | 'NORMAL' | 'HIGH' | 'OVERLOADED' => {
-      if (periods < this.WORKLOAD_THRESHOLDS.LOW) return 'LOW';
-      if (periods <= this.WORKLOAD_THRESHOLDS.NORMAL) return 'NORMAL';
-      if (periods <= this.WORKLOAD_THRESHOLDS.HIGH) return 'HIGH';
-      return 'OVERLOADED';
+    // The school's own range (and each teacher's), the same one the who-teaches board uses.
+    const getStatus = (
+      periods: number,
+      t: { maxPeriodsPerWeek: number | null; minPeriodsPerWeek: number | null; overloadApprovedUpTo: number | null },
+    ): 'LOW' | 'NORMAL' | 'HIGH' | 'OVERLOADED' => {
+      const max = t.maxPeriodsPerWeek ?? policy?.maxPeriodsPerTeacherPerWeek ?? this.WORKLOAD_THRESHOLDS.OVERLOADED;
+      const min = Math.min(t.minPeriodsPerWeek ?? policy?.minPeriodsPerTeacherPerWeek ?? this.WORKLOAD_THRESHOLDS.LOW, max);
+      const nearFull = Math.ceil((max * (policy?.nearFullPercent ?? 90)) / 100);
+      if (periods > max) return t.overloadApprovedUpTo !== null && periods <= t.overloadApprovedUpTo ? 'HIGH' : 'OVERLOADED';
+      if (periods >= nearFull) return 'HIGH';
+      if (periods < min) return 'LOW';
+      return 'NORMAL';
     };
 
     // Build result
@@ -1832,7 +1857,7 @@ export class ResourcesService {
           subjectCount: workload?.subjectIds.size || 0,
           periodsBySubject: Object.fromEntries(workload?.subjectPeriods || new Map()),
           periodsByClass: Object.fromEntries(workload?.classPeriods || new Map()),
-          status: getStatus(totalPeriods),
+          status: getStatus(totalPeriods, teacher),
         };
       })
       .filter((t) => t.totalPeriods > 0) // Only include teachers with assignments

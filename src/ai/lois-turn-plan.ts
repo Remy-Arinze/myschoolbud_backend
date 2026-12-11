@@ -31,6 +31,9 @@ export const CLASS_CLARIFY_QUESTION = 'Which class or level should I generate a 
 const ANAPHORA_RE = /\b(?:do this|the same|same again|\balso\b|\btoo\b|\bagain\b|\bthat\b)\b/i;
 const CAPABILITY_RE =
   /\b(?:take|record|confirm)\b.{0,48}\b(?:payment|fees?|tuition)\b|\b(?:hire|add|recruit)\b.{0,32}\bstaff\b|\b(?:send|whatsapp|email)\b.{0,48}\b(?:parent|guardian|message)\b|\b(?:accept|decline|approve|enrol(?:l)?)\b.{0,48}\b(?:admission|applicant|application)s?\b/i;
+/** Questions about load or staffing needs are reports, not a request to hire. */
+export const TEACHING_LOAD_RE =
+  /\b(?:over ?load(?:ed|s)?|teaching loads?|workloads?|too many (?:lessons|periods|classes)|(?:do|does|should) (?:we|the school|i) (?:need|have) to hire|need (?:to hire|more teachers|more staff)|should we hire|how many (?:more )?teachers (?:do|should)|(?:nearly|almost) full|free (?:periods|time))\b/i;
 const CLASS_OR_LEVEL_RE =
   /\b(?:jss|js|sss|ss)\s*\d|[a-z]{2,}\s*\d+\s*[a-z]\b|primary\s+\d|year\s+\d|form\s+\d|all (?:the )?(?:class )?arms|class arms in/i;
 
@@ -63,7 +66,7 @@ export function hasClassOrLevelToken(text?: string | null): boolean {
 
 export function isCapabilityIntent(text?: string | null): boolean {
   const t = (text || '').replace(/\s+/g, ' ').trim();
-  return !!t && CAPABILITY_RE.test(t);
+  return !!t && CAPABILITY_RE.test(t) && !TEACHING_LOAD_RE.test(t);
 }
 
 export function isOpenAsk(text?: string | null, codedDeskCount = 0): boolean {

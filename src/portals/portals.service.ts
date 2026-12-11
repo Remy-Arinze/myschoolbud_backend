@@ -38,7 +38,8 @@ export interface SlugAvailability {
 }
 
 const SLUG_HOLD_MS = 30 * 24 * 60 * 60 * 1000;
-const TRANSFER_TTL_MS = 60 * 1000;
+// Long enough for a slow phone (or a cold page) to load the school portal; still single-use and browser-bound.
+const TRANSFER_TTL_MS = 3 * 60 * 1000;
 
 @Injectable()
 export class PortalsService {
@@ -325,7 +326,7 @@ export class PortalsService {
     const row = await this.prisma.portalTransferCode.findUnique({
       where: { codeHash },
     });
-    if (!row || row.usedAt || row.expiresAt < new Date()) {
+    if (!row || row.expiresAt < new Date()) {
       throw new BadRequestException('This sign-in link has expired. Please log in again.');
     }
     if (row.userAgentHash && userAgent) {
@@ -334,10 +335,32 @@ export class PortalsService {
         throw new BadRequestException('This sign-in link has expired. Please log in again.');
       }
     }
-    await this.prisma.portalTransferCode.update({
-      where: { id: row.id },
+
+    // React Strict Mode / Fast Refresh can exchange the same code twice.
+    // Allow a short replay so the second call does not flash an expiry screen.
+    const REPLAY_MS = 15_000;
+    if (row.usedAt) {
+      if (Date.now() - row.usedAt.getTime() > REPLAY_MS) {
+        throw new BadRequestException('This sign-in link has expired. Please log in again.');
+      }
+      return { userId: row.userId, schoolId: row.schoolId };
+    }
+
+    const claimed = await this.prisma.portalTransferCode.updateMany({
+      where: { id: row.id, usedAt: null },
       data: { usedAt: new Date() },
     });
+    if (claimed.count === 0) {
+      const again = await this.prisma.portalTransferCode.findUnique({
+        where: { id: row.id },
+      });
+      if (
+        !again?.usedAt ||
+        Date.now() - again.usedAt.getTime() > REPLAY_MS
+      ) {
+        throw new BadRequestException('This sign-in link has expired. Please log in again.');
+      }
+    }
     return { userId: row.userId, schoolId: row.schoolId };
   }
 

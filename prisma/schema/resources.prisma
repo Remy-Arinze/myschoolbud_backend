@@ -17,20 +17,20 @@ model Attendance {
 }
 
 model Fee {
-  id           String    @id @default(cuid())
-  enrollmentId String
-  schoolId     String
-  description  String
-  amount       Decimal
-  dueDate      DateTime
-  paidDate     DateTime?
-  status       String    @default("PENDING")
+  id            String    @id @default(cuid())
+  enrollmentId  String
+  schoolId      String
+  description   String
+  amount        Decimal
+  dueDate       DateTime
+  paidDate      DateTime?
+  status        String    @default("PENDING")
   feeScheduleId String?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
-  enrollment Enrollment  @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
-  school     School      @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  enrollment  Enrollment   @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  school      School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   feeSchedule FeeSchedule? @relation(fields: [feeScheduleId], references: [id], onDelete: SetNull)
 
   @@index([enrollmentId])
@@ -110,10 +110,10 @@ model ChatConversation {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  messages ChatMessage[]
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages     ChatMessage[]
   pendingPlans LoisPendingPlan[]
-  loisMemory Json?
+  loisMemory   Json?
 
   @@index([userId])
   @@index([schoolId])
@@ -187,19 +187,19 @@ model KnowledgeChunk {
 /// at runtime for users matching the targetRoles.
 /// Super admins craft and publish these — zero code deployment needed.
 model LoisSkill {
-  id           String   @id @default(cuid())
-  name         String
-  description  String   // Internal description visible in the dashboard
-  content      String   @db.Text // The actual instructions injected into the prompt
+  id            String   @id @default(cuid())
+  name          String
+  description   String // Internal description visible in the dashboard
+  content       String   @db.Text // The actual instructions injected into the prompt
   /// Comma-separated roles: TEACHER | SCHOOL_ADMIN | STUDENT | ALL
-  targetRoles  String   @default("ALL")
-  category     String   @default("behavior") // behavior | knowledge | tone | workflow
-  isActive     Boolean  @default(true)
-  priority     Int      @default(100) // lower = injected first
+  targetRoles   String   @default("ALL")
+  category      String   @default("behavior") // behavior | knowledge | tone | workflow
+  isActive      Boolean  @default(true)
+  priority      Int      @default(100) // lower = injected first
   /// Internal notes for super admins — never injected into Lois's prompt
-  internalNotes String? @db.Text
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  internalNotes String?  @db.Text
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   @@index([isActive])
   @@index([priority])
@@ -212,17 +212,17 @@ model SystemPromptConfig {
   id String @id @default("global")
 
   /// Override for the core identity/intro block (replaces the default Lois identity paragraph)
-  identityOverride     String?  @db.Text
+  identityOverride     String? @db.Text
   /// Additional rules to append after core operational rules
-  additionalRules      String?  @db.Text
+  additionalRules      String? @db.Text
   /// Override for the TEACHER role-specific rules block
-  teacherRulesOverride String?  @db.Text
+  teacherRulesOverride String? @db.Text
   /// Override for the SCHOOL_ADMIN role-specific rules block
-  adminRulesOverride   String?  @db.Text
+  adminRulesOverride   String? @db.Text
   /// Override for the STUDENT role-specific rules block
-  studentRulesOverride String?  @db.Text
+  studentRulesOverride String? @db.Text
   /// Free-form notes visible only to super admins (not injected into prompt)
-  internalNotes        String?  @db.Text
+  internalNotes        String? @db.Text
 
   updatedAt DateTime @updatedAt
   createdAt DateTime @default(now())
@@ -230,24 +230,24 @@ model SystemPromptConfig {
 
 /// Background findings from Lois skill loops (academic risk, drops, SoW gaps, attendance, fees, admissions).
 model LoisInsight {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
   schoolId    String
   type        String
-  severity    String   @default("warning")
+  severity    String    @default("warning")
   title       String
-  summary     String   @db.Text
+  summary     String    @db.Text
   evidence    Json
-  studentIds  String[] @default([])
-  classIds    String[] @default([])
-  teacherIds  String[] @default([])
+  studentIds  String[]  @default([])
+  classIds    String[]  @default([])
+  teacherIds  String[]  @default([])
   href        String?
-  askPrompt   String?  @db.Text
+  askPrompt   String?   @db.Text
   fingerprint String
   seenAt      DateTime?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 
-  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  school School            @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   reads  LoisInsightRead[]
 
   @@unique([schoolId, fingerprint])

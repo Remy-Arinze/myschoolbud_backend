@@ -1,6 +1,7 @@
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { AdminAccessTier } from '@prisma/client';
 import { PermissionGuard } from './permission.guard';
+import { authCache } from '../../auth/auth-cache';
 import { PERMISSION_KEY } from '../decorators/permission.decorator';
 import { PermissionResource, PermissionType } from '../../schools/dto/permission.dto';
 
@@ -12,7 +13,7 @@ import { PermissionResource, PermissionType } from '../../schools/dto/permission
  */
 describe('PermissionGuard', () => {
   const schoolAdmin = { findFirst: jest.fn() };
-  const staffPermission = { findFirst: jest.fn() };
+  const staffPermission = { findFirst: jest.fn(), findMany: jest.fn() };
   const prisma = { schoolAdmin, staffPermission };
 
   const reflector = { get: jest.fn() };
@@ -28,16 +29,16 @@ describe('PermissionGuard', () => {
 
   /** Rows the admin holds, as the guard would find them. */
   const holding = (...types: PermissionType[]) => {
-    staffPermission.findFirst.mockImplementation(async ({ where }: { where?: any }) => {
-      const wanted = where?.permission?.type;
-      const candidates: PermissionType[] = wanted?.in ? wanted.in : [wanted];
-      const hit = candidates.find((type) => types.includes(type));
-      return hit ? { id: `row-${hit}` } : null;
-    });
+    staffPermission.findMany.mockResolvedValue(types.map((type) => ({ permission: { resource: heldResource, type } })));
   };
 
+  /** Which resource the rows in `holding` are for (defaults to the one the handler asks about). */
+  let heldResource: PermissionResource | undefined;
   beforeEach(() => {
     jest.clearAllMocks();
+    authCache.clear();
+    heldResource = PermissionResource.CLASSES;
+    staffPermission.findMany.mockResolvedValue([]);
     reflector.get.mockReturnValue({
       resource: PermissionResource.CLASSES,
       type: PermissionType.READ,
@@ -65,7 +66,7 @@ describe('PermissionGuard', () => {
     });
 
     await expect(guard.canActivate(contextFor(admin))).resolves.toBe(true);
-    expect(staffPermission.findFirst).not.toHaveBeenCalled();
+    expect(staffPermission.findMany).not.toHaveBeenCalled();
   });
 
   it('only selects the tier — it must not be able to read the title', async () => {
@@ -125,9 +126,8 @@ describe('PermissionGuard', () => {
 
     it('keeps levels per-resource: Students access does not open Classes', async () => {
       require(PermissionType.READ);
-      staffPermission.findFirst.mockImplementation(async ({ where }: { where?: any }) =>
-        where?.permission?.resource === PermissionResource.STUDENTS ? { id: 'row' } : null,
-      );
+      heldResource = PermissionResource.STUDENTS;
+      holding(PermissionType.ADMIN);
       await expect(guard.canActivate(contextFor(admin))).rejects.toBeInstanceOf(
         ForbiddenException,
       );

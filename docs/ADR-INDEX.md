@@ -31,4 +31,5 @@ Each ADR contains: **Status · Context · Decision · Consequences**
 | [ADR-020](adr/020-curriculum-scheme-permission-alias.md) | CURRICULUM and SCHEME_OF_WORK as Aliased UI Domain | Accepted | 2026-Q1 |
 | [ADR-021](adr/021-event-driven-retention-pipeline.md) | Event-Driven Architecture for Retention & Engagement Pipeline | Accepted | 2026-Q2 |
 | [ADR-022](adr/022-modular-prisma-schema.md) | Modular Prisma Schema Architecture | Accepted | 2026-Q2 |
+| [ADR-025](adr/025-bursary-product-decisions.md) | Bursary Product Decisions (Parent Access On Ice) | Accepted | 2026-Q4 |
 

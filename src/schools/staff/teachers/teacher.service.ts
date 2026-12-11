@@ -5,6 +5,7 @@ import {
   NotFoundException,
   ForbiddenException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma.service';
 import { AuthService } from '../../../auth/auth.service';
 import { SchoolRepository } from '../../domain/repositories/school.repository';
@@ -46,155 +47,109 @@ export class TeacherService {
    * Add a teacher to a school
    */
   async addTeacher(schoolId: string, teacherData: AddTeacherDto): Promise<any> {
-    // Validate school exists
-    const school = await this.schoolRepository.findById(schoolId);
+    // Cheap checks first, before any database trip.
+    this.staffValidator.validateStaffData(teacherData);
+
+    // Everything independent runs in one parallel wave (each trip is ~150ms on a remote DB).
+    const subjectIds = [...new Set(teacherData.subjectIds ?? [])];
+    const [school, teacherLimit, , , defaultPassword, teacherId, existingUser, validSubjects] = await Promise.all([
+      this.schoolRepository.findById(schoolId),
+      this.subscriptionsService.checkTeacherLimit(schoolId),
+      this.staffValidator.validateEmailUniqueInSchool(teacherData.email, schoolId),
+      this.staffValidator.validatePhoneUniqueInSchool(teacherData.phone, schoolId),
+      generateSecurePasswordHash(),
+      this.idGenerator.generateTeacherId(),
+      this.prisma.user.findUnique({ where: { email: teacherData.email }, select: { id: true } }),
+      subjectIds.length
+        ? this.prisma.subject.findMany({ where: { id: { in: subjectIds }, schoolId }, select: { id: true } })
+        : Promise.resolve([] as { id: string }[]),
+    ]);
     if (!school) {
       throw new BadRequestException('School not found');
     }
-
-    // Check teacher limit based on subscription tier
-    const teacherLimit = await this.subscriptionsService.checkTeacherLimit(school.id);
     if (!teacherLimit.canAdd) {
       throw new ForbiddenException(teacherLimit.message);
     }
-
-    // Validate staff data
-    this.staffValidator.validateStaffData(teacherData);
-
-    // Validate email and phone are unique in school
-    await this.staffValidator.validateEmailUniqueInSchool(teacherData.email, school.id);
-    await this.staffValidator.validatePhoneUniqueInSchool(teacherData.phone, school.id);
-
-    const defaultPassword = await generateSecurePasswordHash();
-
-    // Generate teacher ID and public ID
-    const teacherId = await this.idGenerator.generateTeacherId();
     const publicId = await this.idGenerator.generatePublicId(school.name, 'teacher');
 
-    // Create user and teacher in transaction
-    const result = await this.prisma.$transaction(async (tx) => {
-      try {
-        // Find or create user
-        let teacherUser = await tx.user.findUnique({
-          where: { email: teacherData.email },
-        });
+    const teacherFields = {
+      teacherId,
+      publicId,
+      firstName: teacherData.firstName,
+      lastName: teacherData.lastName,
+      email: teacherData.email,
+      phone: teacherData.phone,
+      subject: teacherData.subject || null,
+      profileImage: teacherData.profileImage || null,
+      isTemporary: teacherData.isTemporary || false,
+      employeeId: teacherData.employeeId || null,
+      schoolType: teacherData.schoolType || null,
+      school: { connect: { id: school.id } },
+      // Subjects they can teach, created with the teacher (ids already checked against this school).
+      ...(validSubjects.length ? { subjectTeachers: { create: validSubjects.map((s) => ({ subjectId: s.id })) } } : {}),
+    };
 
-        if (!teacherUser) {
-          teacherUser = await tx.user.create({
-            data: {
-              email: teacherData.email,
-              phone: teacherData.phone,
-              passwordHash: defaultPassword,
-              accountStatus: 'SHADOW', // User needs to activate via email
-              role: 'TEACHER',
-            },
-          });
-        } else {
-          teacherUser = await tx.user.update({
-            where: { id: teacherUser.id },
-            data: {
-              passwordHash: defaultPassword,
-              // Don't change accountStatus if user already exists - they may already be active
-              role: 'TEACHER',
-            },
-          });
-        }
-
-        // Create teacher - use transaction client directly
-        const newTeacher = await tx.teacher.create({
-          data: {
-            teacherId: teacherId,
-            publicId: publicId,
-            firstName: teacherData.firstName,
-            lastName: teacherData.lastName,
-            email: teacherData.email,
-            phone: teacherData.phone,
-            subject: teacherData.subject || null,
-            profileImage: teacherData.profileImage || null,
-            isTemporary: teacherData.isTemporary || false,
-            employeeId: teacherData.employeeId || null,
-            schoolType: teacherData.schoolType || null,
-            userId: teacherUser.id,
-            schoolId: school.id,
-          },
-          include: { user: true, school: true },
-        });
-
-        return { teacher: newTeacher, user: teacherUser };
-      } catch (error: any) {
-        if (error.code === 'P2002') {
-          const target = error.meta?.target;
-          if (Array.isArray(target) && target.includes('email')) {
-            throw new ConflictException(`User with email ${teacherData.email} already exists`);
-          }
-          if (Array.isArray(target) && target.includes('phone')) {
-            throw new ConflictException(
-              `User with phone number ${teacherData.phone} already exists`
-            );
-          }
-        }
-        throw error;
-      }
-    });
-
-    // Send password reset email
-    let emailFailed = false;
+    // One write: the teacher with their user (new or existing) and subjects.
+    let newTeacher: Prisma.TeacherGetPayload<{ include: { user: true; school: true } }>;
     try {
-      await this.authService.sendPasswordResetForNewUser(
-        result.user.id,
-        teacherData.email,
-        `${teacherData.firstName} ${teacherData.lastName}`,
-        'Teacher',
-        result.teacher.publicId,
-        result.teacher.school.name
-      );
-    } catch (error) {
-      emailFailed = true;
-      console.error('Failed to send password reset email to teacher:', error);
-    }
-
-    // If subjectIds provided, create SubjectTeacher records with enhanced validation
-    if (teacherData.subjectIds && teacherData.subjectIds.length > 0) {
-      try {
-        // Validate all subject IDs belong to this school and check agora subject consistency
-        for (const subjectId of teacherData.subjectIds) {
-          const subject = await this.prisma.subject.findFirst({
-            where: {
-              id: subjectId,
-              schoolId: school.id,
-            },
-            include: {
-              agoraSubject: {
-                select: { id: true, name: true, code: true }
-              }
-            }
-          });
-
-          if (!subject) {
-            console.error(`Subject ${subjectId} not found in school`);
-            continue;
-          }
-
-          // Validate agora subject consistency
-          if (subject.agoraSubjectId && !subject.agoraSubject) {
-            console.error(`Subject ${subject.name} has invalid agora subject reference ${subject.agoraSubjectId}`);
-            continue;
-          }
-
-          // Create SubjectTeacher record
-          await this.prisma.subjectTeacher
-            .create({
-              data: {
-                teacherId: result.teacher.id,
-                subjectId: subjectId,
+      newTeacher = existingUser
+        ? (
+            await this.prisma.$transaction([
+              this.prisma.user.update({
+                where: { id: existingUser.id },
+                // Don't change accountStatus: they may already be active elsewhere.
+                data: { passwordHash: defaultPassword, role: 'TEACHER' },
+              }),
+              this.prisma.teacher.create({
+                data: { ...teacherFields, user: { connect: { id: existingUser.id } } },
+                include: { user: true, school: true },
+              }),
+            ])
+          )[1]
+        : await this.prisma.teacher.create({
+            data: {
+              ...teacherFields,
+              user: {
+                create: {
+                  email: teacherData.email,
+                  phone: teacherData.phone,
+                  passwordHash: defaultPassword,
+                  accountStatus: 'SHADOW' as const, // Activates via the emailed link
+                  role: 'TEACHER' as const,
+                },
               },
-            });
+            },
+            include: { user: true, school: true },
+          });
+    } catch (error: any) {
+      if (error.code === 'P2002') {
+        const target = error.meta?.target;
+        if (Array.isArray(target) && target.includes('email')) {
+          throw new ConflictException(`User with email ${teacherData.email} already exists`);
         }
-      } catch (error) {
-        console.error('Failed to assign subjects to teacher:', error);
-        // Don't fail the whole operation, subjects can be added later
+        if (Array.isArray(target) && target.includes('phone')) {
+          throw new ConflictException(`User with phone number ${teacherData.phone} already exists`);
+        }
       }
+      throw error;
     }
+    const result = { teacher: newTeacher, user: newTeacher.user };
+
+    // The invite email goes out in the background: the teacher exists either way, and the
+    // admin can resend it from the staff list.
+    void Promise.resolve()
+      .then(() =>
+        this.authService.sendPasswordResetForNewUser(
+          result.user.id,
+          teacherData.email,
+          `${teacherData.firstName} ${teacherData.lastName}`,
+          'Teacher',
+          result.teacher.publicId,
+          school.name,
+        ),
+      )
+      .catch((error) => console.error('Failed to send password reset email to teacher:', error));
+    const emailFailed = false;
 
     // For PRIMARY schools: assign teacher to class arm if classArmId was provided
     if (teacherData.classArmId && result.teacher.id) {

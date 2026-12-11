@@ -126,11 +126,23 @@ export class ClassController {
   async deleteClass(
     @Param('schoolId') schoolId: string,
     @Param('classId') classId: string,
-    @Query('force') force?: string
+    @Query('force') force?: string,
+    @Query('moveTo') moveTo?: string,
   ): Promise<ResponseDto<void>> {
     const forceDelete = force === 'true';
-    await this.classService.deleteClass(schoolId, classId, forceDelete);
+    await this.classService.deleteClass(schoolId, classId, forceDelete, moveTo || undefined);
     return ResponseDto.ok(undefined, 'Class deleted successfully');
+  }
+
+  @Get(':classId/removal-check')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
+  @ApiOperation({ summary: 'What removing a class arm would affect: students, history, timetable, teachers, and arms they could move to' })
+  async getRemovalCheck(
+    @Param('schoolId') schoolId: string,
+    @Param('classId') classId: string,
+  ) {
+    const data = await this.classService.getArmRemovalCheck(schoolId, classId);
+    return ResponseDto.ok(data, 'Removal check');
   }
 
   @Post(':classId/teachers')

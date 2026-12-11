@@ -6,6 +6,7 @@ import {
   Logger,
   ForbiddenException,
 } from '@nestjs/common';
+import { authCache } from './auth-cache';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../database/prisma.service';
 import { EmailService } from '../email/email.service';
@@ -917,16 +918,28 @@ export class AuthService {
     }
   }
 
+  /**
+   * Runs on every authenticated request. Same result as `findUnique({ include: { studentProfile,
+   * parentProfile, teacherProfiles, schoolAdmins } })`, but the four relations are fetched in
+   * parallel: Prisma resolves includes one after another, which cost ~2s per request against a
+   * remote database.
+   */
   async validateUser(userId: string) {
-    return this.prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        studentProfile: true,
-        parentProfile: true,
-        teacherProfiles: true,
-        schoolAdmins: true,
-      },
-    });
+    const cached = await authCache.get(`user:${userId}`, () => this.loadUser(userId));
+    // A fresh outer object per request, so one request can't change what another sees.
+    return cached ? { ...cached } : null;
+  }
+
+  private async loadUser(userId: string) {
+    const [user, studentProfile, parentProfile, teacherProfiles, schoolAdmins] = await Promise.all([
+      this.prisma.user.findUnique({ where: { id: userId } }),
+      this.prisma.student.findUnique({ where: { userId } }),
+      this.prisma.parent.findUnique({ where: { userId } }),
+      this.prisma.teacher.findMany({ where: { userId } }),
+      this.prisma.schoolAdmin.findMany({ where: { userId } }),
+    ]);
+    if (!user) return null;
+    return { ...user, studentProfile, parentProfile, teacherProfiles, schoolAdmins };
   }
 
   /**

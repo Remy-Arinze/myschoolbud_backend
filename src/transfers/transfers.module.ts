@@ -5,9 +5,10 @@ import { DatabaseModule } from '../database/database.module';
 import { EmailModule } from '../email/email.module';
 import { NotificationModule } from '../notification/notification.module';
 import { SchoolSettingsModule } from '../school-settings/school-settings.module';
+import { BursaryModule } from '../bursary/bursary.module';
 
 @Module({
-  imports: [DatabaseModule, EmailModule, NotificationModule, SchoolSettingsModule],
+  imports: [DatabaseModule, EmailModule, NotificationModule, SchoolSettingsModule, BursaryModule],
   controllers: [TransfersController],
   providers: [TransfersService],
   exports: [TransfersService],

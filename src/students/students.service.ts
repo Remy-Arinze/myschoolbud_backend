@@ -23,6 +23,7 @@ import { ReassignStudentDto } from './dto/reassign-student.dto';
 import { hasPrincipalAccess } from '../schools/dto/permission.dto';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
 
+import { normalizeGender } from './student-admission.service';
 @Injectable()
 export class StudentsService {
   private readonly logger = new Logger(StudentsService.name);
@@ -43,7 +44,8 @@ export class StudentsService {
     tenantId: string,
     pagination: PaginationDto,
     schoolType?: ClassType | string,
-    search?: string
+    search?: string,
+    status?: 'active' | 'pending' | 'suspended',
   ): Promise<PaginatedResponseDto<StudentWithEnrollmentDto>> {
     const { page = 1, limit = 20 } = pagination;
     const skip = (page - 1) * limit;
@@ -54,37 +56,23 @@ export class StudentsService {
     const classArmIds: string[] = [];
 
     if (schoolType) {
-      // Get Class records of this type (for backward compatibility and TERTIARY)
-      const classes = await this.prisma.class.findMany({
-        where: {
-          schoolId: tenantId,
-          type: schoolType,
-          isActive: true,
-        },
-        select: {
-          id: true,
-          name: true,
-        },
-      });
+      // Class records (older system, TERTIARY) and class levels + arms, fetched side by side.
+      const [classes, classLevelRecords] = await Promise.all([
+        this.prisma.class.findMany({
+          where: { schoolId: tenantId, type: schoolType, isActive: true },
+          select: { id: true, name: true },
+        }),
+        schoolType === 'PRIMARY' || schoolType === 'SECONDARY'
+          ? this.prisma.classLevel.findMany({
+              where: { schoolId: tenantId, type: schoolType, isActive: true },
+              include: { classArms: { where: { isActive: true }, select: { id: true, name: true } } },
+            })
+          : Promise.resolve([] as { name: string; classArms: { id: string; name: string }[] }[]),
+      ]);
       classIds = classes.map((c) => c.id);
       classLevels = classes.map((c) => c.name);
 
-      // Also get ClassLevel + ClassArm records for PRIMARY/SECONDARY (new system)
-      if (schoolType === 'PRIMARY' || schoolType === 'SECONDARY') {
-        const classLevelRecords = await this.prisma.classLevel.findMany({
-          where: {
-            schoolId: tenantId,
-            type: schoolType,
-            isActive: true,
-          },
-          include: {
-            classArms: {
-              where: { isActive: true },
-              select: { id: true, name: true },
-            },
-          },
-        });
-
+      {
         // Add ClassLevel names and ClassArm IDs
         for (const cl of classLevelRecords) {
           classLevels.push(cl.name);
@@ -146,13 +134,14 @@ export class StudentsService {
       ];
     }
 
-    const scopeWhere = { enrollments: { some: enrollmentFilter } };
-    const countByStatus = (accountStatus: string) =>
-      this.prisma.student.count({ where: { ...scopeWhere, user: { accountStatus: accountStatus as any } } });
+    // Tab counts follow the search but not the status filter, so each tab keeps its own number.
+    // One grouped count gives every tab and the total, instead of four separate counts.
+    const STATUS_OF = { active: 'ACTIVE', pending: 'SHADOW', suspended: 'SUSPENDED' } as const;
+    const listWhere = status ? { ...whereClause, user: { accountStatus: STATUS_OF[status] } } : whereClause;
 
-    const [students, total, activeCount, pendingCount, suspendedCount] = await Promise.all([
+    const [students, byStatus] = await Promise.all([
       this.prisma.student.findMany({
-        where: whereClause,
+        where: listWhere,
         include: {
           user: {
             select: {
@@ -165,6 +154,7 @@ export class StudentsService {
           enrollments: {
             where: enrollmentFilter,
             include: {
+              classArm: { select: { id: true, name: true } },
               school: {
                 select: {
                   id: true,
@@ -181,13 +171,17 @@ export class StudentsService {
         take: limit,
         orderBy: { createdAt: 'desc' },
       }),
-      this.prisma.student.count({
-        where: whereClause,
+      this.prisma.user.groupBy({
+        by: ['accountStatus'],
+        where: { studentProfile: whereClause },
+        _count: { _all: true },
       }),
-      countByStatus('ACTIVE'),
-      countByStatus('SHADOW'),
-      countByStatus('SUSPENDED'),
     ]);
+    const countOf = (st: string) => byStatus.find((g) => g.accountStatus === st)?._count._all ?? 0;
+    const total = status ? countOf(STATUS_OF[status]) : byStatus.reduce((n, g) => n + g._count._all, 0);
+    const activeCount = countOf('ACTIVE');
+    const pendingCount = countOf('SHADOW');
+    const suspendedCount = countOf('SUSPENDED');
 
     const studentIds = students.map(s => s.id);
     const liveActivities = await this.liveStatusService.getCurrentActivities(
@@ -204,6 +198,8 @@ export class StudentsService {
           classLevel: student.enrollments[0].classLevel,
           academicYear: student.enrollments[0].academicYear,
           enrollmentDate: student.enrollments[0].enrollmentDate.toISOString(),
+          classArmId: student.enrollments[0].classArm?.id ?? null,
+          classArmName: student.enrollments[0].classArm?.name ?? null,
           school: student.enrollments[0].school,
         }
         : undefined,
@@ -256,9 +252,9 @@ export class StudentsService {
               select: {
                 id: true,
                 name: true,
-                
               },
             },
+            classArm: { select: { id: true, name: true } },
           },
           take: 1,
           orderBy: { enrollmentDate: 'desc' },
@@ -284,6 +280,8 @@ export class StudentsService {
           classLevel: student.enrollments[0].classLevel,
           academicYear: student.enrollments[0].academicYear,
           enrollmentDate: student.enrollments[0].enrollmentDate.toISOString(),
+          classArmId: student.enrollments[0].classArm?.id ?? null,
+          classArmName: student.enrollments[0].classArm?.name ?? null,
           school: student.enrollments[0].school,
         }
         : undefined,
@@ -424,6 +422,7 @@ export class StudentsService {
       lastName: student.lastName,
       middleName: student.middleName,
       dateOfBirth: student.dateOfBirth.toISOString().split('T')[0],
+      gender: (student as any).gender ?? null,
       profileLocked: student.profileLocked,
       profileImage: student.profileImage,
       nationality: student.nationality ?? undefined,
@@ -1791,6 +1790,7 @@ export class StudentsService {
         lastName: student.lastName,
         middleName: student.middleName,
         dateOfBirth: student.dateOfBirth.toISOString(),
+        gender: (student as any).gender ?? null,
       },
       schools: Array.from(schoolsMap.values()),
       overallGPA: Math.round(overallGPA * 100) / 100,
@@ -2309,6 +2309,7 @@ export class StudentsService {
       lastName: enrollment.student.lastName,
       profileImage: enrollment.student.profileImage,
       dateOfBirth: enrollment.student.dateOfBirth.toISOString().split('T')[0],
+      gender: (enrollment.student as any).gender ?? null,
       enrollment: {
         id: enrollment.id,
         classLevel: enrollment.classLevel,
@@ -2404,6 +2405,7 @@ export class StudentsService {
       firstName?: string;
       middleName?: string;
       lastName?: string;
+      gender?: string | null;
       phone?: string;
       nationality?: string;
       state?: string;
@@ -2424,6 +2426,7 @@ export class StudentsService {
     if (updateData.middleName !== undefined)
       studentUpdateData.middleName = updateData.middleName || null;
     if (updateData.lastName !== undefined) studentUpdateData.lastName = updateData.lastName;
+    if (updateData.gender !== undefined) studentUpdateData.gender = normalizeGender(updateData.gender);
     if (updateData.nationality !== undefined) studentUpdateData.nationality = updateData.nationality || null;
     if (updateData.state !== undefined) studentUpdateData.state = updateData.state || null;
 

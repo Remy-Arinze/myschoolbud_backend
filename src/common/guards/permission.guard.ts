@@ -1,4 +1,5 @@
 import { Injectable, CanActivate, ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { authCache } from '../../auth/auth-cache';
 import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../../database/prisma.service';
 import { UserWithContext } from '../../auth/types/user-with-context.type';
@@ -43,8 +44,11 @@ export class PermissionGuard implements CanActivate {
         throw new ForbiddenException('School context required');
       }
 
-      // Find the admin profile
-      const admin = await this.prisma.schoolAdmin.findFirst({
+      // Find the admin profile: the JWT strategy loaded it earlier in this same request.
+      const loaded = (user as { schoolAdmins?: Array<{ id: string; schoolId: string; accessTier: string | null }> }).schoolAdmins;
+      const admin = Array.isArray(loaded)
+        ? loaded.find((a) => a.schoolId === schoolId) ?? null
+        : await this.prisma.schoolAdmin.findFirst({
         where: {
           userId: user.id,
           schoolId: schoolId,
@@ -62,39 +66,23 @@ export class PermissionGuard implements CanActivate {
         return true;
       }
 
-      // Check if admin has ADMIN permission (full access)
-      const hasAdminPermission = await this.prisma.staffPermission.findFirst({
-        where: {
-          adminId: admin.id,
-          permission: {
-            resource: requiredPermission.resource,
-            type: PermissionType.ADMIN,
-          },
-        },
+      // Everything this admin holds, once per few seconds (cleared on any permission change).
+      const held = await authCache.get(`perms:${admin.id}`, async () => {
+        const rows = await this.prisma.staffPermission.findMany({
+          where: { adminId: admin.id },
+          select: { permission: { select: { resource: true, type: true } } },
+        });
+        return rows.map((r) => `${r.permission.resource}:${r.permission.type}`);
       });
 
-      if (hasAdminPermission) {
-        return true; // ADMIN permission grants all access
-      }
-
-      // Determine hierarchical allowed permission types
+      // ADMIN on a resource covers everything; WRITE covers READ.
       const allowedTypes: PermissionType[] = [PermissionType.ADMIN];
       if (requiredPermission.type === PermissionType.WRITE) {
         allowedTypes.push(PermissionType.WRITE);
       } else if (requiredPermission.type === PermissionType.READ) {
         allowedTypes.push(PermissionType.WRITE, PermissionType.READ);
       }
-
-      // Check for hierarchical permissions (e.g. if WRITE is required, user having ADMIN passes; if READ is required, user having WRITE or ADMIN passes)
-      const hasPermission = await this.prisma.staffPermission.findFirst({
-        where: {
-          adminId: admin.id,
-          permission: {
-            resource: requiredPermission.resource,
-            type: { in: allowedTypes },
-          },
-        },
-      });
+      const hasPermission = allowedTypes.some((t) => held.includes(`${requiredPermission.resource}:${t}`));
 
       if (!hasPermission) {
         throw new ForbiddenException(

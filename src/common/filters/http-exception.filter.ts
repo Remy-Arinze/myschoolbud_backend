@@ -1,3 +1,4 @@
+import { isConnectionError } from '../../database/prisma.service';
 import {
   ExceptionFilter,
   Catch,
@@ -101,6 +102,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
       } else if (exception.message.includes('Unique constraint')) {
         status = HttpStatus.CONFLICT;
         message = 'This record already exists. Please use a different value.';
+      } else if (isConnectionError(exception)) {
+        status = HttpStatus.SERVICE_UNAVAILABLE;
+        message = "We couldn't reach the database just now. Please try again in a moment.";
+        this.logger.error(`Database unreachable: ${exception.message.split(/\r?\n/).slice(-2).join(' ').trim()}`);
       } else if (exception.message.includes('Foreign key constraint')) {
         status = HttpStatus.BAD_REQUEST;
         message = 'Invalid reference. The related record does not exist.';
@@ -131,6 +136,13 @@ export class HttpExceptionFilter implements ExceptionFilter {
       // Silently fail - error capture should never break the application
       this.logger.warn(`Failed to capture error for monitoring: ${err.message}`);
     });
+
+    // A streamed response (server-sent events) has already sent its headers: a second reply
+    // throws ERR_HTTP_HEADERS_SENT outside any handler and takes the whole process down.
+    if (response.headersSent) {
+      if (!response.writableEnded) response.end();
+      return;
+    }
 
     // Return user-friendly error response
     response.status(status).json({

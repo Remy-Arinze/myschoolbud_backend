@@ -38,6 +38,7 @@ export const WORKER_TOOL_NAMES: Record<LoisWorker, readonly string[]> = {
     'get_student_overview',
     'list_staff',
     'who_teaches',
+    'get_teaching_load',
     'get_now_in_class',
     'get_timetable',
     'get_calendar',
@@ -65,6 +66,7 @@ export const WORKER_TOOL_NAMES: Record<LoisWorker, readonly string[]> = {
     'apply_pending_plans',
     'list_classes',
     'get_timetable',
+    'get_teaching_load',
     'get_scheme_of_work',
   ],
   classroom: [
@@ -118,6 +120,8 @@ export const TOOL_ROUTING_LINES: Record<string, string> = {
   get_timetable:
     'get_timetable: read an EXISTING day for a class. Never use this to generate/create a timetable — empty Thursday does not mean generation ran.',
   list_staff: 'list_staff: teachers and admins by name. Call this when a person lookup is not a student. If teacherClasses is set, name those students — that is the teacher\'s class roster.',
+  get_teaching_load:
+    'get_teaching_load: who has too many lessons a week, who is nearly full, who has free time, and how many more teachers are needed. Report only: never offer to move classes or say you changed anything; point them to Subjects, Who teaches to act. Say "lessons a week" and "weekly limit", never internal state names. If overloadAllowed is true, say it was allowed and give the reason.',
   who_teaches: 'who_teaches: who teaches a subject in a class, plus form/class teacher. schoolSubjectStaff are school specialists, not class assignments.',
   get_attendance_summary:
     'get_attendance_summary: present/absent/late counts. If productStatus is barebones or totals are all 0, say attendance tracking is not fully in use — zeros mean no marks were taken, not that everyone was present, and not that there is an attendance page to check.',

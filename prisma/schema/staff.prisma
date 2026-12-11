@@ -1,20 +1,25 @@
 model Teacher {
-  id           String   @id @default(cuid())
-  teacherId    String   @unique
-  publicId     String   @unique // Format: AG-{schoolname}-{short alphanumeric}
-  firstName    String
-  lastName     String
-  phone        String
-  email        String?
-  employeeId   String?
-  subject      String?
-  profileImage String? // Cloudinary URL for teacher profile image
-  schoolType   String? // "PRIMARY", "SECONDARY", "TERTIARY" - scopes teacher to a specific school type
-  isTemporary  Boolean  @default(false)
+  id               String   @id @default(cuid())
+  teacherId        String   @unique
+  publicId         String   @unique // Format: AG-{schoolname}-{short alphanumeric}
+  firstName        String
+  lastName         String
+  phone            String
+  email            String?
+  employeeId       String?
+  subject          String?
+  profileImage     String? // Cloudinary URL for teacher profile image
+  maxPeriodsPerWeek Int? // Own weekly cap (part-time, HOD); null = the school's default
+  minPeriodsPerWeek Int? // Own weekly minimum; null = the school's default
+  loadNote          String? // Why their range differs ("Vice principal", "Part-time")
+  overloadApprovedUpTo Int? // An admin accepted a load above the max, up to this many lessons
+  overloadReason    String? // Why that overload was accepted
+  schoolType       String? // "PRIMARY", "SECONDARY", "TERTIARY" - scopes teacher to a specific school type
+  isTemporary      Boolean  @default(false)
   /// Subscription downgrade — blocks write-heavy flows until renewal or headcount fixed.
-  billingSuspended Boolean @default(false)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  billingSuspended Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   userId   String
   user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -25,12 +30,13 @@ model Teacher {
   classArms          ClassArm[] // ClassArms where this teacher is the primary class teacher
   attendances        Attendance[]
   classTeachers      ClassTeacher[]
+  optionBlockOptions OptionBlockOption[]
   timetablePeriods   TimetablePeriod[]
   examTimetableSlots ExamTimetableSlot[]
   subjectTeachers    SubjectTeacher[]
   curricula          Curriculum[]
   curriculumProgress CurriculumItemProgress[]
-  facultiesAsDean    Faculty[]                @relation("FacultyDean") // Faculties where this teacher is dean
+  facultiesAsDean    Faculty[]                  @relation("FacultyDean") // Faculties where this teacher is dean
   assessments        Assessment[]
   schemeDeliveries   SchemeOfWorkWeekDelivery[]
 
@@ -53,30 +59,34 @@ enum AdminAccessTier {
 }
 
 model SchoolAdmin {
-  id           String   @id @default(cuid())
-  adminId      String   @unique
-  publicId     String   @unique // Format: AG-{schoolname}-{short alphanumeric}
-  firstName    String
-  lastName     String
-  phone        String
-  email        String?
-  profileImage String? // Cloudinary URL for admin profile image
-  role         String   @default("Administrator") // Display title only. Supports custom roles. NOT an authority signal.
-  accessTier   AdminAccessTier @default(STAFF) // Authority. The only thing that grants a permission bypass.
-  roleTemplateId String? // Access bundle this admin was given, for "reapply" and drift reporting.
-  templateCustomised Boolean @default(false) // Their rows were hand-edited away from the template.
-  schoolType   String? // "PRIMARY", "SECONDARY", "TERTIARY" - scopes admin to a specific school type
-  billingSuspended Boolean @default(false)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                 String          @id @default(cuid())
+  adminId            String          @unique
+  publicId           String          @unique // Format: AG-{schoolname}-{short alphanumeric}
+  firstName          String
+  lastName           String
+  phone              String
+  email              String?
+  profileImage       String? // Cloudinary URL for admin profile image
+  role               String          @default("Administrator") // Display title only. Supports custom roles. NOT an authority signal.
+  accessTier         AdminAccessTier @default(STAFF) // Authority. The only thing that grants a permission bypass.
+  roleTemplateId     String? // Access bundle this admin was given, for "reapply" and drift reporting.
+  templateCustomised Boolean         @default(false) // Their rows were hand-edited away from the template.
+  schoolType         String? // "PRIMARY", "SECONDARY", "TERTIARY" - scopes admin to a specific school type
+  billingSuspended   Boolean         @default(false)
+  /// The school's owner (one per school). Only the owner sees finance insights by default and
+  /// decides who else may. Separate from accessTier: a principal is not automatically the owner.
+  isOwner            Boolean         @default(false)
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
 
   userId   String
   user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   schoolId String
   school   School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
-  permissions StaffPermission[]
-  roleTemplate RoleTemplate? @relation(fields: [roleTemplateId], references: [id], onDelete: SetNull)
+  permissions   StaffPermission[]
+  roleTemplate  RoleTemplate?         @relation(fields: [roleTemplateId], references: [id], onDelete: SetNull)
+  insightsGrant FinanceInsightsGrant?
 
   @@unique([userId, schoolId]) // A user can only be an admin once per school, but can be admin in multiple schools
   @@index([userId])
@@ -102,6 +112,7 @@ model ClassTeacher {
   // For primary: can be "Class Teacher" or null
   isPrimary     Boolean  @default(false) // For primary: main class teacher, For secondary: form teacher
   isFormTeacher Boolean  @default(false) // NEW: Explicit form teacher flag for SECONDARY
+  origin        String   @default("MANUAL") // MANUAL (a person chose) or AUTO (suggested/rebalanced by the system)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -156,6 +167,9 @@ enum PermissionResource {
   TRANSFERS
   INTEGRATIONS
   SETTINGS
+  // Bursary (fees, invoices, payments, receipts) and graduation clearance
+  BURSARY
+  CLEARANCE
 }
 
 enum PermissionType {

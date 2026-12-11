@@ -76,6 +76,8 @@ export class NotificationInboxService {
     if (type === 'GRADE_PUBLISHED') return 'GRADE_PUBLISHED';
     if (type === 'ADMISSION_SUBMITTED') return 'ADMISSION_RECEIVED';
     if (type === 'TRANSFER_APPROVED') return 'TRANSFER_APPROVED';
+    // Bills and reminders follow the school's "Fee due" switch; receipts always go out.
+    if (type === 'FEE_BILL_ISSUED' || type === 'FEE_DUE_SOON' || type === 'FEE_OVERDUE') return 'FEE_DUE';
     return null;
   }
 
@@ -192,6 +194,94 @@ export class NotificationInboxService {
       }
     }
     return created;
+  }
+
+  /**
+   * Bulk variant for school-wide events (a term's bills, a reminder run): one policy lookup and
+   * batched inserts instead of a round-trip per recipient. All inputs must belong to `schoolId`.
+   */
+  async createManyAndFanOut(schoolId: string, inputs: CreateNotificationInput[]) {
+    const list = inputs.filter((i) => !!i.userId);
+    if (!list.length) return 0;
+
+    let policy: Awaited<ReturnType<SchoolSettingsService['getNotificationPolicy']>> | null = null;
+    try {
+      policy = await this.schoolSettingsService.getNotificationPolicy(schoolId);
+    } catch {
+      policy = null;
+    }
+    const channels: string[] = policy?.enabledChannels?.length ? policy.enabledChannels : ['EMAIL', 'IN_APP', 'PUSH'];
+    const triggers = (policy?.eventTriggers as Record<string, boolean> | null) ?? {};
+    const allowed = list.filter((i) => {
+      const key = this.mapEventTriggerKey(i.type);
+      return !(key && triggers[key] === false);
+    });
+    const persistInApp = channels.includes('IN_APP');
+    const sendPush = channels.includes('PUSH') && !this.isQuietHours(policy);
+    if (!allowed.length || (!persistInApp && !sendPush)) return 0;
+
+    const rows: any[] = [];
+    if (persistInApp) {
+      for (let i = 0; i < allowed.length; i += 500) {
+        const chunk = allowed.slice(i, i + 500);
+        try {
+          const created = await this.db.inAppNotification.createManyAndReturn({
+            data: chunk.map((n) => ({
+              userId: n.userId,
+              schoolId,
+              role: n.role ?? null,
+              type: n.type,
+              title: n.title,
+              body: n.body,
+              link: n.link ?? null,
+              metadata: n.metadata ?? undefined,
+            })),
+          });
+          rows.push(...created);
+        } catch (err: any) {
+          this.logger.error(`Bulk notification insert failed (${chunk.length}): ${err?.message || err}`);
+        }
+      }
+      for (const row of rows) {
+        const payload: InboxCreatedPayload = {
+          notification: {
+            id: row.id,
+            userId: row.userId,
+            schoolId: row.schoolId,
+            role: row.role,
+            type: row.type,
+            title: row.title,
+            body: row.body,
+            link: row.link,
+            metadata: row.metadata,
+            readAt: null,
+            createdAt: row.createdAt.toISOString(),
+          },
+        };
+        this.eventEmitter.emit('inbox.created', payload);
+      }
+    }
+
+    if (sendPush && this.vapidConfigured) {
+      const byUser = new Map(rows.map((r) => [r.userId, r.id]));
+      // Small batches so a big school doesn't open thousands of sockets at once.
+      void (async () => {
+        for (let i = 0; i < allowed.length; i += 20) {
+          await Promise.all(
+            allowed.slice(i, i + 20).map((n) =>
+              this.sendPushToUser(n.userId, {
+                title: n.title,
+                body: n.body,
+                link: n.link,
+                type: n.type,
+                notificationId: byUser.get(n.userId) ?? `skip-inapp-${Date.now()}`,
+              }).catch(() => undefined),
+            ),
+          );
+        }
+      })();
+    }
+    return persistInApp ? rows.length : allowed.length;
   }
 
   async listForUser(

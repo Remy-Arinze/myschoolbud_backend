@@ -38,6 +38,9 @@ export class TermDto {
   @ApiProperty({ enum: TermStatus })
   status: TermStatus;
 
+  @ApiProperty({ required: false, nullable: true, description: 'When a pending end takes effect; undo is possible until then' })
+  endingAt?: Date | null;
+
   @ApiProperty()
   academicSessionId: string;
 

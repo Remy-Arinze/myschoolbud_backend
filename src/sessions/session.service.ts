@@ -20,7 +20,27 @@ import {
 } from './dto/initialize-session.dto';
 import { SchoolValidatorService } from '../schools/shared/school-validator.service';
 import { AcademicSessionDto, TermDto, ActiveSessionDto } from './dto/session.dto';
-import { SessionStatus, TermStatus } from '@prisma/client';
+import { Prisma, SessionStatus, TermStatus } from '@prisma/client';
+
+/** Student moves worked out ahead of a session or term start, applied in one transaction. */
+type MigrationPlan = {
+  creates: Array<Omit<Prisma.EnrollmentCreateManyInput, 'termId'>>;
+  deactivateIds: string[];
+  promotedStudents: Array<{ email: string; name: string; previousClass: string; newClass: string }>;
+  count: number;
+  /** Where each student goes (promotion only), for the review screen. */
+  moves: Array<{
+    studentId: string;
+    name: string;
+    fromLevelId: string;
+    fromLevel: string;
+    fromLevelOrder: number;
+    fromArm: string | null;
+    toLevel: string | null;
+    toArm: string | null;
+    held: boolean;
+  }>;
+};
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { NotificationService } from '../notification/notification.service';
 import { NotificationInboxService } from '../notification/notification-inbox.service';
@@ -80,6 +100,19 @@ export class SessionService {
       return session;
     }
 
+    // Sessions closed between terms by the old rule: the latest one still has terms to come.
+    const midYear = await this.prisma.academicSession.findFirst({
+      where: { schoolId, schoolType: normalizedType },
+      orderBy: { startDate: 'desc' },
+      include: { terms: { where: { status: TermStatus.DRAFT }, select: { id: true }, take: 1 } },
+    });
+    if (midYear && midYear.status === SessionStatus.COMPLETED && midYear.terms.length > 0) {
+      return this.prisma.academicSession.update({
+        where: { id: midYear.id },
+        data: { status: SessionStatus.ACTIVE },
+      });
+    }
+
     if (!normalizedType) {
       return null;
     }
@@ -97,15 +130,21 @@ export class SessionService {
   /**
    * Mark a session COMPLETED when no terms remain ACTIVE (e.g. admin ended the last term).
    */
-  private async completeSessionIfNoActiveTerms(sessionId: string): Promise<boolean> {
-    const activeTermCount = await this.prisma.term.count({
+  private async completeSessionIfNoActiveTerms(
+    sessionId: string,
+    opts: { ignoreUpcoming?: boolean } = {},
+  ): Promise<boolean> {
+    // A session is over when no term is running and, unless a new year is being started on purpose,
+    // no term is still to come. The holiday between terms is part of the session.
+    const statuses = opts.ignoreUpcoming ? [TermStatus.ACTIVE] : [TermStatus.ACTIVE, TermStatus.DRAFT];
+    const openTermCount = await this.prisma.term.count({
       where: {
         academicSessionId: sessionId,
-        status: TermStatus.ACTIVE,
+        status: { in: statuses },
       },
     });
 
-    if (activeTermCount > 0) {
+    if (openTermCount > 0) {
       return false;
     }
 
@@ -162,6 +201,10 @@ export class SessionService {
     if (startDate < session.startDate || endDate > session.endDate) {
       throw new BadRequestException('Term dates must be within session dates');
     }
+    if (startDate >= endDate) {
+      throw new BadRequestException('Start date must be before end date');
+    }
+    await this.assertTermOrder(sessionId, termNumber, startDate, endDate);
 
     const term = await this.prisma.term.create({
       data: {
@@ -187,40 +230,43 @@ export class SessionService {
    * Get active session and term for a school (optionally filtered by school type)
    */
   async getActiveSession(schoolId: string, schoolType?: string): Promise<ActiveSessionDto> {
-    const school = await this.schoolRepository.findById(schoolId);
-    if (!school) {
-      throw new BadRequestException('School not found');
+    // Every dashboard page asks for this, so it is one round of parallel queries: the active
+    // session with its current term (joined), and the settings the DTOs need (school-level only).
+    const activeTerm = {
+      terms: { where: { status: TermStatus.ACTIVE }, orderBy: { number: 'desc' as const }, take: 1 },
+    };
+    const [direct, mapOptions] = await Promise.all([
+      this.prisma.academicSession.findFirst({
+        where: { schoolId, status: SessionStatus.ACTIVE, schoolType: schoolType ?? null },
+        include: activeTerm,
+      }),
+      this.getTermMapOptions(schoolId),
+    ]);
+
+    let sessionWithTerms = direct;
+    if (!sessionWithTerms) {
+      // Rare paths (mid-year sessions closed by the old rule, legacy untyped sessions).
+      const school = await this.schoolRepository.findById(schoolId);
+      if (!school) throw new BadRequestException('School not found');
+      const session = await this.findActiveSessionForSchoolType(school.id, schoolType);
+      sessionWithTerms = session
+        ? await this.prisma.academicSession.findUnique({ where: { id: session.id }, include: activeTerm })
+        : null;
     }
-
-    const session = await this.findActiveSessionForSchoolType(school.id, schoolType);
-
-    const sessionWithTerms = session
-      ? await this.prisma.academicSession.findUnique({
-          where: { id: session.id },
-          include: {
-            terms: {
-              where: {
-                status: TermStatus.ACTIVE,
-              },
-              orderBy: {
-                number: 'desc',
-              },
-              take: 1,
-            },
-          },
-        })
-      : null;
 
     if (!sessionWithTerms) {
       return { session: undefined, term: undefined };
     }
 
+    const due = sessionWithTerms.terms[0] as any;
+    if (due?.endingAt && due.endingAt <= new Date()) {
+      await this.finalizeDueEndings(schoolId);
+      return this.getActiveSession(schoolId, schoolType);
+    }
+
     return {
-      session: await this.toSessionDto(sessionWithTerms),
-      term:
-        sessionWithTerms.terms.length > 0
-          ? await this.toTermDto(sessionWithTerms.terms[0], sessionWithTerms.schoolId)
-          : undefined,
+      session: this.mapToSessionDto(sessionWithTerms, mapOptions),
+      term: sessionWithTerms.terms.length > 0 ? this.mapToTermDto(sessionWithTerms.terms[0], mapOptions) : undefined,
     };
   }
 
@@ -256,6 +302,7 @@ export class SessionService {
       if (activeSession) {
         const completedStaleSession = await this.completeSessionIfNoActiveTerms(
           activeSession.id,
+          { ignoreUpcoming: true },
         );
 
         if (!completedStaleSession) {
@@ -302,31 +349,6 @@ export class SessionService {
         );
       }
 
-      // Create new session with school type
-      session = await this.prisma.academicSession.create({
-        data: {
-          name: dto.name,
-          startDate: startDate,
-          endDate: endDate,
-          status: SessionStatus.ACTIVE,
-          schoolId: school.id,
-          schoolType: schoolType,
-        },
-      });
-
-      // Deactivate previous session for the same school type
-      await this.prisma.academicSession.updateMany({
-        where: {
-          schoolId: school.id,
-          status: SessionStatus.ACTIVE,
-          schoolType: schoolType,
-          id: { not: session.id },
-        },
-        data: {
-          status: SessionStatus.COMPLETED,
-        },
-      });
-
       // Determine which term to activate (defaults to 1 for backward compat)
       const startingTermNumber = dto.startingTermNumber || 1;
 
@@ -350,84 +372,93 @@ export class SessionService {
         dto.termDates,
       );
 
-      // Create all terms, activate the starting term
-      for (const range of termRanges) {
-        const isStartingTerm = range.number === startingTermNumber;
-        const ordinal = range.number === 1 ? '1st' : range.number === 2 ? '2nd' : '3rd';
+      // Where students are now: the section's latest term, found before the new session exists
+      // (otherwise a session started at 2nd term would find its own, empty, 1st term).
+      const previousTerm = await this.findLatestTermForSection(school.id, schoolType);
 
-        const createdTerm = await this.prisma.term.create({
-          data: {
-            name: `${ordinal} ${termLabel}`,
-            number: range.number,
-            startDate: range.startDate,
-            endDate: range.endDate,
-            status: isStartingTerm ? TermStatus.ACTIVE : (
-              range.number < startingTermNumber ? TermStatus.COMPLETED : TermStatus.DRAFT
-            ),
-            academicSessionId: session.id,
-          },
-        });
+      // Work out every student move first (reads only), so the writes below are a handful of
+      // batched statements that either all happen or none do.
+      // Students repeating a class this year (promotion only)
+      const holdBack = new Set<string>(
+        Array.isArray((dto as any).holdBack)
+          ? (dto as any).holdBack.filter((id: unknown): id is string => typeof id === 'string').slice(0, 5000)
+          : [],
+      );
 
-        if (isStartingTerm) {
-          term = createdTerm;
-        }
-      }
+      // Give the new year its class arms before anyone is placed in them (idempotent)
+      await this.rollArmsForward(school.id, schoolType, dto.name);
 
-      // Seed Nigerian public holidays onto the school calendar for this session window
-      await this.seedNigerianHolidaysForSession(school.id, startDate, endDate, schoolType);
+      const migration = dto.carryOver
+        ? await this.planCarryOver(school.id, previousTerm?.id, null, schoolType)
+        : await this.planPromotion(school.id, previousTerm?.id, schoolType, dto.name, { holdBack });
 
-      // Deactivate previous terms for the same school type
-      await this.prisma.term.updateMany({
-        where: {
-          academicSession: {
-            schoolId: school.id,
-            schoolType: schoolType,
-          },
-          status: TermStatus.ACTIVE,
-          id: { not: term.id },
-        },
-        data: {
-          status: TermStatus.COMPLETED,
-        },
-      });
-
-      // Student migration for new session: promote or carry over based on admin choice
-      let migratedCount = 0;
-      let promotedStudents: Array<{
-        email: string;
-        name: string;
-        previousClass: string;
-        newClass: string;
-      }> = [];
-
-      if (dto.carryOver) {
-        const previousTerm = await this.prisma.term.findFirst({
-          where: {
-            academicSession: {
+      const created = await this.prisma.$transaction(
+        async (tx) => {
+          const newSession = await tx.academicSession.create({
+            data: {
+              name: dto.name,
+              startDate: startDate,
+              endDate: endDate,
+              status: SessionStatus.ACTIVE,
               schoolId: school.id,
               schoolType: schoolType,
             },
-            id: { not: term.id },
-            status: { in: [TermStatus.ACTIVE, TermStatus.COMPLETED] },
-          },
-          orderBy: [{ academicSession: { startDate: 'desc' } }, { number: 'desc' }],
-        });
+          });
 
-        migratedCount = await this.carryOverStudents(
-          school.id,
-          term.id,
-          previousTerm?.id,
-          schoolType,
-        );
-      } else {
-        const promotionResult = await this.promoteStudentsWithTracking(
-          school.id,
-          term.id,
-          schoolType,
-        );
-        migratedCount = promotionResult.promotedCount;
-        promotedStudents = promotionResult.promotedStudents;
-      }
+          // Deactivate previous session for the same school type
+          await tx.academicSession.updateMany({
+            where: {
+              schoolId: school.id,
+              status: SessionStatus.ACTIVE,
+              schoolType: schoolType,
+              id: { not: newSession.id },
+            },
+            data: { status: SessionStatus.COMPLETED },
+          });
+
+          // Create all terms, activate the starting term
+          let startingTerm: any = null;
+          for (const range of termRanges) {
+            const isStartingTerm = range.number === startingTermNumber;
+            const ordinal = range.number === 1 ? '1st' : range.number === 2 ? '2nd' : '3rd';
+            const createdTerm = await tx.term.create({
+              data: {
+                name: `${ordinal} ${termLabel}`,
+                number: range.number,
+                startDate: range.startDate,
+                endDate: range.endDate,
+                status: isStartingTerm
+                  ? TermStatus.ACTIVE
+                  : range.number < startingTermNumber
+                    ? TermStatus.COMPLETED
+                    : TermStatus.DRAFT,
+                academicSessionId: newSession.id,
+              },
+            });
+            if (isStartingTerm) startingTerm = createdTerm;
+          }
+
+          // Deactivate previous terms for the same school type
+          await tx.term.updateMany({
+            where: {
+              academicSession: { schoolId: school.id, schoolType: schoolType },
+              status: TermStatus.ACTIVE,
+              id: { not: startingTerm.id },
+            },
+            data: { status: TermStatus.COMPLETED, endingAt: null } as any,
+          });
+
+          await this.applyMigration(tx, migration, startingTerm.id);
+          return { session: newSession, term: startingTerm };
+        },
+        { timeout: 60_000 },
+      );
+      session = created.session;
+      term = created.term;
+      const migratedCount = migration.count;
+
+      // Seed Nigerian public holidays onto the school calendar for this session window
+      await this.seedNigerianHolidaysForSession(school.id, startDate, endDate, schoolType);
 
       // Send session start notifications to all school members (in background)
       this.sendSessionTermNotifications(
@@ -442,8 +473,8 @@ export class SessionService {
       );
 
       // Send promotion emails to promoted students (in background)
-      if (promotedStudents.length > 0) {
-        this.sendPromotionEmails(promotedStudents, session.name, school.name);
+      if (migration.promotedStudents.length > 0) {
+        this.sendPromotionEmails(migration.promotedStudents, session.name, school.name);
       }
 
       return {
@@ -452,7 +483,7 @@ export class SessionService {
         migratedCount,
       };
     } else {
-      // NEW_TERM - Create new term in existing session
+      // NEW_TERM - start a term of an existing session
       if (!dto.termId) {
         throw new BadRequestException('termId is required for NEW_TERM type');
       }
@@ -466,55 +497,64 @@ export class SessionService {
         throw new NotFoundException('Term not found');
       }
 
-      // Find previous active term
-      const previousTerm = await this.prisma.term.findFirst({
-        where: {
-          academicSessionId: existingTerm.academicSessionId,
-          status: TermStatus.ACTIVE,
-          id: { not: dto.termId },
-        },
-        orderBy: {
-          number: 'desc',
-        },
-      });
+      const parentSession = existingTerm.academicSession;
+      const sessionSchoolType = parentSession.schoolType || null;
 
-      // Activate the new term
-      term = await this.prisma.term.update({
-        where: { id: dto.termId },
-        data: {
-          status: TermStatus.ACTIVE,
-        },
-      });
-
-      // Deactivate previous term
-      if (previousTerm) {
-        await this.prisma.term.update({
-          where: { id: previousTerm.id },
-          data: {
-            status: TermStatus.COMPLETED,
-          },
-        });
+      // The term runs on the dates the admin confirmed in the wizard (planned dates by default).
+      const termStart = dto.startDate ? new Date(dto.startDate) : existingTerm.startDate;
+      const termEnd = dto.endDate ? new Date(dto.endDate) : existingTerm.endDate;
+      const day = (d: Date) => d.toISOString().slice(0, 10);
+      if (!(termStart < termEnd)) {
+        throw new BadRequestException(`${existingTerm.name} must end after it starts.`);
+      }
+      if (day(termStart) < day(parentSession.startDate) || day(termEnd) > day(parentSession.endDate)) {
+        throw new BadRequestException(
+          `${existingTerm.name} must fall within ${parentSession.name} (${day(parentSession.startDate)} to ${day(parentSession.endDate)}).`,
+        );
       }
 
-      session = await this.prisma.academicSession.findUnique({
-        where: { id: existingTerm.academicSessionId },
+      // The term students and the timetable come from: the section's latest term before this one,
+      // whether it is still active or was ended first (the wizard asks admins to end it first).
+      const previousTerm = await this.findLatestTermForSection(school.id, sessionSchoolType, {
+        excludeId: existingTerm.id,
+        startsBefore: existingTerm.startDate,
       });
 
-      // Clone timetables from previous term
-      if (previousTerm) {
-        await this.cloneTimetables(previousTerm.id, term.id);
-      }
+      const migration = await this.planCarryOver(school.id, previousTerm?.id, existingTerm.id, sessionSchoolType);
 
-      // Get schoolType from the session for carry over
-      const sessionSchoolType = session?.schoolType || null;
+      term = await this.prisma.$transaction(
+        async (tx) => {
+          const activated = await tx.term.update({
+            where: { id: existingTerm.id },
+            data: { status: TermStatus.ACTIVE, startDate: termStart, endDate: termEnd },
+          });
 
-      // Trigger carry over logic (filtered by school type)
-      const migratedCount = await this.carryOverStudents(
-        school.id,
-        term.id,
-        previousTerm?.id,
-        sessionSchoolType
+          // Close whichever term was still running in this section
+          await tx.term.updateMany({
+            where: {
+              academicSession: { schoolId: school.id, schoolType: sessionSchoolType },
+              status: TermStatus.ACTIVE,
+              id: { not: existingTerm.id },
+            },
+            data: { status: TermStatus.COMPLETED, endingAt: null } as any,
+          });
+
+          if (parentSession.status !== SessionStatus.ACTIVE) {
+            await tx.academicSession.update({
+              where: { id: parentSession.id },
+              data: { status: SessionStatus.ACTIVE },
+            });
+          }
+
+          if (previousTerm) {
+            await this.cloneTimetables(previousTerm.id, existingTerm.id, tx);
+          }
+          await this.applyMigration(tx, migration, existingTerm.id);
+          return activated;
+        },
+        { timeout: 60_000 },
       );
+      session = { ...parentSession, status: SessionStatus.ACTIVE };
 
       // Send term start notifications to all school members (in background)
       this.sendSessionTermNotifications(
@@ -531,54 +571,88 @@ export class SessionService {
       return {
         session: await this.toSessionDto(session),
         term: await this.toTermDto(term, school.id),
-        migratedCount,
+        migratedCount: migration.count,
       };
+    }
+  }
+
+  /**
+   * The section's most recent term that has run (active or completed).
+   */
+  private async findLatestTermForSection(
+    schoolId: string,
+    schoolType: string | null,
+    opts: { excludeId?: string; startsBefore?: Date } = {},
+  ) {
+    return this.prisma.term.findFirst({
+      where: {
+        academicSession: { schoolId, schoolType: schoolType || null },
+        status: { in: [TermStatus.ACTIVE, TermStatus.COMPLETED] },
+        ...(opts.excludeId ? { id: { not: opts.excludeId } } : {}),
+        ...(opts.startsBefore ? { startDate: { lt: opts.startsBefore } } : {}),
+      },
+      orderBy: [{ academicSession: { startDate: 'desc' } }, { number: 'desc' }],
+    });
+  }
+
+  /** Writes a planned student move inside a transaction: two statements, however many students. */
+  private async applyMigration(tx: Prisma.TransactionClient, plan: MigrationPlan, termId: string) {
+    if (plan.creates.length > 0) {
+      await tx.enrollment.createMany({ data: plan.creates.map((c) => ({ ...c, termId })) });
+    }
+    if (plan.deactivateIds.length > 0) {
+      await tx.enrollment.updateMany({
+        where: { id: { in: plan.deactivateIds } },
+        data: { isActive: false },
+      });
     }
   }
 
   /**
    * Clone timetables from one term to another
    */
-  private async cloneTimetables(fromTermId: string, toTermId: string): Promise<number> {
-    const existingPeriods = await this.prisma.timetablePeriod.findMany({
-      where: { termId: fromTermId },
-    });
+  private async cloneTimetables(
+    fromTermId: string,
+    toTermId: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<number> {
+    const [existingPeriods, alreadyThere] = await Promise.all([
+      db.timetablePeriod.findMany({ where: { termId: fromTermId } }),
+      db.timetablePeriod.findMany({
+        where: { termId: toTermId },
+        select: { classId: true, classArmId: true, dayOfWeek: true, startTime: true },
+      }),
+    ]);
 
-    let clonedCount = 0;
+    const slot = (p: { classId: string | null; classArmId: string | null; dayOfWeek: any; startTime: string }) =>
+      `${p.classId ?? ''}|${p.classArmId ?? ''}|${p.dayOfWeek}|${p.startTime}`;
+    const taken = new Set(alreadyThere.map(slot));
 
-    for (const period of existingPeriods) {
-      // Check if a period already exists at this slot in the new term
-      const existsInNewTerm = await this.prisma.timetablePeriod.findFirst({
-        where: {
-          termId: toTermId,
-          classId: period.classId,
-          classArmId: period.classArmId,
-          dayOfWeek: period.dayOfWeek,
-          startTime: period.startTime,
-        },
-      });
+    const data = existingPeriods
+      .filter((p) => {
+        const key = slot(p);
+        if (taken.has(key)) return false;
+        taken.add(key);
+        return true;
+      })
+      .map((period) => ({
+        dayOfWeek: period.dayOfWeek,
+        startTime: period.startTime,
+        endTime: period.endTime,
+        type: period.type,
+        subjectId: period.subjectId,
+        courseId: period.courseId,
+        teacherId: period.teacherId,
+        roomId: period.roomId,
+        classId: period.classId,
+        classArmId: period.classArmId,
+        termId: toTermId,
+      }));
 
-      if (!existsInNewTerm) {
-        await this.prisma.timetablePeriod.create({
-          data: {
-            dayOfWeek: period.dayOfWeek,
-            startTime: period.startTime,
-            endTime: period.endTime,
-            type: period.type,
-            subjectId: period.subjectId,
-            courseId: period.courseId,
-            teacherId: period.teacherId,
-            roomId: period.roomId,
-            classId: period.classId,
-            classArmId: period.classArmId,
-            termId: toTermId,
-          },
-        });
-        clonedCount++;
-      }
+    if (data.length > 0) {
+      await db.timetablePeriod.createMany({ data });
     }
-
-    return clonedCount;
+    return data.length;
   }
 
   /**
@@ -818,208 +892,334 @@ export class SessionService {
    * Promotion Logic with tracking - same as promoteStudents but also returns
    * details of promoted students for email notifications
    */
-  private async promoteStudentsWithTracking(
+  /**
+   * Plans moving every student in the section up one level (the top level graduates).
+   * Students in `holdBack` repeat their level instead. Reads everything it needs in a fixed
+   * number of queries; writes nothing.
+   * A student keeps their arm name where the next level has one (JSS 1 Gold → JSS 2 Gold);
+   * otherwise students are spread evenly across the next level's arms.
+   * With `preview`, levels whose arms for the new year don't exist yet use last year's arm
+   * names (the start rolls them forward), so the review shows where everyone will land.
+   */
+  private async planPromotion(
     schoolId: string,
-    termId: string,
-    schoolType?: string | null
-  ): Promise<{
-    promotedCount: number;
-    promotedStudents: Array<{
-      email: string;
-      name: string;
-      previousClass: string;
-      newClass: string;
-    }>;
-  }> {
-    // Ensure ClassLevel progression is set up
-    await this.ensureClassLevelProgression(schoolId, schoolType);
+    previousTermId: string | undefined,
+    schoolType: string | null | undefined,
+    targetAcademicYear: string,
+    opts: { holdBack?: Set<string>; preview?: boolean } = {},
+  ): Promise<MigrationPlan> {
+    const holdBack = opts.holdBack ?? new Set<string>();
+    if (!opts.preview) {
+      // Ensure ClassLevel progression is set up
+      await this.ensureClassLevelProgression(schoolId, schoolType);
+    }
 
-    // Get the previous active term for this school type
-    const previousTerm = await this.prisma.term.findFirst({
-      where: {
-        academicSession: {
+    const [levels, previousEnrollments, allArms] = await Promise.all([
+      this.prisma.classLevel.findMany({ where: { schoolId } }),
+      this.prisma.enrollment.findMany({
+        where: {
           schoolId: schoolId,
-          schoolType: schoolType || null,
+          isActive: true,
+          OR: [...(previousTermId ? [{ termId: previousTermId }] : []), { termId: null }],
         },
-        id: { not: termId },
-        status: { in: [TermStatus.ACTIVE, TermStatus.COMPLETED] },
-      },
-      orderBy: [{ academicSession: { startDate: 'desc' } }, { number: 'desc' }],
-    });
+        include: {
+          classArm: { include: { classLevel: true } },
+          class: true,
+          student: { include: { user: true } },
+        },
+      }),
+      this.prisma.classArm.findMany({
+        where: { isActive: true, classLevel: { schoolId } },
+        select: { id: true, name: true, classLevelId: true, academicYear: true },
+        orderBy: { name: 'asc' },
+      }),
+    ]);
 
-    // Get all active enrollments with student details
-    const previousEnrollments = await this.prisma.enrollment.findMany({
-      where: {
-        schoolId: schoolId,
-        isActive: true,
-        OR: [...(previousTerm ? [{ termId: previousTerm.id }] : []), { termId: null }],
-      },
-      include: {
-        classArm: {
-          include: {
-            classLevel: true,
-          },
-        },
-        class: true,
-        student: {
-          include: {
-            user: true,
-          },
-        },
-      },
-    });
+    const filteredEnrollments = this.filterEnrollmentsBySection(previousEnrollments, schoolType);
 
-    // Filter by school type
-    const filteredEnrollments = schoolType
-      ? previousEnrollments.filter((e) => {
-        if (e.class?.type) {
-          return e.class.type === schoolType;
-        }
-        const level = e.classLevel?.toUpperCase() || '';
-        if (schoolType === 'PRIMARY') {
-          return level.includes('CLASS') || level.includes('PRIMARY') || /^P[1-6]$/i.test(level);
-        }
-        if (schoolType === 'SECONDARY') {
-          return level.includes('JSS') || level.includes('SS') || level.includes('SECONDARY');
-        }
-        if (schoolType === 'TERTIARY') {
-          return /\d+L/.test(level) || level.includes('LEVEL');
-        }
-        return true;
+    const levelById = new Map(levels.map((l) => [l.id, l]));
+    const levelByName = new Map<string, (typeof levels)[number]>();
+    for (const l of levels) {
+      levelByName.set(l.name, l);
+      if ((l as any).code) levelByName.set((l as any).code, l);
+    }
+    // In a preview the progression chain may not be stored yet: follow level order instead.
+    const sectionLevels = levels
+      .filter((l) => !schoolType || l.type === schoolType)
+      .sort((x, y) => x.level - y.level);
+    const nextOf = (l: (typeof levels)[number]) => {
+      if (l.nextLevelId) return levelById.get(l.nextLevelId);
+      if (!opts.preview) return undefined;
+      const i = sectionLevels.findIndex((x) => x.id === l.id);
+      return i >= 0 ? sectionLevels[i + 1] : undefined;
+    };
+
+    // The arms students move into: the new year's, or (preview only) last year's names.
+    const armsByLevel = new Map<string, typeof allArms>();
+    for (const arm of allArms) {
+      const list = armsByLevel.get(arm.classLevelId) ?? [];
+      list.push(arm);
+      armsByLevel.set(arm.classLevelId, list);
+    }
+    const armsFor = (levelId: string) => {
+      const all = armsByLevel.get(levelId) ?? [];
+      const target = all.filter((a) => a.academicYear === targetAcademicYear);
+      if (target.length || !opts.preview) return target;
+      const latest = all.reduce((y, a) => (a.academicYear > y ? a.academicYear : y), '');
+      return all.filter((a) => a.academicYear === latest);
+    };
+
+    const nextLevelNames = [...new Set(levels.map((l) => nextOf(l)?.name).filter((n): n is string => !!n))];
+    const classes = nextLevelNames.length
+      ? await this.prisma.class.findMany({
+        where: {
+          schoolId,
+          isActive: true,
+          OR: [{ name: { in: nextLevelNames } }, { classLevel: { in: nextLevelNames } }],
+        },
       })
-      : previousEnrollments;
+      : [];
+    const spread = new Map<string, number>();
 
-    let promotedCount = 0;
-    const promotedStudents: Array<{
-      email: string;
-      name: string;
-      previousClass: string;
-      newClass: string;
-    }> = [];
+    const plan: MigrationPlan = { creates: [], deactivateIds: [], promotedStudents: [], count: 0, moves: [] };
+    const moved = new Set<string>();
 
-    for (const enrollment of filteredEnrollments) {
-      let currentLevel: any = null;
+    // Enrollments tied to the previous term first, so they win over loose (term-less) ones.
+    const ordered = [...filteredEnrollments].sort((x, y) => (x.termId ? 0 : 1) - (y.termId ? 0 : 1));
 
-      if (enrollment.classArm?.classLevel) {
-        currentLevel = enrollment.classArm.classLevel;
-      } else if (enrollment.classLevel) {
-        currentLevel = await this.prisma.classLevel.findFirst({
-          where: {
-            schoolId: schoolId,
-            OR: [{ name: enrollment.classLevel }, { code: enrollment.classLevel }],
-          },
-        });
-      }
+    for (const enrollment of ordered) {
+      const currentLevel =
+        enrollment.classArm?.classLevel ??
+        (enrollment.classLevel ? levelByName.get(enrollment.classLevel) : undefined);
 
       if (!currentLevel) {
-        console.warn(
+        this.logger.warn(
           `Cannot determine class level for enrollment ${enrollment.id}, classLevel: ${enrollment.classLevel}`
         );
         continue;
       }
 
+      const already = moved.has(enrollment.studentId);
+      plan.deactivateIds.push(enrollment.id);
+      if (already) continue;
+      moved.add(enrollment.studentId);
+      plan.count++;
+
       const previousClassName = currentLevel.name || enrollment.classLevel || 'Unknown';
+      const held = holdBack.has(enrollment.studentId);
+      const destination = held ? currentLevel : nextOf(currentLevel);
+      const email = enrollment.student?.user?.email;
+      const name = `${enrollment.student?.firstName ?? ''} ${enrollment.student?.lastName ?? ''}`.trim();
+      const move = {
+        studentId: enrollment.studentId,
+        name,
+        fromLevelId: currentLevel.id,
+        fromLevel: currentLevel.name,
+        fromLevelOrder: currentLevel.level,
+        fromArm: enrollment.classArm?.name ?? null,
+        toLevel: destination?.name ?? null,
+        toArm: null as string | null,
+        held,
+      };
 
-      // Find next level
-      const nextLevel = currentLevel.nextLevelId
-        ? await this.prisma.classLevel.findUnique({
-          where: { id: currentLevel.nextLevelId },
-        })
-        : null;
-
-      if (!nextLevel) {
+      if (!destination) {
         // Highest level -> ALUMNI
-        await this.prisma.enrollment.update({
-          where: { id: enrollment.id },
-          data: { isActive: false },
-        });
-        promotedCount++;
-
-        // Track for email (graduating)
-        if (enrollment.student?.user?.email) {
-          promotedStudents.push({
-            email: enrollment.student.user.email,
-            name: `${enrollment.student.firstName} ${enrollment.student.lastName}`,
-            previousClass: previousClassName,
-            newClass: 'Graduated/Alumni',
-          });
+        plan.moves.push(move);
+        if (email) {
+          plan.promotedStudents.push({ email, name, previousClass: previousClassName, newClass: 'Graduated/Alumni' });
         }
         continue;
       }
 
-      // Find class arm for next level (for PRIMARY/SECONDARY schools using ClassArms)
-      // Get current academic year
-      const now = new Date();
-      const year = now.getFullYear();
-      const academicYear = now.getMonth() >= 8 ? `${year}/${year + 1}` : `${year - 1}/${year}`;
-
       let nextClassArmId: string | null = null;
       let nextClassId: string | null = null;
-
-      // Check if next level has ClassArms
-      const nextLevelArms = await this.prisma.classArm.findMany({
-        where: {
-          classLevelId: nextLevel.id,
-          academicYear: academicYear,
-          isActive: true,
-        },
-        orderBy: { name: 'asc' },
-      });
-
-      if (nextLevelArms.length > 0) {
-        // School uses ClassArms - distribute students evenly across arms
-        // Simple round-robin distribution
-        const armIndex = promotedCount % nextLevelArms.length;
-        nextClassArmId = nextLevelArms[armIndex].id;
+      const nextArms = armsFor(destination.id);
+      if (nextArms.length > 0) {
+        const sameName = enrollment.classArm
+          ? nextArms.find((arm) => arm.name.toLowerCase() === enrollment.classArm!.name.toLowerCase())
+          : undefined;
+        const arm = sameName ?? nextArms[(spread.get(destination.id) ?? 0) % nextArms.length];
+        if (!sameName) spread.set(destination.id, (spread.get(destination.id) ?? 0) + 1);
+        nextClassArmId = arm.id;
+        move.toArm = arm.name;
       } else {
-        // No ClassArms - try to find a Class for this level
-        const nextClass = await this.prisma.class.findFirst({
-          where: {
-            schoolId: schoolId,
-            OR: [{ name: nextLevel.name }, { classLevel: nextLevel.name }],
-            isActive: true,
-          },
-        });
-        if (nextClass) {
-          nextClassId = nextClass.id;
-        }
+        const nextClass = classes.find((c) => c.name === destination.name || c.classLevel === destination.name);
+        nextClassId = nextClass?.id ?? (held ? enrollment.classId : null);
       }
+      plan.moves.push(move);
 
-      // Create new enrollment
-      await this.prisma.enrollment.create({
-        data: {
-          studentId: enrollment.studentId,
-          schoolId: schoolId,
-          classArmId: nextClassArmId,
-          classId: nextClassId,
-          termId: termId,
-          classLevel: nextLevel.name,
-          academicYear: enrollment.academicYear,
-          isActive: true,
-          debtBalance: 0,
-        },
+      plan.creates.push({
+        studentId: enrollment.studentId,
+        schoolId,
+        classArmId: nextClassArmId,
+        classId: nextClassId,
+        classLevel: destination.name,
+        academicYear: targetAcademicYear,
+        isActive: true,
+        debtBalance: 0,
       });
-
-      // Deactivate old enrollment
-      await this.prisma.enrollment.update({
-        where: { id: enrollment.id },
-        data: { isActive: false },
-      });
-
-      promotedCount++;
-
-      // Track for email
-      if (enrollment.student?.user?.email) {
-        promotedStudents.push({
-          email: enrollment.student.user.email,
-          name: `${enrollment.student.firstName} ${enrollment.student.lastName}`,
-          previousClass: previousClassName,
-          newClass: nextLevel.name,
-        });
+      if (email && !held) {
+        plan.promotedStudents.push({ email, name, previousClass: previousClassName, newClass: destination.name });
       }
     }
 
-    return { promotedCount, promotedStudents };
+    return plan;
+  }
+
+  /**
+   * Gives every class arm in the section a copy in the new academic year (same name, capacity and
+   * class teacher), so promoted students have arms to land in. Safe to run twice.
+   */
+  private async rollArmsForward(schoolId: string, schoolType: string | null, targetAcademicYear: string): Promise<number> {
+    const arms = await this.prisma.classArm.findMany({
+      where: {
+        isActive: true,
+        classLevel: { schoolId, isActive: true, ...(schoolType ? { type: schoolType } : {}) },
+      },
+      select: { classLevelId: true, name: true, capacity: true, classTeacherId: true, academicYear: true },
+    });
+    const byLevel = new Map<string, typeof arms>();
+    for (const a of arms) {
+      const list = byLevel.get(a.classLevelId) ?? [];
+      list.push(a);
+      byLevel.set(a.classLevelId, list);
+    }
+    const data: Prisma.ClassArmCreateManyInput[] = [];
+    for (const [levelId, list] of byLevel) {
+      const have = new Set(list.filter((a) => a.academicYear === targetAcademicYear).map((a) => a.name.toLowerCase()));
+      const older = list.filter((a) => a.academicYear < targetAcademicYear);
+      const latest = older.reduce((y, a) => (a.academicYear > y ? a.academicYear : y), '');
+      for (const a of older.filter((x) => x.academicYear === latest)) {
+        if (have.has(a.name.toLowerCase())) continue;
+        data.push({
+          classLevelId: levelId,
+          name: a.name,
+          capacity: a.capacity,
+          classTeacherId: a.classTeacherId,
+          academicYear: targetAcademicYear,
+          isActive: true,
+        });
+      }
+    }
+    if (!data.length) return 0;
+    const res = await this.prisma.classArm.createMany({ data, skipDuplicates: true });
+    return res.count;
+  }
+
+  /**
+   * Who moves where if this section starts a new year now: one group per class, graduates included.
+   */
+  async getPromotionPreview(schoolId: string, schoolType: string | undefined, targetAcademicYear: string) {
+    const section = schoolType || null;
+    const previousTerm = await this.findLatestTermForSection(schoolId, section);
+    const plan = await this.planPromotion(schoolId, previousTerm?.id, section, targetAcademicYear || 'next', { preview: true });
+
+    const groups = new Map<string, {
+      key: string;
+      fromLevel: string;
+      fromArm: string | null;
+      order: number;
+      toLevel: string | null;
+      toArm: string | null;
+      graduating: boolean;
+      students: { id: string; name: string }[];
+    }>();
+    for (const m of plan.moves) {
+      const key = `${m.fromLevelId}|${m.fromArm ?? ''}`;
+      let g = groups.get(key);
+      if (!g) {
+        g = {
+          key,
+          fromLevel: m.fromLevel,
+          fromArm: m.fromArm,
+          order: m.fromLevelOrder,
+          toLevel: m.held ? null : m.toLevel,
+          toArm: m.held ? null : m.toArm,
+          graduating: !m.held && !m.toLevel,
+          students: [],
+        };
+        groups.set(key, g);
+      }
+      g.students.push({ id: m.studentId, name: m.name });
+    }
+    const list = [...groups.values()].sort(
+      (a, b) => a.order - b.order || (a.fromArm ?? '').localeCompare(b.fromArm ?? ''),
+    );
+    for (const g of list) g.students.sort((a, b) => a.name.localeCompare(b.name));
+    return {
+      fromTerm: previousTerm ? { id: previousTerm.id, name: previousTerm.name } : null,
+      total: plan.count,
+      groups: list.map(({ order, ...g }) => g),
+    };
+  }
+
+  /**
+   * Everything the School year page shows, for every section in one request: each section's
+   * latest session (with its terms) and the one before it.
+   */
+  async getYearOverview(schoolId: string) {
+    const school = await this.prisma.school.findUnique({
+      where: { id: schoolId },
+      select: { id: true, hasPrimary: true, hasSecondary: true, hasTertiary: true },
+    });
+    if (!school) throw new BadRequestException('School not found');
+    const types = [
+      school.hasPrimary && 'PRIMARY',
+      school.hasSecondary && 'SECONDARY',
+      school.hasTertiary && 'TERTIARY',
+    ].filter((t): t is string => !!t);
+
+    const load = () =>
+      this.prisma.academicSession.findMany({
+        where: { schoolId, OR: [{ schoolType: { in: types } }, { schoolType: null }] },
+        include: { terms: { orderBy: { number: 'asc' } } },
+        orderBy: { startDate: 'desc' },
+      });
+    const [firstLoad, opts] = await Promise.all([load(), this.getTermMapOptions(schoolId)]);
+    let sessions = firstLoad;
+    // A term whose undo window has passed locks now, so the page never shows a stale state.
+    const now = new Date();
+    if (sessions.some((s) => s.terms.some((t: any) => t.status === TermStatus.ACTIVE && t.endingAt && t.endingAt <= now))) {
+      await this.finalizeDueEndings(schoolId);
+      sessions = await load();
+    }
+
+    return {
+      sections: types.map((type) => {
+        const own = sessions.filter((s) => s.schoolType === type);
+        const list = own.length ? own : sessions.filter((s) => s.schoolType === null);
+        return {
+          schoolType: type,
+          current: list[0] ? this.mapToSessionDto(list[0], opts) : null,
+          previous: list[1] ? this.mapToSessionDto(list[1], opts) : null,
+          usedNames: own.map((s) => s.name),
+        };
+      }),
+    };
+  }
+
+  /** Narrows enrollments to one section, by class type or, failing that, the level's name. */
+  private filterEnrollmentsBySection<T extends { class?: { type?: string | null } | null; classLevel?: string | null }>(
+    enrollments: T[],
+    schoolType?: string | null,
+  ): T[] {
+    if (!schoolType) return enrollments;
+    return enrollments.filter((e) => {
+      if (e.class?.type) {
+        return e.class.type === schoolType;
+      }
+      const level = e.classLevel?.toUpperCase() || '';
+      if (schoolType === 'PRIMARY') {
+        return level.includes('CLASS') || level.includes('PRIMARY') || /^P[1-6]$/i.test(level);
+      }
+      if (schoolType === 'SECONDARY') {
+        return level.includes('JSS') || level.includes('SS') || level.includes('SECONDARY');
+      }
+      if (schoolType === 'TERTIARY') {
+        return /\d+L/.test(level) || level.includes('LEVEL');
+      }
+      return true;
+    });
   }
 
   /**
@@ -1033,80 +1233,76 @@ export class SessionService {
     previousTermId?: string,
     schoolType?: string | null
   ): Promise<number> {
-    // Get previous enrollments - either from previous term OR enrollments without termId
-    const previousEnrollments = await this.prisma.enrollment.findMany({
-      where: {
-        schoolId: schoolId,
-        isActive: true,
-        OR: [...(previousTermId ? [{ termId: previousTermId }] : []), { termId: null }],
-      },
-      include: {
-        class: true,
-      },
-    });
+    const plan = await this.planCarryOver(schoolId, previousTermId, termId, schoolType);
+    await this.prisma.$transaction((tx) => this.applyMigration(tx, plan, termId));
+    return plan.count;
+  }
 
-    // Filter by school type if specified (using class.type or classLevel pattern)
-    const filteredEnrollments = schoolType
-      ? previousEnrollments.filter((e) => {
-        if (e.class?.type) {
-          return e.class.type === schoolType;
-        }
-        // Infer from classLevel string
-        const level = e.classLevel?.toUpperCase() || '';
-        if (schoolType === 'PRIMARY') {
-          return level.includes('CLASS') || level.includes('PRIMARY') || /^P[1-6]$/i.test(level);
-        }
-        if (schoolType === 'SECONDARY') {
-          return level.includes('JSS') || level.includes('SS') || level.includes('SECONDARY');
-        }
-        if (schoolType === 'TERTIARY') {
-          return /\d+L/.test(level) || level.includes('LEVEL');
-        }
-        return true;
-      })
-      : previousEnrollments;
-
-    let carriedOverCount = 0;
-
-    for (const enrollment of filteredEnrollments) {
-      // Check if enrollment already exists for this term
-      const existing = await this.prisma.enrollment.findFirst({
+  /**
+   * Plans copying every student's place (same class and arm, debt carried) into a new term.
+   * Students already enrolled in that term are left alone. Reads only.
+   */
+  private async planCarryOver(
+    schoolId: string,
+    previousTermId: string | undefined,
+    targetTermId: string | null,
+    schoolType?: string | null,
+  ): Promise<MigrationPlan> {
+    const [previousEnrollments, alreadyEnrolled] = await Promise.all([
+      this.prisma.enrollment.findMany({
         where: {
-          studentId: enrollment.studentId,
           schoolId: schoolId,
-          termId: termId,
-        },
-      });
-
-      if (existing) {
-        continue; // Already migrated
-      }
-
-      // Clone enrollment to new term
-      await this.prisma.enrollment.create({
-        data: {
-          studentId: enrollment.studentId,
-          schoolId: schoolId,
-          classId: enrollment.classId,
-          classArmId: enrollment.classArmId, // Keep same class arm
-          termId: termId,
-          classLevel: enrollment.classLevel,
-          academicYear: enrollment.academicYear,
           isActive: true,
-          debtBalance: enrollment.debtBalance, // Carry over debt
+          OR: [...(previousTermId ? [{ termId: previousTermId }] : []), { termId: null }],
         },
+        include: { class: true },
+      }),
+      targetTermId
+        ? this.prisma.enrollment.findMany({
+          where: { schoolId, termId: targetTermId },
+          select: { studentId: true },
+        })
+        : Promise.resolve([] as { studentId: string }[]),
+    ]);
+
+    const seen = new Set(alreadyEnrolled.map((e) => e.studentId));
+    const plan: MigrationPlan = { creates: [], deactivateIds: [], promotedStudents: [], count: 0, moves: [] };
+    const ordered = this.filterEnrollmentsBySection(previousEnrollments, schoolType).sort(
+      (x, y) => (x.termId ? 0 : 1) - (y.termId ? 0 : 1),
+    );
+    for (const enrollment of ordered) {
+      // The student's place moves to the new term: last term's enrollment stays as history, no longer current.
+      // (Without this every student ended up with two active enrollments and was counted twice.)
+      if (targetTermId) plan.deactivateIds.push(enrollment.id);
+      if (seen.has(enrollment.studentId)) continue;
+      seen.add(enrollment.studentId);
+      plan.creates.push({
+        studentId: enrollment.studentId,
+        schoolId: schoolId,
+        classId: enrollment.classId,
+        classArmId: enrollment.classArmId, // Keep same class arm
+        classLevel: enrollment.classLevel,
+        academicYear: enrollment.academicYear,
+        isActive: true,
+        debtBalance: enrollment.debtBalance, // Carry over debt
       });
-
-      carriedOverCount++;
+      plan.count++;
     }
-
-    return carriedOverCount;
+    return plan;
   }
 
   /**
    * End the current active term (optionally filtered by school type)
    */
-  async endTerm(schoolId: string, schoolType?: string): Promise<{ term: TermDto }> {
+  /**
+   * End the running term. With `undoHours` the term keeps running until then and can be undone;
+   * after that it locks as COMPLETED (see finalizeDueEndings).
+   */
+  async endTerm(
+    schoolId: string,
+    schoolType?: string,
+    opts: { undoHours?: number } = {},
+  ): Promise<{ term: TermDto }> {
     const school = await this.schoolRepository.findById(schoolId);
     if (!school) {
       throw new BadRequestException('School not found');
@@ -1129,11 +1325,27 @@ export class SessionService {
     if (!activeTerm) {
       throw new NotFoundException(`No active term found${schoolType ? ` for ${schoolType}` : ''}`);
     }
+    const undoHours = Number(opts.undoHours ?? 0);
+    if (!Number.isFinite(undoHours) || undoHours < 0 || undoHours > 72) {
+      throw new BadRequestException('The undo window must be between 0 and 72 hours');
+    }
+    if (undoHours > 0) {
+      if ((activeTerm as any).endingAt) {
+        throw new ConflictException(`${activeTerm.name} is already set to end on ${(activeTerm as any).endingAt.toISOString()}`);
+      }
+      const endingAt = new Date(Date.now() + undoHours * 3_600_000);
+      const pending = await this.prisma.term.update({
+        where: { id: activeTerm.id },
+        data: { endingAt } as any,
+      });
+      this.logger.log(`Term ${activeTerm.name} set to end at ${endingAt.toISOString()} for school ${school.id}`);
+      return { term: await this.toTermDto(pending, school.id) };
+    }
 
     // Update term status to COMPLETED
     const updatedTerm = await this.prisma.term.update({
       where: { id: activeTerm.id },
-      data: { status: TermStatus.COMPLETED },
+      data: { status: TermStatus.COMPLETED, endingAt: null } as any,
     });
 
     // When the last active term ends, close the session so a new one can start
@@ -1186,7 +1398,8 @@ export class SessionService {
       },
       data: {
         status: TermStatus.COMPLETED,
-      },
+        endingAt: null,
+      } as any,
     });
 
     // Mark session as COMPLETED
@@ -1203,6 +1416,69 @@ export class SessionService {
     return {
       session: await this.toSessionDto(updatedSession),
     };
+  }
+
+  /** Undo a pending term end while there is still time. */
+  async cancelTermEnding(schoolId: string, termId: string): Promise<{ term: TermDto }> {
+    const term = await this.prisma.term.findFirst({
+      where: { id: termId, academicSession: { schoolId } },
+    });
+    if (!term) throw new NotFoundException('Term not found');
+    if (term.status !== TermStatus.ACTIVE || !(term as any).endingAt) {
+      throw new BadRequestException(`${term.name} is not waiting to end`);
+    }
+    if ((term as any).endingAt <= new Date()) {
+      await this.finalizeDueEndings(schoolId);
+      throw new BadRequestException(`${term.name} has already ended and is now locked`);
+    }
+    const updated = await this.prisma.term.update({ where: { id: term.id }, data: { endingAt: null } as any });
+    this.logger.log(`Pending end of ${term.name} undone for school ${schoolId}`);
+    return { term: await this.toTermDto(updated, schoolId) };
+  }
+
+  /** Locks every term whose undo window has passed. Runs every few minutes and before reads that show terms. */
+  async finalizeDueEndings(schoolId?: string): Promise<number> {
+    const due = await this.prisma.term.findMany({
+      where: {
+        status: TermStatus.ACTIVE,
+        endingAt: { lte: new Date() },
+        ...(schoolId ? { academicSession: { schoolId } } : {}),
+      } as any,
+      select: { id: true, academicSessionId: true },
+    });
+    for (const t of due) {
+      await this.prisma.term.update({ where: { id: t.id }, data: { status: TermStatus.COMPLETED, endingAt: null } as any });
+      await this.completeSessionIfNoActiveTerms(t.academicSessionId);
+    }
+    if (due.length) this.logger.log(`Locked ${due.length} term(s) after their undo window`);
+    return due.length;
+  }
+
+  @Cron('*/5 * * * *')
+  async finalizeDueEndingsJob() {
+    try {
+      await this.finalizeDueEndings();
+    } catch (e) {
+      this.logger.error(`Could not lock ended terms: ${(e as Error).message}`);
+    }
+  }
+
+  /** Terms must run in number order with at least a day between them. */
+  private async assertTermOrder(sessionId: string, number: number, start: Date, end: Date, excludeId?: string) {
+    const others = await this.prisma.term.findMany({
+      where: { academicSessionId: sessionId, ...(excludeId ? { id: { not: excludeId } } : {}) },
+      select: { name: true, number: true, startDate: true, endDate: true },
+    });
+    const day = (d: Date) => d.toISOString().slice(0, 10);
+    const pretty = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+    for (const o of others) {
+      if (o.number < number && day(o.endDate) >= day(start)) {
+        throw new BadRequestException(`This would start on or before ${o.name} ends (${pretty(o.endDate)}). Start it after that day.`);
+      }
+      if (o.number > number && day(o.startDate) <= day(end)) {
+        throw new BadRequestException(`This would run into ${o.name}, which starts ${pretty(o.startDate)}. End it before that day.`);
+      }
+    }
   }
 
   /**
@@ -1254,34 +1530,10 @@ export class SessionService {
       );
     }
 
-    // Deactivate any currently active term for this session
-    await this.prisma.term.updateMany({
-      where: {
-        academicSessionId: term.academicSessionId,
-        status: TermStatus.ACTIVE,
-      },
-      data: {
-        status: TermStatus.COMPLETED,
-      },
-    });
-
-    // Reactivate the term
-    const updatedTerm = await this.prisma.term.update({
-      where: { id: termId },
-      data: { status: TermStatus.ACTIVE },
-    });
-
-    // Ensure the session is active
-    await this.prisma.academicSession.update({
-      where: { id: term.academicSessionId },
-      data: { status: SessionStatus.ACTIVE },
-    });
-
-    this.logger.log(`Term ${term.name} reactivated for school ${school.id}`);
-
-    return {
-      term: await this.toTermDto(updatedTerm, school.id),
-    };
+    // Finished terms are locked. Ending a term now comes with an undo window instead.
+    throw new BadRequestException(
+      `${term.name} has finished and is locked. To change your mind, use Undo before a term locks.`,
+    );
   }
 
   /**
@@ -1440,6 +1692,7 @@ export class SessionService {
       examEnd: term.examEnd,
       examTimetablePublishedAt: term.examTimetablePublishedAt,
       status: term.status,
+      endingAt: term.endingAt ?? null,
       academicSessionId: term.academicSessionId,
       currentWeek,
       totalWeeks,
@@ -1481,23 +1734,25 @@ export class SessionService {
         ),
       );
 
+      const data: any[] = [];
       for (const seed of seeds) {
         const key = `${seed.title}|${seed.startDate.toISOString().slice(0, 10)}`;
         if (keys.has(key)) continue;
-        await (this.prisma as any).event.create({
-          data: {
-            title: seed.title,
-            description: seed.description,
-            startDate: seed.startDate,
-            endDate: seed.endDate,
-            type: EventType.HOLIDAY,
-            schoolType: schoolType || null,
-            schoolId,
-            isAllDay: true,
-            syncStatus: 'PENDING',
-          },
+        data.push({
+          title: seed.title,
+          description: seed.description,
+          startDate: seed.startDate,
+          endDate: seed.endDate,
+          type: EventType.HOLIDAY,
+          schoolType: schoolType || null,
+          schoolId,
+          isAllDay: true,
+          syncStatus: 'PENDING',
         });
         keys.add(key);
+      }
+      if (data.length > 0) {
+        await (this.prisma as any).event.createMany({ data });
       }
     } catch (err) {
       this.logger.warn(
@@ -1548,6 +1803,14 @@ export class SessionService {
           return { number: td.number, startDate: start, endDate: end };
         });
 
+      for (let i = 1; i < ranges.length; i++) {
+        if (ranges[i].startDate.toISOString().slice(0, 10) <= ranges[i - 1].endDate.toISOString().slice(0, 10)) {
+          throw new BadRequestException(
+            `Term ${ranges[i].number} must start after term ${ranges[i - 1].number} ends.`
+          );
+        }
+      }
+
       return ranges;
     }
 
@@ -1557,12 +1820,14 @@ export class SessionService {
     const ranges: Array<{ number: number; startDate: Date; endDate: Date }> = [];
 
     for (let i = 0; i < termCount; i++) {
+      // Split the session evenly and leave a two-week holiday around each boundary.
+      const WEEK = 7 * 24 * 60 * 60 * 1000;
       const termStart = i === 0
         ? new Date(sessionStart)
-        : new Date(sessionStart.getTime() + termDurationMs * i + 1);
+        : new Date(sessionStart.getTime() + termDurationMs * i + WEEK);
       const termEnd = i === termCount - 1
         ? new Date(sessionEnd)
-        : new Date(sessionStart.getTime() + termDurationMs * (i + 1));
+        : new Date(sessionStart.getTime() + termDurationMs * (i + 1) - WEEK);
 
       ranges.push({ number: i + 1, startDate: termStart, endDate: termEnd });
     }
@@ -1594,7 +1859,8 @@ export class SessionService {
       throw new NotFoundException('Academic session not found');
     }
 
-    if (session.status !== SessionStatus.ACTIVE) {
+    const hasTermsToCome = (session.terms ?? []).some((t: any) => t.status === TermStatus.DRAFT);
+    if (session.status !== SessionStatus.ACTIVE && !hasTermsToCome) {
       throw new BadRequestException('Only active sessions can have their dates adjusted');
     }
 
@@ -1766,6 +2032,16 @@ export class SessionService {
     // Validation 2: Term dates must be within session dates
     if (newStart < term.academicSession.startDate || newEnd > term.academicSession.endDate) {
       throw new BadRequestException('Term dates must be within session dates');
+    }
+
+    // Validation 2b: terms stay in order, with no overlap
+    if (dto.startDate || dto.endDate) {
+      await this.assertTermOrder(term.academicSessionId, term.number, newStart, newEnd, term.id);
+    }
+
+    // Validation 2c: a running term can't be given an end date that has already passed
+    if (term.status === TermStatus.ACTIVE && dto.endDate && newEnd.toISOString().slice(0, 10) < now.toISOString().slice(0, 10)) {
+      throw new BadRequestException('A running term can not end in the past. Use End term instead.');
     }
 
     // Validation 3: Start date adjustment restriction

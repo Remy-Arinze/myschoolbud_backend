@@ -82,7 +82,10 @@ export class OtpService {
       Date.now() + this.OTP_EXPIRY_MINUTES * 60 * 1000,
     );
     this.logger.log(`Generated OTP code and sessionId: ${sessionId.substring(0, 8)}...`);
-    this.logger.log(`🔑 [DEBUG] OTP generated for login: ${otpCode} (Email: ${email})`);
+    // Never write a live sign-in code to production logs: anyone who can read logs could sign in as this user.
+    if (process.env.NODE_ENV !== 'production') {
+      this.logger.log(`🔑 [DEBUG] OTP generated for login: ${otpCode} (Email: ${email})`);
+    }
 
     // Invalidate any existing unused sessions for this user
     try {

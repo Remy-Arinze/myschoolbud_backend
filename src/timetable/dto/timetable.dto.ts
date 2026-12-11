@@ -1,9 +1,15 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DayOfWeek, PeriodType } from './create-timetable-period.dto';
 
 export class TimetablePeriodDto {
   @ApiProperty()
   id: string;
+
+  @ApiPropertyOptional({ description: 'Set on an option block lesson' })
+  optionBlockId?: string;
+
+  @ApiPropertyOptional({ description: "An option block lesson's groups" })
+  blockOptions?: Array<{ subjectId: string; subjectName: string; teacherId: string | null; teacherName: string | null }>;
 
   @ApiProperty({ enum: DayOfWeek })
   dayOfWeek: DayOfWeek;

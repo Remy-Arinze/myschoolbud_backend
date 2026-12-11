@@ -17,6 +17,11 @@ export class UpdateStudentDto {
   @IsString()
   lastName?: string;
 
+  @ApiPropertyOptional({ description: 'MALE or FEMALE; empty clears it' })
+  @IsOptional()
+  @IsString()
+  gender?: string;
+
   @ApiPropertyOptional({ description: 'Student phone number' })
   @IsOptional()
   @IsString()

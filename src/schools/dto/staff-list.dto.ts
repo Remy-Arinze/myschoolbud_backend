@@ -89,6 +89,16 @@ export class StaffListMetaDto {
 
   @ApiProperty({ description: 'Has previous page' })
   hasPrev: boolean;
+
+  @ApiProperty({
+    description: 'Status totals for the current filters (not the current page)',
+    required: false,
+  })
+  statusCounts?: {
+    active: number;
+    pending: number;
+    suspended: number;
+  };
 }
 
 export class StaffListResponseDto {
@@ -120,4 +130,11 @@ export class GetStaffListQueryDto {
     required: false,
   })
   schoolType?: string;
+
+  @ApiProperty({
+    description: 'Filter by account status: active, pending (invite not accepted) or suspended',
+    required: false,
+    enum: ['active', 'pending', 'suspended'],
+  })
+  status?: 'active' | 'pending' | 'suspended';
 }

@@ -18,6 +18,7 @@ import { TransferStatus, TermStatus, SessionStatus } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { NotificationService } from '../notification/notification.service';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
+import { FinancialClearanceService } from '../bursary/financial-clearance.service';
 
 @Injectable()
 export class TransfersService {
@@ -28,7 +29,41 @@ export class TransfersService {
     private readonly emailService: EmailService,
     private readonly notificationService: NotificationService,
     private readonly schoolSettingsService: SchoolSettingsService,
+    private readonly financialClearance: FinancialClearanceService,
   ) {}
+
+  /**
+   * Bursary transfer gate (ADR-025). BLOCK refuses; WARN needs a written override reason; OFF skips.
+   * The snapshot and reason stay on the Transfer for the SENDING school only — never expose them to
+   * the receiving school.
+   */
+  private async checkFinanceGate(schoolId: string, studentId: string, overrideReason?: string) {
+    const policy = await this.prisma.financePolicy.findUnique({
+      where: { schoolId },
+      select: { transferClearanceMode: true },
+    });
+    const mode = policy?.transferClearanceMode ?? 'WARN';
+    if (mode === 'OFF') return { snapshot: null, reason: null };
+
+    const status = await this.financialClearance.getStatus(studentId, schoolId);
+    if (status.cleared) return { snapshot: status, reason: null };
+
+    if (mode === 'BLOCK') {
+      // The global HttpExceptionFilter forwards only `message` and `error`, so structured data lives in `error`.
+      throw new ConflictException({
+        message: 'This student has unpaid fees. Your school requires fees to be cleared before a transfer.',
+        error: { code: 'FINANCE_BLOCKED', balance: status.clearanceRelevantBalance, openInvoices: status.openInvoices },
+      });
+    }
+    const reason = overrideReason?.trim();
+    if (!reason) {
+      throw new ConflictException({
+        message: 'This student has unpaid fees. Give a reason to continue with the transfer.',
+        error: { code: 'FINANCE_UNCLEARED', balance: status.clearanceRelevantBalance, openInvoices: status.openInvoices },
+      });
+    }
+    return { snapshot: status, reason };
+  }
 
   /**
    * Compute letter grade from percentage
@@ -139,6 +174,9 @@ export class TransfersService {
       };
     }
 
+    // Bursary gate — only when issuing a new code (an existing code already passed it).
+    const financeGate = await this.checkFinanceGate(schoolId, dto.studentId, dto.financeOverrideReason);
+
     // Generate unique TAC
     const tac = await this.generateUniqueTac();
     const expiryDays = admissionPolicy.tacExpiryDays ?? 30;
@@ -158,6 +196,8 @@ export class TransfersService {
         tacExpiresAt: expiresAt,
         reason: dto.reason,
         requestedBy: userId,
+        financeSnapshot: financeGate.snapshot ? { ...financeGate.snapshot } : undefined,
+        financeOverrideReason: financeGate.reason,
       },
       include: {
         student: true,
@@ -1184,7 +1224,10 @@ export class TransfersService {
     }
 
     // Apply pagination to filtered results
-    const paginatedTransfers = filteredTransfers.slice(skip, skip + limit);
+    // ADR-025: the receiving school never sees the sending school's finance gate data.
+    const paginatedTransfers = filteredTransfers
+      .slice(skip, skip + limit)
+      .map(({ financeSnapshot: _fs, financeOverrideReason: _fr, ...rest }) => rest);
 
     return {
       transfers: paginatedTransfers,

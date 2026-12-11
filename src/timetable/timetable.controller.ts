@@ -16,6 +16,7 @@ import { TimetableService } from './timetable.service';
 import { ResourcesService } from './resources.service';
 import { TimetableCuratorService } from './timetable-curator.service';
 import { CurateApplyTimetableDto, CurateTimetableDto } from './dto/curate-timetable.dto';
+import { CopyTermTimetablesDto, CurateApplyAllDto, RetimeTermDto } from './dto/timetable-term-ops.dto';
 import {
   CreateTimetablePeriodDto,
   CreateMasterScheduleDto,
@@ -41,6 +42,12 @@ import {
   BulkClassSubjectAssignmentDto,
 } from './dto/resource.dto';
 import { ResponseDto } from '../common/dto/response.dto';
+import { SubjectPlanService } from './subject-plan.service';
+import { SubjectTracksService } from './subject-tracks.service';
+import { TeachingBoardService } from './teaching-board.service';
+import { ApplyTeachingChangesDto, TeacherLoadSettingsDto } from './dto/teaching-board.dto';
+import { ApplyPlanChangesDto, SaveStudentChoicesDto,
+  SaveOptionBlocksDto, SaveTracksDto, StartPlanFromTemplateDto } from './dto/subject-plan.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SchoolDataAccessGuard } from '../common/guards/school-data-access.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -56,6 +63,9 @@ export class TimetableController {
     private readonly timetableService: TimetableService,
     private readonly resourcesService: ResourcesService,
     private readonly curator: TimetableCuratorService,
+    private readonly subjectPlan: SubjectPlanService,
+    private readonly teachingBoard: TeachingBoardService,
+    private readonly subjectTracks: SubjectTracksService,
   ) {}
 
   @Post('periods')
@@ -250,6 +260,30 @@ export class TimetableController {
   ) {
     const data = await this.curator.apply(schoolId, dto);
     return ResponseDto.ok(data, `Timetable applied: ${data.replaced} periods saved`);
+  }
+
+  @Post('curate/apply-all')
+  @RequirePermission(PermissionResource.TIMETABLES, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Lois Auto-Fill for many classes at once (Pro). No teacher ends up in two classes.' })
+  async curateApplyAll(@Param('schoolId') schoolId: string, @Body() dto: CurateApplyAllDto) {
+    const data = await this.curator.applyAll(schoolId, dto);
+    return ResponseDto.ok(data, `Filled ${data.filled.length} timetables`);
+  }
+
+  @Post('copy-term')
+  @RequirePermission(PermissionResource.TIMETABLES, PermissionType.WRITE)
+  @ApiOperation({ summary: "Copy one term's timetables into another term" })
+  async copyTerm(@Param('schoolId') schoolId: string, @Body() dto: CopyTermTimetablesDto) {
+    const data = await this.timetableService.copyTerm(schoolId, dto);
+    return ResponseDto.ok(data, `Copied ${data.classesCopied} timetables`);
+  }
+
+  @Post('retime')
+  @RequirePermission(PermissionResource.TIMETABLES, PermissionType.WRITE)
+  @ApiOperation({ summary: "Move a term's timetables onto new school-day times, keeping lesson order" })
+  async retimeTerm(@Param('schoolId') schoolId: string, @Body() dto: RetimeTermDto) {
+    const data = await this.timetableService.retimeTerm(schoolId, dto);
+    return ResponseDto.ok(data, `Moved ${data.moved} timetables`);
   }
 
   @Delete('class/:classId')
@@ -474,6 +508,116 @@ export class TimetableController {
       teacherId
     );
     return ResponseDto.ok(data, 'Teacher removed successfully');
+  }
+
+  @Get('subject-plan')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.READ)
+  @ApiOperation({ summary: 'Subject plan: which subjects each level takes and periods a week' })
+  @ApiQuery({ name: 'schoolType', enum: ['PRIMARY', 'SECONDARY'] })
+  async getSubjectPlan(
+    @Param('schoolId') schoolId: string,
+    @Query('schoolType') schoolType: 'PRIMARY' | 'SECONDARY',
+  ) {
+    if (schoolType !== 'PRIMARY' && schoolType !== 'SECONDARY') {
+      throw new BadRequestException('schoolType must be PRIMARY or SECONDARY');
+    }
+    return ResponseDto.ok(await this.subjectPlan.getPlan(schoolId, schoolType), 'Subject plan');
+  }
+
+  @Post('subject-plan/changes')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Save many subject plan cells at once (add, change or remove)' })
+  async applySubjectPlanChanges(@Param('schoolId') schoolId: string, @Body() dto: ApplyPlanChangesDto) {
+    return ResponseDto.ok(await this.subjectPlan.applyChanges(schoolId, dto.changes), 'Plan saved');
+  }
+
+  @Post('subject-plan/start-from-template')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Fill levels with no plan yet from the national template' })
+  async startSubjectPlanFromTemplate(@Param('schoolId') schoolId: string, @Body() dto: StartPlanFromTemplateDto) {
+    return ResponseDto.ok(
+      await this.subjectPlan.startFromTemplate(schoolId, dto.schoolType, dto.classLevelIds),
+      'Plan started from the curriculum',
+    );
+  }
+
+  @Get('subject-tracks')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.READ)
+  @ApiOperation({ summary: 'SS tracks (sets of electives) and which arm follows which' })
+  async getSubjectTracks(@Param('schoolId') schoolId: string) {
+    return ResponseDto.ok(await this.subjectTracks.getTracks(schoolId), 'Tracks');
+  }
+
+  @Post('subject-tracks/set-up')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Create Science, Arts and Commercial tracks and guess each SS arm' })
+  async setUpSubjectTracks(@Param('schoolId') schoolId: string) {
+    return ResponseDto.ok(await this.subjectTracks.setUpPresets(schoolId), 'Tracks set up');
+  }
+
+  @Post('subject-tracks')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Save tracks and arm tracks in one go' })
+  async saveSubjectTracks(@Param('schoolId') schoolId: string, @Body() dto: SaveTracksDto) {
+    return ResponseDto.ok(await this.subjectTracks.saveTracks(schoolId, dto), 'Tracks saved');
+  }
+
+  @Get('subject-choices')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.READ)
+  @ApiOperation({ summary: "One level's students and the electives each takes this session" })
+  @ApiQuery({ name: 'classLevelId' })
+  async getSubjectChoices(@Param('schoolId') schoolId: string, @Query('classLevelId') classLevelId: string) {
+    if (!classLevelId) throw new BadRequestException('classLevelId is required');
+    return ResponseDto.ok(await this.subjectTracks.getChoices(schoolId, classLevelId), 'Student choices');
+  }
+
+  @Post('subject-choices')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.WRITE)
+  @ApiOperation({ summary: "Set students' own electives (null puts a student back on their arm's track)" })
+  async saveSubjectChoices(@Param('schoolId') schoolId: string, @Body() dto: SaveStudentChoicesDto) {
+    return ResponseDto.ok(await this.subjectTracks.saveChoices(schoolId, dto.items), 'Choices saved');
+  }
+
+  @Post('option-blocks')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.WRITE)
+  @ApiOperation({ summary: "Replace one level's option blocks (electives that run at the same time in every arm)" })
+  async saveOptionBlocks(@Param('schoolId') schoolId: string, @Body() dto: SaveOptionBlocksDto) {
+    return ResponseDto.ok(await this.subjectTracks.saveBlocks(schoolId, dto.classLevelId, dto.blocks), 'Option blocks saved');
+  }
+
+  @Get('teaching-board')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.READ)
+  @ApiOperation({ summary: 'Who teaches each subject in each class, with each teacher weekly load' })
+  @ApiQuery({ name: 'schoolType', enum: ['PRIMARY', 'SECONDARY'] })
+  async getTeachingBoard(
+    @Param('schoolId') schoolId: string,
+    @Query('schoolType') schoolType: 'PRIMARY' | 'SECONDARY',
+  ) {
+    if (schoolType !== 'PRIMARY' && schoolType !== 'SECONDARY') {
+      throw new BadRequestException('schoolType must be PRIMARY or SECONDARY');
+    }
+    return ResponseDto.ok(await this.teachingBoard.getBoard(schoolId, schoolType), 'Teaching board');
+  }
+
+  @Post('teaching-board/changes')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Save many who-teaches cells at once' })
+  async applyTeachingChanges(@Param('schoolId') schoolId: string, @Body() dto: ApplyTeachingChangesDto) {
+    return ResponseDto.ok(
+      await this.teachingBoard.applyChanges(schoolId, dto.schoolType, dto.changes, dto.classTeachers ?? []),
+      'Teachers saved',
+    );
+  }
+
+  @Patch('teaching-board/teachers/:teacherId/load')
+  @RequirePermission(PermissionResource.SUBJECTS, PermissionType.WRITE)
+  @ApiOperation({ summary: "Set a teacher's own load range or accept an overload (advisory, never blocks)" })
+  async updateTeacherLoad(
+    @Param('schoolId') schoolId: string,
+    @Param('teacherId') teacherId: string,
+    @Body() dto: TeacherLoadSettingsDto,
+  ) {
+    return ResponseDto.ok(await this.teachingBoard.updateTeacherLoad(schoolId, teacherId, dto), 'Load settings saved');
   }
 
   @Get('subjects/auto-generate/preview')

@@ -13,6 +13,9 @@ export class SchoolSetupProgressDto {
   @ApiProperty({ description: 'At least one teacher exists' })
   hasStaff: boolean;
 
+  @ApiProperty({ description: 'The school has checked its school day (bell times), or already has timetables' })
+  hasSchoolDay: boolean;
+
   @ApiProperty({ description: 'At least one lesson period exists on the timetable' })
   hasTimetable: boolean;
 

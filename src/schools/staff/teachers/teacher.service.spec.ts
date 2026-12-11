@@ -135,18 +135,13 @@ describe('TeacherService', () => {
       staffValidator.validatePhoneUniqueInSchool.mockResolvedValue(undefined);
       idGenerator.generateTeacherId.mockResolvedValue('TE-123');
       idGenerator.generatePublicId.mockResolvedValue('AG-TEST-XYZ789');
-      (prisma.$transaction as jest.Mock).mockImplementation(async (callback: (tx: any) => Promise<any>) => {
-        const mockTx = TestUtils.createMockPrismaService();
-        (mockTx.user.findUnique as jest.Mock).mockResolvedValue(null);
-        (mockTx.user.create as jest.Mock).mockResolvedValue({ id: 'user-1' });
-        (mockTx.teacher.create as jest.Mock).mockResolvedValue({
-          id: 'teacher-1',
-          publicId: 'AG-TEST-XYZ789',
-          school: { id: 'school-1', name: 'Test School' },
-          user: { id: 'user-1' },
-        } as any);
-        return callback(mockTx as any);
-      });
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue(null);
+      (prisma.teacher.create as jest.Mock).mockResolvedValue({
+        id: 'teacher-1',
+        publicId: 'AG-TEST-XYZ789',
+        school: { id: 'school-1', name: 'Test School' },
+        user: { id: 'user-1' },
+      } as any);
       staffRepository.createTeacher.mockResolvedValue({
         id: 'teacher-1',
         ...mockTeacherData,
@@ -157,6 +152,10 @@ describe('TeacherService', () => {
 
       expect(schoolRepository.findById).toHaveBeenCalledWith('school-1');
       expect(staffValidator.validateStaffData).toHaveBeenCalledWith(mockTeacherData);
+      // A new user is created with the teacher, in one write.
+      const created = (prisma.teacher.create as jest.Mock).mock.calls[0][0].data;
+      expect(created.user.create).toMatchObject({ accountStatus: 'SHADOW', role: 'TEACHER' });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(result).toBeDefined();
     });
 

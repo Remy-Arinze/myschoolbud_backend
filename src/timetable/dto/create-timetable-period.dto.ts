@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsNotEmpty, IsOptional, IsEnum, IsArray, ValidateNested } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsEnum, IsArray, ValidateNested, IsBoolean } from 'class-validator';
 import { Type } from 'class-transformer';
 
 // Define enums locally to avoid dependency on Prisma client generation
@@ -21,6 +21,11 @@ export enum PeriodType {
 }
 
 export class CreateTimetablePeriodDto {
+  @ApiProperty({ description: 'Option block (a lesson where each student goes to their own option)', required: false })
+  @IsString()
+  @IsOptional()
+  optionBlockId?: string | null;
+
   @ApiProperty({ description: 'Day of the week', enum: DayOfWeek })
   @IsEnum(DayOfWeek)
   @IsNotEmpty()
@@ -107,6 +112,10 @@ export class CreateMasterScheduleDto {
 }
 
 export class ReplaceTimetablePeriodDto {
+  @IsString()
+  @IsOptional()
+  optionBlockId?: string;
+
   @IsEnum(DayOfWeek)
   @IsNotEmpty()
   dayOfWeek: DayOfWeek;
@@ -165,4 +174,9 @@ export class ReplaceTimetableDto {
   @ValidateNested({ each: true })
   @Type(() => ReplaceTimetablePeriodDto)
   periods: ReplaceTimetablePeriodDto[];
+
+  /** Tell the class's teachers and students what changed (default: yes, while the term is running). */
+  @IsOptional()
+  @IsBoolean()
+  notify?: boolean;
 }
