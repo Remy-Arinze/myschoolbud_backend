@@ -221,9 +221,10 @@ export class EmailService {
     value: MailPayload['to'] | MailPayload['replyTo'],
   ): string[] {
     if (!value) return [];
-    const list = Array.isArray(value) ? value : [value];
+    // Entries can be strings, address objects or nested lists, so flatten first
+    const list = (Array.isArray(value) ? value : [value]).flat(2) as unknown[];
     return list
-      .map((item) => (typeof item === 'string' ? item : item.address))
+      .map((item) => (typeof item === 'string' ? item : (item as { address?: string } | null)?.address))
       .filter((addr): addr is string => Boolean(addr));
   }
 
