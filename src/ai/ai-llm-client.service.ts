@@ -84,7 +84,7 @@ export class AiLlmClientService {
         baseURL: openrouterBaseUrl,
         defaultHeaders: {
           'HTTP-Referer': appUrl,
-          'X-Title': 'Myschoolbud Education Platform',
+          'X-Title': 'Schoolbud Education Platform',
         },
       });
       this.model = customModel || 'openai/gpt-4o-mini';

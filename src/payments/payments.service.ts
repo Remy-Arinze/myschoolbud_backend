@@ -6,8 +6,27 @@ import { SubscriptionTier } from '../subscriptions/dto/subscription.dto';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { SubscriptionBillingService } from '../subscriptions/subscription-billing.service';
 import { SubscriptionAuditService } from '../subscriptions/subscription-audit.service';
-import { addPaidPeriod } from '../subscriptions/subscription-dev.config';
+import {
+  addPaidPeriod,
+  getSubscriptionGraceMs,
+  getSubscriptionPeriodMs,
+  isFastSubscriptionMode,
+} from '../subscriptions/subscription-dev.config';
+import { SchoolBillingPhase } from '@prisma/client';
+import { NotificationService } from '../notification/notification.service';
+import { EmailService } from '../email/email.service';
 import * as crypto from 'crypto';
+
+const EMPTY_CARD = {
+  cardAuthorizationCode: null,
+  cardEmail: null,
+  cardLast4: null,
+  cardBrand: null,
+  cardBank: null,
+  cardExpMonth: null,
+  cardExpYear: null,
+  cardSavedAt: null,
+};
 
 export interface InitializePaymentOptions {
   email: string;
@@ -18,6 +37,10 @@ export interface InitializePaymentOptions {
   isYearly: boolean;
   callbackUrl?: string;
   metadata?: Record<string, any>;
+  /** What the payment buys; see quoteCheckout. */
+  mode?: 'NEW' | 'RENEW' | 'UPGRADE';
+  /** Keep the card and charge it when the period ends (ticked by default at checkout) */
+  autoRenew?: boolean;
 }
 
 export interface PaymentResponse {
@@ -78,6 +101,8 @@ export class PaymentsService {
     private readonly metricsService: MetricsService,
     private readonly audit: SubscriptionAuditService,
     private readonly events: EventEmitter2,
+    private readonly notifications: NotificationService,
+    private readonly email: EmailService,
   ) {
     this.secretKey = this.configService.get<string>('PAYSTACK_SECRET_KEY') || null;
 
@@ -102,6 +127,62 @@ export class PaymentsService {
     return this.pricing[tier] || { monthly: 0, yearly: 0 };
   }
 
+  /** Price of a plan as the Plans page sets it; the built-in table only when the plan has none. */
+  async getPlanPrice(tier: SubscriptionTier, isYearly: boolean): Promise<number> {
+    const plan = await this.prisma.subscriptionPlan.findFirst({
+      where: { tierCode: tier as any }, orderBy: { isPublic: 'desc' },
+      select: { monthlyPrice: true, yearlyPrice: true },
+    });
+    const fromPlan = plan ? Number(isYearly ? plan.yearlyPrice : plan.monthlyPrice) : 0;
+    if (fromPlan > 0) return Math.round(fromPlan);
+    const fallback = this.getPricing(tier);
+    return isYearly ? fallback.yearly : fallback.monthly;
+  }
+
+  /**
+   * What a checkout costs and what it buys.
+   * - NEW: no paid time left; a full period from today.
+   * - RENEW: same plan with time left; a full period added after the current end (no discount).
+   * - UPGRADE: a higher plan with time left; unused time on the old plan comes off the price
+   *   and the new period starts today.
+   * Moving to a lower paid plan mid-period is refused: it takes effect at renewal instead.
+   */
+  async quoteCheckout(
+    schoolId: string,
+    tier: SubscriptionTier,
+    isYearly: boolean,
+  ): Promise<{ amount: number; mode: 'NEW' | 'RENEW' | 'UPGRADE'; fullPrice: number }> {
+    const fullPrice = await this.getPlanPrice(tier, isYearly);
+    const sub = await this.prisma.subscription.findUnique({ where: { schoolId } });
+    const hasTimeLeft = !!sub?.endDate && sub.endDate.getTime() > Date.now() && sub.tier !== SubscriptionTier.FREE;
+    if (!sub || !hasTimeLeft) return { amount: fullPrice, mode: 'NEW', fullPrice };
+    if (sub.tier === tier) return { amount: fullPrice, mode: 'RENEW', fullPrice };
+
+    const order: Record<string, number> = { FREE: 0, PRO: 1, PRO_PLUS: 2, CUSTOM: 3 };
+    if ((order[tier] ?? 0) < (order[sub.tier] ?? 0)) {
+      throw new BadRequestException(
+        'You can move to a smaller plan when this one ends. Until then you keep everything you paid for.',
+      );
+    }
+    const unused = await this.unusedCredit(sub);
+    // Paystack's smallest charge is ₦100
+    return { amount: Math.max(100, Math.floor(fullPrice - unused)), mode: 'UPGRADE', fullPrice };
+  }
+
+  /** Value of the time left on the current paid period, from what was last paid for it. */
+  private async unusedCredit(sub: { id: string; endDate: Date | null }): Promise<number> {
+    if (!sub.endDate) return 0;
+    const lastPayment = await this.prisma.subscriptionPayment.findFirst({
+      where: { subscriptionId: sub.id, status: 'SUCCESS', paidAt: { not: null } },
+      orderBy: { paidAt: 'desc' },
+    });
+    if (!lastPayment?.paidAt) return 0;
+    const total = sub.endDate.getTime() - lastPayment.paidAt.getTime();
+    const left = sub.endDate.getTime() - Date.now();
+    if (total <= 0 || left <= 0) return 0;
+    return (Number(lastPayment.amount) * Math.min(left, total)) / total;
+  }
+
   /**
    * Initialize a subscription payment
    */
@@ -111,16 +192,14 @@ export class PaymentsService {
     }
 
     const { email, amount, schoolId, subscriptionId, tier, isYearly, metadata } = options;
+    const mode = options.mode ?? 'NEW';
 
     // Generate unique reference
     const reference = `agora_sub_${schoolId.slice(-6)}_${Date.now()}_${Math.random().toString(36).slice(-4)}`;
 
-    // Look for a Paystack plan code
-    const plan = (await this.prisma.subscriptionPlan.findFirst({
-      where: { tierCode: tier as any },
-    })) as any;
-
-    const planCode = isYearly ? plan?.paystackYearlyPlanCode : plan?.paystackMonthlyPlanCode;
+    // Renewals are charged from the saved card by runAutoRenewals, never by Paystack plans:
+    // our prices, upgrades and grace rules then stay in one place.
+    const autoRenew = options.autoRenew !== false;
 
     // Amount in kobo (Paystack expects kobo)
     const amountInKobo = amount * 100;
@@ -128,8 +207,7 @@ export class PaymentsService {
     try {
       const payload: any = {
         email,
-        amount: planCode ? undefined : amountInKobo, // Paystack uses plan amount if plan is provided
-        plan: planCode || undefined,
+        amount: amountInKobo,
         reference,
         currency: 'NGN',
         callback_url: options.callbackUrl || `${this.configService.get('APP_URL')}/payment/callback`,
@@ -138,7 +216,7 @@ export class PaymentsService {
           subscriptionId,
           tier,
           isYearly,
-          isRecurring: !!planCode,
+          autoRenew,
           custom_fields: [
             { display_name: 'School ID', variable_name: 'school_id', value: schoolId },
             {
@@ -177,14 +255,14 @@ export class PaymentsService {
           reference,
           type: 'INITIAL',
           provider: 'PAYSTACK',
-          metadata: { tier, isYearly, planCode },
+          metadata: { tier, isYearly, mode, autoRenew },
         },
       });
 
       await this.audit.logChange({
         schoolId,
         action: 'PAYMENT_INITIALIZED',
-        payload: { reference, tier, isYearly, planCode },
+        payload: { reference, tier, isYearly, mode, autoRenew },
       });
 
       return {
@@ -249,43 +327,295 @@ export class PaymentsService {
     }
   }
 
+  // ── Auto-renew ─────────────────────────────────────────────────────────────
+
+  /** How long before the period ends the "we'll charge your card" reminder goes out. */
+  private reminderLeadMs(): number {
+    return isFastSubscriptionMode() ? Math.min(getSubscriptionPeriodMs() / 4, 2 * 3_600_000) : 3 * 86_400_000;
+  }
+
+  /** Gap between charge attempts on a card that failed. Grace time leaves room for a few. */
+  private retryGapMs(): number {
+    return isFastSubscriptionMode() ? Math.max(60_000, getSubscriptionGraceMs() / 4) : 86_400_000;
+  }
+
+  /** Attempts on one ended period before we stop and leave it to the school. */
+  static readonly MAX_AUTO_CHARGE_ATTEMPTS = 4;
+
   /**
-   * Calculate prorated amount for upgrades
+   * Runs with the billing lifecycle: reminds schools a charge is coming, then charges
+   * the saved card of every auto-renewing plan that has ended. A failed card is retried
+   * during grace time; the lifecycle pauses the school as usual if none succeed.
    */
-  async calculateProratedAmount(schoolId: string, newTier: SubscriptionTier, isYearly: boolean): Promise<number> {
-    const sub = await this.prisma.subscription.findUnique({
-      where: { schoolId },
-    });
+  async runAutoRenewals(now = new Date()): Promise<{ reminded: number; charged: number; failed: number }> {
+    const result = { reminded: 0, charged: 0, failed: 0 };
+    if (!this.secretKey) return result;
+    const base = {
+      autoRenew: true,
+      cardAuthorizationCode: { not: null },
+      tier: { not: SubscriptionTier.FREE as any },
+    };
 
-    const newPricing = this.getPricing(newTier);
-    const newAmount = isYearly ? newPricing.yearly : newPricing.monthly;
+    const [toRemind, toCharge] = await Promise.all([
+      this.prisma.subscription.findMany({
+        where: { ...base, endDate: { gt: now, lte: new Date(now.getTime() + this.reminderLeadMs()) } },
+        include: { school: { select: { name: true } } },
+      }),
+      this.prisma.subscription.findMany({
+        where: {
+          ...base,
+          endDate: { lte: now },
+          billingPhase: { not: SchoolBillingPhase.ADMIN_ACTION_REQUIRED },
+          autoChargeFailures: { lt: PaymentsService.MAX_AUTO_CHARGE_ATTEMPTS },
+          OR: [{ lastAutoChargeAt: null }, { lastAutoChargeAt: { lte: new Date(now.getTime() - this.retryGapMs()) } }],
+        },
+        include: { school: { select: { name: true } } },
+      }),
+    ]);
 
-    if (!sub || !sub.endDate || sub.endDate.getTime() <= Date.now() || sub.tier === SubscriptionTier.FREE) {
-      return newAmount;
+    for (const sub of toRemind) {
+      if (sub.renewalReminderFor?.getTime() === sub.endDate!.getTime()) continue;
+      await this.prisma.subscription.update({ where: { id: sub.id }, data: { renewalReminderFor: sub.endDate } });
+      await this.sendChargeReminder(sub, sub.school.name);
+      result.reminded++;
     }
 
-    const now = new Date();
-    const endDate = new Date(sub.endDate);
-    const lastReset = sub.startDate > now ? sub.startDate : now; // Simple approximation
-    
-    // Find the last successful payment to determine the billing cycle length
-    const lastPayment = await this.prisma.subscriptionPayment.findFirst({
-      where: { subscriptionId: sub.id, status: 'SUCCESS' },
-      orderBy: { createdAt: 'desc' },
+    for (const sub of toCharge) {
+      const ok = await this.chargeSavedCard(sub, sub.school.name, now);
+      if (ok === true) result.charged++;
+      else if (ok === false) result.failed++;
+    }
+    if (result.reminded || result.charged || result.failed) {
+      this.logger.log(`Auto-renew: ${result.reminded} reminded, ${result.charged} charged, ${result.failed} failed`);
+    }
+    return result;
+  }
+
+  /** true = paid, false = declined, null = still pending (the webhook finishes it). */
+  private async chargeSavedCard(sub: any, schoolName: string, now: Date): Promise<boolean | null> {
+    const isYearly = !!sub.billingYearly;
+    const amount = await this.getPlanPrice(sub.tier, isYearly);
+    const reference = `msb_renew_${sub.schoolId.slice(-6)}_${now.getTime()}_${Math.random().toString(36).slice(-4)}`;
+    // Claim the attempt first so an overlapping run can't charge twice
+    const claimed = await this.prisma.subscription.updateMany({
+      where: { id: sub.id, lastAutoChargeAt: sub.lastAutoChargeAt },
+      data: { lastAutoChargeAt: now },
+    });
+    if (claimed.count === 0) return null;
+
+    await this.prisma.subscriptionPayment.create({
+      data: {
+        subscriptionId: sub.id,
+        amount,
+        currency: 'NGN',
+        status: 'PENDING',
+        reference,
+        type: 'RECURRING',
+        provider: 'PAYSTACK',
+        metadata: { tier: sub.tier, isYearly, mode: 'RENEW', autoRenew: true, automatic: true },
+      },
     });
 
-    if (!lastPayment) return newAmount;
+    let data: any = null;
+    try {
+      const res = await fetch(`${this.baseUrl}/transaction/charge_authorization`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.secretKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authorization_code: sub.cardAuthorizationCode,
+          email: sub.cardEmail,
+          amount: amount * 100,
+          currency: 'NGN',
+          reference,
+          metadata: { schoolId: sub.schoolId, subscriptionId: sub.id, tier: sub.tier, isYearly, automatic: true },
+        }),
+      });
+      data = await res.json();
+    } catch (e) {
+      // Network trouble: no charge happened that we know of; try again next run
+      this.logger.warn(`Auto-renew charge request failed for ${sub.schoolId}: ${e}`);
+      await this.prisma.subscriptionPayment.update({ where: { reference }, data: { status: 'FAILED' } });
+      return null;
+    }
 
-    const totalPeriodMs = endDate.getTime() - lastPayment.paidAt!.getTime();
-    const remainingMs = endDate.getTime() - now.getTime();
-    
-    if (remainingMs <= 0 || totalPeriodMs <= 0) return newAmount;
+    const status = data?.data?.status;
+    await this.audit.logChange({
+      schoolId: sub.schoolId,
+      action: 'AUTO_RENEW_CHARGE',
+      payload: { reference, amount, status: status ?? 'error', message: data?.data?.gateway_response ?? data?.message },
+    });
 
-    const currentAmount = Number(lastPayment.amount);
-    const unusedCredit = (currentAmount * remainingMs) / totalPeriodMs;
+    if (data?.status && status === 'success') {
+      await this.handleSuccessfulPayment(reference, data.data);
+      return true;
+    }
+    if (data?.status && (status === 'pending' || status === 'processing')) return null;
 
-    // Prorated amount is the new price minus the value of remaining days on old price
-    return Math.max(0, Math.floor(newAmount - unusedCredit));
+    // Declined (or the card needs the owner present, e.g. an OTP): count it and tell the school
+    const failures = sub.autoChargeFailures + 1;
+    await this.prisma.$transaction([
+      this.prisma.subscriptionPayment.update({ where: { reference }, data: { status: 'FAILED' } }),
+      this.prisma.subscription.update({ where: { id: sub.id }, data: { autoChargeFailures: failures } }),
+    ]);
+    await this.sendChargeFailed(sub, schoolName, amount, data?.data?.gateway_response || data?.message, failures);
+    return false;
+  }
+
+  private naira(n: number) {
+    return `₦${Math.round(n).toLocaleString('en-NG')}`;
+  }
+
+  private when(d: Date) {
+    const soon = Math.abs(d.getTime() - Date.now()) < 2 * 86_400_000;
+    return d.toLocaleString('en-GB', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      ...(soon ? { hour: '2-digit', minute: '2-digit' } : {}),
+    });
+  }
+
+  private cardLabel(sub: { cardBrand?: string | null; cardLast4?: string | null }) {
+    return `${sub.cardBrand ? sub.cardBrand.toUpperCase() + ' ' : ''}card ending ${sub.cardLast4 ?? '••••'}`;
+  }
+
+  private async sendChargeReminder(sub: any, schoolName: string) {
+    const amount = await this.getPlanPrice(sub.tier, !!sub.billingYearly);
+    const when = this.when(sub.endDate);
+    const body = `We'll charge ${this.naira(amount)} to your ${this.cardLabel(sub)} on ${when} to renew your plan.`;
+    await this.notifications
+      .notifySchoolAdmins(sub.schoolId, {
+        type: 'SUBSCRIPTION_BILLING_REMINDER',
+        title: 'Subscription',
+        subtitle: 'Renews soon',
+        body,
+        link: '/dashboard/school/subscription',
+        metadata: { kind: 'UPCOMING_CHARGE' },
+      })
+      .catch((e) => this.logger.warn(`Reminder notice failed: ${e}`));
+    if (sub.cardEmail) {
+      await this.email
+        .sendBillingEmail({
+          schoolId: sub.schoolId,
+          schoolName,
+          to: sub.cardEmail,
+          subject: `Your Schoolbud plan renews on ${when}`,
+          heading: 'Your plan renews soon',
+          message: body,
+          rows: [
+            ['Plan', this.planName(sub.tier, !!sub.billingYearly)],
+            ['Amount', this.naira(amount)],
+            ['Card', this.cardLabel(sub)],
+            ['Charge date', when],
+          ],
+          note: 'Nothing to do if this is right. To stop it, turn off auto-renew on the Plan & billing page before then.',
+        })
+        .catch((e) => this.logger.warn(`Reminder email failed: ${e}`));
+    }
+  }
+
+  private async sendChargeFailed(sub: any, schoolName: string, amount: number, reason: string | undefined, failures: number) {
+    const lastTry = failures >= PaymentsService.MAX_AUTO_CHARGE_ATTEMPTS;
+    const body = lastTry
+      ? `We couldn't charge your ${this.cardLabel(sub)} for your plan, and won't try again. Renew on the Plan & billing page to avoid a pause.`
+      : `We couldn't charge your ${this.cardLabel(sub)} for your plan${reason ? ` (${reason})` : ''}. We'll try again, or you can renew now with another card.`;
+    await this.notifications
+      .notifySchoolAdmins(sub.schoolId, {
+        type: 'SUBSCRIPTION_BILLING_REMINDER',
+        title: 'Subscription',
+        subtitle: 'Payment failed',
+        body,
+        link: '/dashboard/school/subscription',
+        metadata: { kind: 'CHARGE_FAILED' },
+      })
+      .catch((e) => this.logger.warn(`Failed-charge notice failed: ${e}`));
+    if (sub.cardEmail) {
+      await this.email
+        .sendBillingEmail({
+          schoolId: sub.schoolId,
+          schoolName,
+          to: sub.cardEmail,
+          subject: "We couldn't renew your Schoolbud plan",
+          heading: "Your card wasn't charged",
+          message: body,
+          rows: [
+            ['Amount', this.naira(amount)],
+            ['Card', this.cardLabel(sub)],
+          ],
+          note: 'Everything keeps working during your grace time.',
+          tone: 'warning',
+        })
+        .catch((e) => this.logger.warn(`Failed-charge email failed: ${e}`));
+    }
+  }
+
+  private planName(tier: string, isYearly: boolean) {
+    const name = tier === 'PRO_PLUS' ? 'Pro+' : tier === 'PRO' ? 'Pro' : tier;
+    return `${name}, ${isYearly ? 'yearly' : 'monthly'}`;
+  }
+
+  private async sendReceipt(r: {
+    schoolId: string;
+    to?: string | null;
+    amount: number;
+    tier: string;
+    endDate: Date;
+    automatic: boolean;
+    autoRenew: boolean;
+    last4?: string | null;
+  }) {
+    if (!r.to) return;
+    try {
+      const school = await this.prisma.school.findUnique({ where: { id: r.schoolId }, select: { name: true } });
+      const schoolName = school?.name ?? 'Your school';
+      await this.email.sendBillingEmail({
+        schoolId: r.schoolId,
+        schoolName,
+        to: r.to,
+        subject: `Receipt: ${this.naira(r.amount)} for Schoolbud`,
+        heading: 'Payment received',
+        message: r.automatic
+          ? `We renewed your plan with your card ending ${r.last4 ?? '••••'}. Thank you.`
+          : 'Thank you. Your plan is active.',
+        rows: [
+          ['Plan', r.tier === 'PRO_PLUS' ? 'Pro+' : r.tier === 'PRO' ? 'Pro' : r.tier],
+          ['Amount', this.naira(r.amount)],
+          ['Paid until', this.when(r.endDate)],
+          ['Auto-renew', r.autoRenew ? `On${r.last4 ? `, card ending ${r.last4}` : ''}` : 'Off'],
+        ],
+        tone: 'success',
+      });
+    } catch (e) {
+      this.logger.warn(`Receipt email failed: ${e}`);
+    }
+  }
+
+  /** Turn auto-renew on or off. On needs a saved card, which comes from paying once by card. */
+  async setAutoRenew(schoolId: string, enabled: boolean, actorUserId?: string) {
+    const sub = await this.prisma.subscription.findUnique({ where: { schoolId } });
+    if (!sub) throw new BadRequestException('No plan found');
+    if (enabled && !sub.cardAuthorizationCode) {
+      throw new BadRequestException('Pay once by card with "Renew automatically" ticked to turn this on.');
+    }
+    await this.prisma.subscription.update({
+      where: { schoolId },
+      data: { autoRenew: enabled, isRecurring: enabled, ...(enabled ? { autoChargeFailures: 0 } : {}) },
+    });
+    await this.audit.logChange({ schoolId, action: enabled ? 'AUTO_RENEW_ON' : 'AUTO_RENEW_OFF', payload: { actorUserId } });
+    return { autoRenew: enabled };
+  }
+
+  /** Forget the saved card (and stop auto-renew). */
+  async removeCard(schoolId: string, actorUserId?: string) {
+    const sub = await this.prisma.subscription.findUnique({ where: { schoolId } });
+    if (!sub) throw new BadRequestException('No plan found');
+    if (sub.cardAuthorizationCode) await this.deactivateCard(sub.cardAuthorizationCode);
+    await this.prisma.subscription.update({
+      where: { schoolId },
+      data: { autoRenew: false, isRecurring: false, ...EMPTY_CARD },
+    });
+    await this.audit.logChange({ schoolId, action: 'CARD_REMOVED', payload: { actorUserId } });
+    return { removed: true };
   }
 
   /**
@@ -327,7 +657,15 @@ export class PaymentsService {
       return;
     }
 
-    const metadata = payment.metadata as { tier: SubscriptionTier; isYearly: boolean; planCode?: string; isRecurring?: boolean } | null;
+    const metadata = payment.metadata as {
+      tier: SubscriptionTier;
+      isYearly: boolean;
+      planCode?: string;
+      isRecurring?: boolean;
+      mode?: 'NEW' | 'RENEW' | 'UPGRADE';
+      autoRenew?: boolean;
+      automatic?: boolean;
+    } | null;
     if (!metadata) {
       this.logger.error(`Payment metadata missing: ${reference}`);
       return;
@@ -351,8 +689,12 @@ export class PaymentsService {
     // Calculate new end date (1 month / 1 year, or the fast-mode day/week period)
     const now = new Date();
     const currentEnd = payment.subscription.endDate;
-    const base =
-      currentEnd && currentEnd.getTime() > now.getTime() ? new Date(currentEnd) : now;
+    const extendsCurrent =
+      metadata.mode !== 'UPGRADE' &&
+      payment.subscription.tier === metadata.tier &&
+      !!currentEnd &&
+      currentEnd.getTime() > now.getTime();
+    const base = extendsCurrent ? new Date(currentEnd!) : now;
     const endDate = addPaidPeriod(base, metadata.isYearly);
 
     const limits =
@@ -368,10 +710,8 @@ export class PaymentsService {
       newAiCredits = limits.aiCredits + rolloverCredits;
     }
 
-    // Extract Paystack recurring info if available
-    const subscriptionCode = paystackData?.subscription?.subscription_code || paystackData?.plan?.subscription_code;
-    const emailToken = paystackData?.authorization?.email_token;
     const customerId = paystackData?.customer?.customer_code;
+    const card = this.cardUpdate(metadata.autoRenew, paystackData, sub);
 
     // Atomically update the subscription
     await this.subscriptionBillingService.onSuccessfulPaidRenewal(payment.subscription.schoolId, {
@@ -384,10 +724,11 @@ export class PaymentsService {
       aiCredits: newAiCredits,
       aiCreditsUsed: 0,
       lastCreditReset: new Date(),
-      paystackSubscriptionCode: subscriptionCode || undefined,
-      paystackEmailToken: emailToken || undefined,
       paystackCustomerId: customerId || undefined,
-      isRecurring: !!metadata.planCode,
+      billingYearly: !!metadata.isYearly,
+      lastAutoChargeAt: null,
+      autoChargeFailures: 0,
+      ...card,
     });
 
     // Record idempotency
@@ -404,7 +745,79 @@ export class PaymentsService {
       metadata.tier
     );
 
-    this.logger.log(`Subscription processed successfully: ${payment.subscription.schoolId} -> ${metadata.tier} (Recurring: ${!!metadata.planCode})`);
+    this.logger.log(
+      `Subscription processed successfully: ${payment.subscription.schoolId} -> ${metadata.tier} (auto-renew: ${card.autoRenew ?? sub.autoRenew})`,
+    );
+
+    await this.sendReceipt({
+      schoolId: payment.subscription.schoolId,
+      to: paystackData?.customer?.email || sub.cardEmail,
+      amount: Number(payment.amount),
+      tier: metadata.tier,
+      endDate,
+      automatic: !!metadata.automatic,
+      autoRenew: card.autoRenew ?? sub.autoRenew,
+      last4: card.cardLast4 ?? sub.cardLast4,
+    });
+  }
+
+  /**
+   * What a successful payment does to the saved card.
+   * - Box ticked and the card is reusable: keep this card (it replaces any older one).
+   * - Box unticked: forget the card and stop auto-renew; that was the school's choice.
+   * - Ticked but not reusable (a bank transfer, some cards): leave things as they were.
+   */
+  private cardUpdate(
+    autoRenewChosen: boolean | undefined,
+    paystackData: any,
+    sub: { cardAuthorizationCode: string | null },
+  ): Partial<{
+    autoRenew: boolean;
+    isRecurring: boolean;
+    cardAuthorizationCode: string | null;
+    cardEmail: string | null;
+    cardLast4: string | null;
+    cardBrand: string | null;
+    cardBank: string | null;
+    cardExpMonth: string | null;
+    cardExpYear: string | null;
+    cardSavedAt: Date | null;
+  }> {
+    if (autoRenewChosen === false) {
+      if (sub.cardAuthorizationCode) void this.deactivateCard(sub.cardAuthorizationCode);
+      return { autoRenew: false, isRecurring: false, ...EMPTY_CARD };
+    }
+    const auth = paystackData?.authorization;
+    if (!auth?.reusable || !auth?.authorization_code || auth.channel !== 'card') return {};
+    if (sub.cardAuthorizationCode && sub.cardAuthorizationCode !== auth.authorization_code) {
+      void this.deactivateCard(sub.cardAuthorizationCode);
+    }
+    return {
+      autoRenew: true,
+      isRecurring: true,
+      cardAuthorizationCode: auth.authorization_code,
+      cardEmail: paystackData?.customer?.email ?? null,
+      cardLast4: auth.last4 ?? null,
+      cardBrand: auth.card_type ? String(auth.card_type).trim() : auth.brand ?? null,
+      cardBank: auth.bank ?? null,
+      cardExpMonth: auth.exp_month ?? null,
+      cardExpYear: auth.exp_year ?? null,
+      cardSavedAt: new Date(),
+    };
+  }
+
+  /** Tell Paystack a saved card may no longer be charged. Best effort: we forget it either way. */
+  private async deactivateCard(authorizationCode: string): Promise<void> {
+    if (!this.secretKey) return;
+    try {
+      await fetch(`${this.baseUrl}/customer/deactivate_authorization`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.secretKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ authorization_code: authorizationCode }),
+      });
+    } catch (e) {
+      this.logger.warn(`Could not deactivate a saved card on Paystack: ${e}`);
+    }
   }
 
   /**

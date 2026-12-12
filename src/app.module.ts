@@ -27,6 +27,7 @@ import { TimetableModule } from './timetable/timetable.module';
 import { ExamTimetableModule } from './exam-timetable/exam-timetable.module';
 import { EventsModule } from './events/events.module';
 import { GradesModule } from './grades/grades.module';
+import { ResultsModule } from './results/results.module';
 import { GoogleCalendarModule } from './integrations/google-calendar/google-calendar.module';
 import { CloudinaryModule } from './storage/cloudinary/cloudinary.module';
 import { PublicModule } from './public/public.module';
@@ -104,6 +105,7 @@ import { BursaryModule } from './bursary/bursary.module';
     ExamTimetableModule,
     EventsModule,
     GradesModule,
+    ResultsModule,
     GoogleCalendarModule,
     CloudinaryModule,
     PublicModule,

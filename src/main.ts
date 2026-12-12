@@ -117,7 +117,7 @@ async function bootstrap() {
   // Swagger/OpenAPI configuration - ONLY enabled in non-production environments
   if (!isProduction) {
     const config = new DocumentBuilder()
-      .setTitle('Myschoolbud API')
+      .setTitle('Schoolbud API')
       .setDescription('Multi-Tenant Digital Education Identity Platform - Chain-of-Trust Registry')
       .setVersion('1.0.0')
       .addBearerAuth(

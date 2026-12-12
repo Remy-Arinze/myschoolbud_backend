@@ -1,25 +1,25 @@
 model Teacher {
-  id               String   @id @default(cuid())
-  teacherId        String   @unique
-  publicId         String   @unique // Format: AG-{schoolname}-{short alphanumeric}
-  firstName        String
-  lastName         String
-  phone            String
-  email            String?
-  employeeId       String?
-  subject          String?
-  profileImage     String? // Cloudinary URL for teacher profile image
-  maxPeriodsPerWeek Int? // Own weekly cap (part-time, HOD); null = the school's default
-  minPeriodsPerWeek Int? // Own weekly minimum; null = the school's default
-  loadNote          String? // Why their range differs ("Vice principal", "Part-time")
+  id                   String   @id @default(cuid())
+  teacherId            String   @unique
+  publicId             String   @unique // Format: AG-{schoolname}-{short alphanumeric}
+  firstName            String
+  lastName             String
+  phone                String
+  email                String?
+  employeeId           String?
+  subject              String?
+  profileImage         String? // Cloudinary URL for teacher profile image
+  maxPeriodsPerWeek    Int? // Own weekly cap (part-time, HOD); null = the school's default
+  minPeriodsPerWeek    Int? // Own weekly minimum; null = the school's default
+  loadNote             String? // Why their range differs ("Vice principal", "Part-time")
   overloadApprovedUpTo Int? // An admin accepted a load above the max, up to this many lessons
-  overloadReason    String? // Why that overload was accepted
-  schoolType       String? // "PRIMARY", "SECONDARY", "TERTIARY" - scopes teacher to a specific school type
-  isTemporary      Boolean  @default(false)
+  overloadReason       String? // Why that overload was accepted
+  schoolType           String? // "PRIMARY", "SECONDARY", "TERTIARY" - scopes teacher to a specific school type
+  isTemporary          Boolean  @default(false)
   /// Subscription downgrade — blocks write-heavy flows until renewal or headcount fixed.
-  billingSuspended Boolean  @default(false)
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  billingSuspended     Boolean  @default(false)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
 
   userId   String
   user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)

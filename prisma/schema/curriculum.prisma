@@ -32,7 +32,8 @@ enum WeekStatus {
 }
 
 model Subject {
-  id              String   @id @default(cuid())
+  resultSheets    ResultSheet[]
+  id              String        @id @default(cuid())
   name            String // e.g., "Mathematics", "English Language"
   code            String? // e.g., "MATH", "ENG"
   schoolId        String
@@ -40,12 +41,12 @@ model Subject {
   classLevelId    String? // For SECONDARY: link to ClassLevel (JSS vs SSS distinction)
   levelStream     String? // For SECONDARY: "JUNIOR", "SENIOR", or "ALL" (General)
   agoraSubjectId  String? // Link to global AgoraSubject bank for curriculum discovery
-  isAgoraStandard Boolean  @default(false)
+  isAgoraStandard Boolean       @default(false)
   category        String? // "CORE", "ELECTIVE", etc. copied from AgoraSubject
   description     String?
-  isActive        Boolean  @default(true)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  isActive        Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
 
   school              School               @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   classLevel          ClassLevel?          @relation(fields: [classLevelId], references: [id], onDelete: SetNull)
@@ -60,9 +61,10 @@ model Subject {
   assessments         Assessment[]
   examTimetableSlots  ExamTimetableSlot[]
 
-  planEntries SubjectPlanEntry[]
-  studentChoices StudentSubjectChoice[]
+  planEntries        SubjectPlanEntry[]
+  studentChoices     StudentSubjectChoice[]
   optionBlockOptions OptionBlockOption[]
+
   @@unique([schoolId, code, schoolType])
   @@index([schoolId])
   @@index([schoolType])
@@ -72,31 +74,31 @@ model Subject {
 }
 
 model TimetablePeriod {
-  id         String     @id @default(cuid())
-  dayOfWeek  DayOfWeek
-  startTime  String // e.g., "08:00" (HH:mm format)
-  endTime    String // e.g., "09:00" (HH:mm format)
-  type       PeriodType @default(LESSON)
-  subjectId  String? // For PRIMARY/SECONDARY schools
-  courseId   String? // For TERTIARY schools (references Class model)
-  teacherId  String?
-  roomId     String?
-  classId    String? // Direct assignment to Class (for PRIMARY/SECONDARY)
-  classArmId String? // Assignment to ClassArm (optional, for sections)
+  id            String     @id @default(cuid())
+  dayOfWeek     DayOfWeek
+  startTime     String // e.g., "08:00" (HH:mm format)
+  endTime       String // e.g., "09:00" (HH:mm format)
+  type          PeriodType @default(LESSON)
+  subjectId     String? // For PRIMARY/SECONDARY schools
+  courseId      String? // For TERTIARY schools (references Class model)
+  teacherId     String?
+  roomId        String?
+  classId       String? // Direct assignment to Class (for PRIMARY/SECONDARY)
+  classArmId    String? // Assignment to ClassArm (optional, for sections)
   /// An option block lesson: every arm of the level has it at this time; each student goes to their own option
   optionBlockId String?
-  termId     String
-  createdAt  DateTime   @default(now())
-  updatedAt  DateTime   @updatedAt
+  termId        String
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
 
-  subject  Subject?  @relation(fields: [subjectId], references: [id], onDelete: SetNull)
-  course   Class?    @relation("TimetableCourse", fields: [courseId], references: [id], onDelete: SetNull)
-  class    Class?    @relation("TimetableClass", fields: [classId], references: [id], onDelete: Cascade)
-  teacher  Teacher?  @relation(fields: [teacherId], references: [id], onDelete: SetNull)
-  room     Room?     @relation(fields: [roomId], references: [id], onDelete: SetNull)
-  classArm ClassArm? @relation(fields: [classArmId], references: [id], onDelete: Cascade)
+  subject     Subject?     @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  course      Class?       @relation("TimetableCourse", fields: [courseId], references: [id], onDelete: SetNull)
+  class       Class?       @relation("TimetableClass", fields: [classId], references: [id], onDelete: Cascade)
+  teacher     Teacher?     @relation(fields: [teacherId], references: [id], onDelete: SetNull)
+  room        Room?        @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  classArm    ClassArm?    @relation(fields: [classArmId], references: [id], onDelete: Cascade)
   optionBlock OptionBlock? @relation(fields: [optionBlockId], references: [id], onDelete: SetNull)
-  term     Term      @relation(fields: [termId], references: [id], onDelete: Cascade)
+  term        Term         @relation(fields: [termId], references: [id], onDelete: Cascade)
 
   @@unique([termId, classId, dayOfWeek, startTime])
   @@unique([termId, classArmId, dayOfWeek, startTime])
@@ -112,26 +114,26 @@ model TimetablePeriod {
 }
 
 model AgoraSubject {
-  id           String   @id @default(cuid())
-  name         String // "English Language", "Mathematics"
-  code         String   @unique // "ENG", "MTH", "BSC"
-  category     String? // "CORE", "ELECTIVE", "VOCATIONAL"
-  schoolTypes  String[] // ["PRIMARY"], ["PRIMARY", "SECONDARY"], etc.
+  id             String   @id @default(cuid())
+  name           String // "English Language", "Mathematics"
+  code           String   @unique // "ENG", "MTH", "BSC"
+  category       String? // "CORE", "ELECTIVE", "VOCATIONAL"
+  schoolTypes    String[] // ["PRIMARY"], ["PRIMARY", "SECONDARY"], etc.
   /// PRIMARY | JUNIOR | SENIOR — JSS vs SS (and primary) within a school type
-  levelStreams String[] @default([])
+  levelStreams   String[] @default([])
   /// CORE | SCIENCE | HUMANITIES | BUSINESS | TRADE | LANGUAGE | FAITH | ARTS — how the subject is grouped on screens
-  field        String?
+  field          String?
   /// CURRENT = in the national template; LEGACY = older curriculum, still offered for classes that follow it
-  edition      String   @default("CURRENT")
+  edition        String   @default("CURRENT")
   /// For a LEGACY subject: the code of the subject that replaced it (Basic Science -> Intermediate Science)
   replacedByCode String?
   /// Where the national template places it: [{ stream: PRIMARY|JUNIOR|SENIOR, kind: COMPULSORY|ELECTIVE|TRADE|FAITH|LANGUAGE|OPTIONAL, periods: number }]
   /// Schools start from this and change anything; nothing reads it after a school's own plan exists.
-  offerings    Json?
-  description  String?
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  offerings      Json?
+  description    String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   curriculumTemplates    AgoraCurriculumTemplate[]
   agoraCurriculumSources AgoraCurriculumSource[]

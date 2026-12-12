@@ -162,7 +162,7 @@ export class FeeOnlineService {
       subject: `${code} is your code to change the fee payout account`,
       heading: code,
       greeting: `Hello ${user.firstName ?? ''},`.replace(' ,', ','),
-      message: `Use this code to confirm where online fee payments should be paid. It expires in ${CODE_TTL_MS / 60_000} minutes.\nIf you didn't ask for this, don't share the code. Someone may be using your Myschoolbud login: change your password.`,
+      message: `Use this code to confirm where online fee payments should be paid. It expires in ${CODE_TTL_MS / 60_000} minutes.\nIf you didn't ask for this, don't share the code. Someone may be using your Schoolbud login: change your password.`,
       rows: [
         ['Bank', change.bankName ?? '—'],
         ['Account name', accountName],
@@ -297,7 +297,7 @@ export class FeeOnlineService {
       settlement_bank: change.bankCode,
       account_number: change.accountNumber,
       percentage_charge: 0,
-      description: `Myschoolbud school fees · ${schoolId}`,
+      description: `Schoolbud school fees · ${schoolId}`,
     };
     let sub: { subaccount_code: string };
     try {

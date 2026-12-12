@@ -92,6 +92,18 @@ export class SubscriptionBillingService implements OnModuleInit {
       paystackEmailToken?: string;
       paystackCustomerId?: string;
       isRecurring?: boolean;
+      billingYearly?: boolean;
+      lastAutoChargeAt?: Date | null;
+      autoChargeFailures?: number;
+      autoRenew?: boolean;
+      cardAuthorizationCode?: string | null;
+      cardEmail?: string | null;
+      cardLast4?: string | null;
+      cardBrand?: string | null;
+      cardBank?: string | null;
+      cardExpMonth?: string | null;
+      cardExpYear?: string | null;
+      cardSavedAt?: Date | null;
     },
     actorUserId?: string,
   ): Promise<void> {
@@ -167,13 +179,19 @@ export class SubscriptionBillingService implements OnModuleInit {
 
       if (now.getTime() <= graceEnd.getTime()) {
         const graceDay = calendarDaysAfter(end, now) + 1;
-        await this.prisma.subscription.update({
-          where: { id: sub.id },
-          data: {
-            billingPhase: SchoolBillingPhase.GRACE_PERIOD,
-            gracePeriodEndsAt: graceEnd,
-          },
-        });
+        // Only write when something changed: this runs for every paid school, often
+        if (
+          sub.billingPhase !== SchoolBillingPhase.GRACE_PERIOD ||
+          sub.gracePeriodEndsAt?.getTime() !== graceEnd.getTime()
+        ) {
+          await this.prisma.subscription.update({
+            where: { id: sub.id },
+            data: {
+              billingPhase: SchoolBillingPhase.GRACE_PERIOD,
+              gracePeriodEndsAt: graceEnd,
+            },
+          });
+        }
 
         const shouldRemind =
           getSubscriptionGraceReminderDays().includes(graceDay) &&
@@ -322,23 +340,35 @@ export class SubscriptionBillingService implements OnModuleInit {
     }
 
     const free = this.caps(SubscriptionTier.FREE);
-    const opEnrollments = await this.prisma.enrollment.findMany({
-      where: { schoolId, ...operationalEnrollmentWhere },
-      orderBy: { enrollmentDate: 'desc' },
-      select: {
-        id: true,
-        studentId: true,
-        enrollmentDate: true,
-        student: { select: { firstName: true, lastName: true, publicId: true } },
-      },
-    });
-
-    const teacherCount = await this.prisma.teacher.count({
-      where: { schoolId, billingSuspended: false },
-    });
-    const adminCount = await this.prisma.schoolAdmin.count({
-      where: { schoolId, billingSuspended: false },
-    });
+    const [opEnrollments, teachers, admins] = await Promise.all([
+      this.prisma.enrollment.findMany({
+        where: { schoolId, ...operationalEnrollmentWhere },
+        orderBy: { enrollmentDate: 'desc' },
+        select: {
+          id: true,
+          studentId: true,
+          enrollmentDate: true,
+          classLevel: true,
+          classArm: { select: { name: true, classLevel: { select: { name: true } } } },
+          student: { select: { firstName: true, lastName: true, publicId: true } },
+        },
+      }),
+      // Newest first: the same order executeDowngradeToFree pauses them in
+      this.prisma.teacher.findMany({
+        where: { schoolId, billingSuspended: false },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, firstName: true, lastName: true },
+      }),
+      this.prisma.schoolAdmin.findMany({
+        where: { schoolId, billingSuspended: false },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, firstName: true, lastName: true },
+      }),
+    ]);
+    const teacherCount = teachers.length;
+    const adminCount = admins.length;
+    const pausedTeachers = teachers.slice(0, Math.max(0, teacherCount - free.maxTeachers));
+    const pausedAdmins = admins.slice(0, Math.max(0, adminCount - free.maxAdmins));
 
     return {
       operationalStudentCount: opEnrollments.length,
@@ -355,7 +385,14 @@ export class SubscriptionBillingService implements OnModuleInit {
         name: `${e.student.firstName} ${e.student.lastName}`.trim(),
         publicId: e.student.publicId,
         enrollmentDate: e.enrollmentDate,
+        className: e.classArm
+          ? `${e.classArm.classLevel?.name ?? ''} ${e.classArm.name}`.trim()
+          : e.classLevel || 'No class',
       })),
+      staffToPause: [
+        ...pausedTeachers.map((t) => ({ id: t.id, name: `${t.firstName} ${t.lastName}`.trim(), role: 'Teacher' })),
+        ...pausedAdmins.map((a) => ({ id: a.id, name: `${a.firstName} ${a.lastName}`.trim(), role: 'Admin' })),
+      ],
       requiresStudentPick: opEnrollments.length > free.maxStudents,
       pickExactly: free.maxStudents,
     };
@@ -543,12 +580,17 @@ export class SubscriptionBillingService implements OnModuleInit {
 
     this.notifications.emitSubscriptionBillingReminder({
       schoolId,
-      schoolName: 'Your school',
+      schoolName: await this.schoolName(schoolId),
       kind: 'GRACE_PERIOD',
       graceEndsAt: graceEnd.toISOString(),
       graceDay: 1,
       timestamp: new Date().toISOString(),
     });
+  }
+
+  private async schoolName(schoolId: string): Promise<string> {
+    const school = await this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } });
+    return school?.name ?? 'Your school';
   }
 
   /**
@@ -571,7 +613,7 @@ export class SubscriptionBillingService implements OnModuleInit {
 
     this.notifications.emitSubscriptionBillingReminder({
       schoolId,
-      schoolName: 'Your school',
+      schoolName: await this.schoolName(schoolId),
       kind: 'ADMIN_ACTION_REQUIRED',
       graceEndsAt: new Date().toISOString(),
       graceDay: getSubscriptionGraceDays() + 1,

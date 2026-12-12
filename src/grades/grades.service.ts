@@ -388,9 +388,7 @@ export class GradesService {
       }
     }
 
-    if (dto.isPublished && gradingPolicy.gradeApprovalRequired && !grade.isPublished) {
-      throw new BadRequestException('Grade approval is required before publishing. Contact your administrator.');
-    }
+    // Approval now happens through the results release chain (form teacher checks, principal releases)
 
     // Validate score if provided
     const newScore = dto.score !== undefined ? dto.score : grade.score.toNumber();

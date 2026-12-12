@@ -789,9 +789,11 @@ export class AssessmentsService {
                 const existingGrade = await tx.grade.findFirst({
                     where: {
                         enrollmentId: enrollment.id,
-                        subjectId: assessment.subjectId,
-                        termId: assessment.termId,
-                        assessmentName: assessment.title
+                        OR: [
+                            { assessmentId: assessment.id },
+                            // marks written before grades remembered their assessment
+                            { assessmentId: null, subjectId: assessment.subjectId, termId: assessment.termId, assessmentName: assessment.title },
+                        ],
                     }
                 });
 
@@ -801,7 +803,8 @@ export class AssessmentsService {
                         data: {
                             score: currentTotalScore,
                             remarks: dto.teacherFeedback,
-                            isPublished: true
+                            isPublished: true,
+                            assessmentId: assessment.id,
                         }
                     });
                 } else {
@@ -820,7 +823,8 @@ export class AssessmentsService {
                             term: assessment.term?.name || 'Unknown',
                             academicYear: assessment.academicYear || '',
                             remarks: dto.teacherFeedback,
-                            isPublished: true
+                            isPublished: true,
+                            assessmentId: assessment.id,
                         }
                     });
                 }

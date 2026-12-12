@@ -162,30 +162,30 @@ model FeePocket {
 /// A change to a fee plan's prices: what changed, from when, and who asked and approved.
 /// The plan's price history is this table.
 model FeePriceChange {
-  id                String               @id @default(cuid())
-  schoolId          String
-  pocketId          String
-  effective         FeePriceEffective
-  status            FeePriceChangeStatus
+  id              String               @id @default(cuid())
+  schoolId        String
+  pocketId        String
+  effective       FeePriceEffective
+  status          FeePriceChangeStatus
   /// NEXT_SESSION: applies to the first session starting after this date (the current session's start).
-  afterSessionEnd   DateTime? // applies to the first session that ends after this date (the current session's end)
+  afterSessionEnd DateTime? // applies to the first session that ends after this date (the current session's end)
   /// The cycle whose bills were changed (NOW).
-  cycleId           String?
+  cycleId         String?
   /// Setups before and after (same shape as FeePocket.setup), and the readable per-fee diff.
-  before            Json
-  after             Json
-  changes           Json
+  before          Json
+  after           Json
+  changes         Json
   /// NOW: also charge students who had already paid in full.
-  includePaid       Boolean              @default(false)
-  notify            Boolean              @default(false)
-  reason            String?
-  billsChanged      Int                  @default(0)
-  netChange         Decimal              @default(0) @db.Decimal(14, 2)
-  requestedById     String
-  decidedById       String?
-  decidedAt         DateTime?
-  appliedAt         DateTime?
-  createdAt         DateTime             @default(now())
+  includePaid     Boolean              @default(false)
+  notify          Boolean              @default(false)
+  reason          String?
+  billsChanged    Int                  @default(0)
+  netChange       Decimal              @default(0) @db.Decimal(14, 2)
+  requestedById   String
+  decidedById     String?
+  decidedAt       DateTime?
+  appliedAt       DateTime?
+  createdAt       DateTime             @default(now())
 
   pocket      FeePocket           @relation(fields: [pocketId], references: [id], onDelete: Cascade)
   adjustments InvoiceAdjustment[]

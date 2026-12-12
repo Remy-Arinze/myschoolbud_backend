@@ -64,6 +64,10 @@ export class SubscriptionBillingSummaryDto {
   paidPeriodEndDate: string | null;
   isRecurring?: boolean;
   paystackSubscriptionCode?: string | null;
+  autoRenew?: boolean;
+  billingYearly?: boolean;
+  autoChargeFailures?: number;
+  card?: { last4: string; brand: string | null; bank: string | null; expMonth: string | null; expYear: string | null } | null;
 }
 
 export class SubscriptionSummaryDto {

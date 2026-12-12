@@ -21,14 +21,19 @@ model Grade {
   academicYear   String // Keep for backward compatibility
   remarks        String?
   isPublished    Boolean   @default(false) // Whether grade is visible to students/parents
+  /// Absent for this assessment: shown as ABS, counts as zero, never blocks submission
+  isAbsent       Boolean   @default(false)
+  /// The online assessment this mark came from (AI-marked, teacher-reviewed)
+  assessmentId   String?
   signedAt       DateTime  @default(now())
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  enrollment   Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
-  teacher      Teacher    @relation(fields: [teacherId], references: [id], onDelete: Cascade)
-  termRelation Term?      @relation("GradeTerm", fields: [termId], references: [id], onDelete: SetNull)
-  subjectRef   Subject?   @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  enrollment   Enrollment  @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  teacher      Teacher     @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  termRelation Term?       @relation("GradeTerm", fields: [termId], references: [id], onDelete: SetNull)
+  assessment   Assessment? @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
+  subjectRef   Subject?    @relation(fields: [subjectId], references: [id], onDelete: SetNull)
 
   @@index([enrollmentId])
   @@index([teacherId])
@@ -37,6 +42,7 @@ model Grade {
   @@index([academicYear])
   @@index([gradeType])
   @@index([assessmentDate])
+  @@index([assessmentId])
 }
 
 model AssessmentTemplate {
@@ -78,6 +84,8 @@ model Assessment {
   weekIds                       String[]  @default([])
   stableKeys                    String[]  @default([])
   title                         String
+  /// The score-sheet column its marks count toward: an AssessmentTemplate id, 'CA' or 'EXAM'; null = doesn't count
+  resultColumnKey               String?
   description                   String?
   type                          String // "QUIZ", "EXAM", "ASSIGNMENT"
   status                        String    @default("DRAFT") // "DRAFT", "PUBLISHED", "CLOSED"
@@ -106,6 +114,7 @@ model Assessment {
 
   questions   AssessmentQuestion[]
   submissions AssessmentSubmission[]
+  grades      Grade[]
 
   @@index([schoolId])
   @@index([classId])
@@ -203,4 +212,91 @@ model AssessmentAnswer {
   @@unique([submissionId, questionId])
   @@index([submissionId])
   @@index([questionId])
+}
+
+enum ResultSheetStatus {
+  OPEN
+  SUBMITTED
+  RETURNED
+}
+
+enum ClassResultStatus {
+  OPEN
+  CHECKED
+  RELEASED
+}
+
+/// One subject's scores for one class arm in a term, and where it is in the release chain.
+model ResultSheet {
+  id            String            @id @default(cuid())
+  schoolId      String
+  termId        String
+  classArmId    String
+  subjectId     String
+  status        ResultSheetStatus @default(OPEN)
+  submittedById String? // user id
+  submittedAt   DateTime?
+  returnedById  String?
+  returnedAt    DateTime?
+  returnReason  String?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  school   School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  term     Term     @relation(fields: [termId], references: [id], onDelete: Cascade)
+  classArm ClassArm @relation(fields: [classArmId], references: [id], onDelete: Cascade)
+  subject  Subject  @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([termId, classArmId, subjectId])
+  @@index([schoolId, termId])
+}
+
+/// A class arm's term result: checked by the form teacher, released by the principal.
+model ClassResult {
+  id           String            @id @default(cuid())
+  schoolId     String
+  termId       String
+  classArmId   String
+  status       ClassResultStatus @default(OPEN)
+  checkedById  String?
+  checkedAt    DateTime?
+  releasedById String?
+  releasedAt   DateTime?
+  reopenedById String?
+  reopenedAt   DateTime?
+  reopenReason String?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  school   School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  term     Term     @relation(fields: [termId], references: [id], onDelete: Cascade)
+  classArm ClassArm @relation(fields: [classArmId], references: [id], onDelete: Cascade)
+
+  @@unique([termId, classArmId])
+  @@index([schoolId, termId])
+}
+
+/// A student's term report: the comments, and at release a frozen snapshot the card prints from.
+model StudentTermReport {
+  id                 String    @id @default(cuid())
+  schoolId           String
+  termId             String
+  enrollmentId       String
+  classArmId         String
+  formTeacherComment String?
+  principalComment   String?
+  /// Set at release: subjects, totals, positions, attendance. Cards read only this.
+  snapshot           Json?
+  releasedAt         DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  school     School     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  term       Term       @relation(fields: [termId], references: [id], onDelete: Cascade)
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  classArm   ClassArm   @relation(fields: [classArmId], references: [id], onDelete: Cascade)
+
+  @@unique([termId, enrollmentId])
+  @@index([schoolId, termId])
+  @@index([classArmId, termId])
 }

@@ -53,7 +53,8 @@ model Student {
   invoices              Invoice[]
   payments              Payment[]
 
-  subjectChoices    StudentSubjectChoice[]
+  subjectChoices StudentSubjectChoice[]
+
   @@index([uid])
   @@index([userId])
   @@index([publicId])
@@ -100,7 +101,8 @@ model StudentGuardian {
 }
 
 model Enrollment {
-  id             String   @id @default(cuid())
+  termReports    StudentTermReport[]
+  id             String              @id @default(cuid())
   studentId      String
   schoolId       String
   classId        String? // Link to Class model (nullable for backward compatibility)
@@ -108,13 +110,13 @@ model Enrollment {
   termId         String? // Link to Term
   classLevel     String // Keep for backward compatibility and quick access
   academicYear   String // Keep for backward compatibility
-  enrollmentDate DateTime @default(now())
-  isActive       Boolean  @default(true)
+  enrollmentDate DateTime            @default(now())
+  isActive       Boolean             @default(true)
   /// Set only by subscription downgrade — cannot be cleared by admin UI; renewed payments unlock.
-  billingLocked  Boolean  @default(false)
-  debtBalance    Decimal  @default(0)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  billingLocked  Boolean             @default(false)
+  debtBalance    Decimal             @default(0)
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
 
   student  Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
   school   School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)

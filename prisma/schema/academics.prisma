@@ -62,6 +62,7 @@ model AcademicSession {
   feeStructures FeeStructure[]
 
   studentSubjectChoices StudentSubjectChoice[]
+
   @@unique([schoolId, name, schoolType])
   @@index([schoolId])
   @@index([status])
@@ -71,7 +72,12 @@ model AcademicSession {
 }
 
 model Term {
-  id                       String     @id @default(cuid())
+  /// Printed on report cards; defaults to the next term's start date when unset
+  nextTermBegins           DateTime?
+  resultSheets             ResultSheet[]
+  classResults             ClassResult[]
+  studentTermReports       StudentTermReport[]
+  id                       String              @id @default(cuid())
   name                     String // e.g., "1st Term", "2nd Term", "3rd Term"
   number                   Int // 1, 2, or 3
   startDate                DateTime
@@ -84,12 +90,12 @@ model Term {
   examEnd                  DateTime? // End-of-term exam window end
   examTimetablePublishedAt DateTime? // Admin published per-subject exam schedule
   examTimetablePublishedBy String?
-  status                   TermStatus @default(DRAFT)
+  status                   TermStatus          @default(DRAFT)
   /// Set when an admin ends the term: it stays ACTIVE (and can be undone) until this time, then locks as COMPLETED.
   endingAt                 DateTime?
   academicSessionId        String
-  createdAt                DateTime   @default(now())
-  updatedAt                DateTime   @updatedAt
+  createdAt                DateTime            @default(now())
+  updatedAt                DateTime            @updatedAt
 
   academicSession     AcademicSession      @relation(fields: [academicSessionId], references: [id], onDelete: Cascade)
   enrollments         Enrollment[]
@@ -155,8 +161,9 @@ model ClassLevel {
   schemesOfWork  SchemeOfWork[]
   feeSchedules   FeeSchedule[]
 
-  subjectPlan    SubjectPlanEntry[]
-  optionBlocks   OptionBlock[]
+  subjectPlan  SubjectPlanEntry[]
+  optionBlocks OptionBlock[]
+
   @@unique([schoolId, code])
   @@index([schoolId])
   @@index([facultyId])
@@ -165,17 +172,20 @@ model ClassLevel {
 }
 
 model ClassArm {
-  id             String   @id @default(cuid())
-  name           String // e.g., "Gold", "Blue", "Red" (arm name within ClassLevel)
-  capacity       Int? // Maximum number of students
-  classLevelId   String
-  academicYear   String   @default("2024/2025") // Track which academic year the arm belongs to
-  classTeacherId String? // Optional primary class teacher for this arm
+  resultSheets       ResultSheet[]
+  classResults       ClassResult[]
+  studentTermReports StudentTermReport[]
+  id                 String              @id @default(cuid())
+  name               String // e.g., "Gold", "Blue", "Red" (arm name within ClassLevel)
+  capacity           Int? // Maximum number of students
+  classLevelId       String
+  academicYear       String              @default("2024/2025") // Track which academic year the arm belongs to
+  classTeacherId     String? // Optional primary class teacher for this arm
   /// SS track (Science, Arts, Commercial...): the electives its students take by default
-  trackId        String?
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  trackId            String?
+  isActive           Boolean             @default(true)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
 
   classLevel         ClassLevel                 @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
   classTeacher       Teacher?                   @relation(fields: [classTeacherId], references: [id], onDelete: SetNull)

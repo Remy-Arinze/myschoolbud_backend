@@ -81,6 +81,10 @@ model SchoolHolidayPreset {
 }
 
 model GradingPolicy {
+  /// Report cards show class positions (per subject and overall)
+  showPositions                        Boolean               @default(true)
+  /// [{min: 70, comment: 'An excellent result'}, ...] for principal comments
+  principalCommentBands                Json?
   id                                   String                @id @default(cuid())
   schoolId                             String                @unique
   gradeScaleType                       GradeScaleType        @default(PERCENTAGE)
@@ -182,21 +186,21 @@ model BellScheduleTemplate {
 }
 
 model TimetablePolicy {
-  id                         String   @id @default(cuid())
-  schoolId                   String   @unique
-  defaultPeriodLengthMinutes Int      @default(40)
-  maxPeriodsPerTeacherPerDay Int      @default(6)
+  id                          String   @id @default(cuid())
+  schoolId                    String   @unique
+  defaultPeriodLengthMinutes  Int      @default(40)
+  maxPeriodsPerTeacherPerDay  Int      @default(6)
   /// Weekly teaching load the who-teaches board warns past; a teacher can have their own.
-  maxPeriodsPerTeacherPerWeek Int     @default(30)
-  minPeriodsPerTeacherPerWeek Int     @default(18) // Below this a teacher counts as under-used (advisory)
-  nearFullPercent            Int      @default(90) // Share of the max at which a teacher counts as near full
+  maxPeriodsPerTeacherPerWeek Int      @default(30)
+  minPeriodsPerTeacherPerWeek Int      @default(18) // Below this a teacher counts as under-used (advisory)
+  nearFullPercent             Int      @default(90) // Share of the max at which a teacher counts as near full
   /// Teachers already alerted as having too many lessons, so a save doesn't repeat the alert.
-  loadAlertedTeacherIds      String[] @default([])
-  roomCapacityWarningEnabled Boolean  @default(true)
-  examBlackoutEnabled        Boolean  @default(true)
-  substituteNotifyRoles      String[] @default([])
-  createdAt                  DateTime @default(now())
-  updatedAt                  DateTime @updatedAt
+  loadAlertedTeacherIds       String[] @default([])
+  roomCapacityWarningEnabled  Boolean  @default(true)
+  examBlackoutEnabled         Boolean  @default(true)
+  substituteNotifyRoles       String[] @default([])
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 }

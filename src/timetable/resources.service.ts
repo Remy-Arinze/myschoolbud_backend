@@ -669,7 +669,7 @@ export class ResourcesService {
     const structure = await this.schoolSettingsService.getStructureConfig(school.id);
     if (structure.subjectRegistryMode === 'AGORA_DEFAULT' && !dto.agoraSubjectId && !dto.isAgoraStandard) {
       throw new BadRequestException(
-        'This school only allows Myschoolbud national curriculum subjects. Link an Agora subject or use auto-generate.',
+        'This school only allows Schoolbud national curriculum subjects. Link an Agora subject or use auto-generate.',
       );
     }
     if (structure.subjectRegistryMode === 'CUSTOM_ONLY' && (dto.agoraSubjectId || dto.isAgoraStandard)) {
@@ -784,7 +784,7 @@ export class ResourcesService {
     // Agora standard subjects are read-only — only custom subjects can be edited
     if (subject.isAgoraStandard) {
       throw new BadRequestException(
-        'Myschoolbud standard subjects cannot be edited. Only custom subjects can be modified.'
+        'Schoolbud standard subjects cannot be edited. Only custom subjects can be modified.'
       );
     }
 

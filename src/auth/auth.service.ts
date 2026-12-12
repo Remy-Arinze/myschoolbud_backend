@@ -54,7 +54,7 @@ export class AuthService {
   ) {
     if (!portalSchoolId) return current;
     if (user.role === 'SUPER_ADMIN') {
-      throw new BadRequestException('Use the main Myschoolbud login for this account.');
+      throw new BadRequestException('Use the main Schoolbud login for this account.');
     }
     if (user.role === 'SCHOOL_ADMIN') {
       const admin = (user.schoolAdmins || []).find((a: any) => a.schoolId === portalSchoolId);

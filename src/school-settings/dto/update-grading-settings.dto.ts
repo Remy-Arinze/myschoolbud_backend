@@ -96,6 +96,16 @@ export class UpdateGradingSettingsDto {
   @IsNumber()
   minAttendancePercentForExam?: number;
 
+  @ApiPropertyOptional({ description: 'Show class positions on report cards' })
+  @IsOptional()
+  @IsBoolean()
+  showPositions?: boolean;
+
+  @ApiPropertyOptional({ description: 'Principal comment by average: [{ min, comment }]' })
+  @IsOptional()
+  @IsArray()
+  principalCommentBands?: { min: number; comment: string }[] | null;
+
   @ApiPropertyOptional()
   @IsOptional()
   templates?: unknown[];

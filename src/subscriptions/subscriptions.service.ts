@@ -277,6 +277,14 @@ export class SubscriptionsService {
           endDate: true,
           isRecurring: true,
           paystackSubscriptionCode: true,
+          autoRenew: true,
+          billingYearly: true,
+          cardLast4: true,
+          cardBrand: true,
+          cardBank: true,
+          cardExpMonth: true,
+          cardExpYear: true,
+          autoChargeFailures: true,
         },
       }),
       Promise.all([
@@ -331,6 +339,19 @@ export class SubscriptionsService {
             paidPeriodEndDate: (row as any).endDate?.toISOString() ?? null,
             isRecurring: (row as any).isRecurring,
             paystackSubscriptionCode: (row as any).paystackSubscriptionCode,
+            autoRenew: !!(row as any).autoRenew && !!(row as any).cardLast4,
+            billingYearly: !!(row as any).billingYearly,
+            autoChargeFailures: (row as any).autoChargeFailures ?? 0,
+            // Display details only; the charge token never leaves the server
+            card: (row as any).cardLast4
+              ? {
+                  last4: (row as any).cardLast4,
+                  brand: (row as any).cardBrand,
+                  bank: (row as any).cardBank,
+                  expMonth: (row as any).cardExpMonth,
+                  expYear: (row as any).cardExpYear,
+                }
+              : null,
           }
         : undefined,
     };

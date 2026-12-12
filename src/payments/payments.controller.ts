@@ -10,6 +10,9 @@ import {
   RawBodyRequest,
   Req,
   BadRequestException,
+  Query,
+  Patch,
+  Delete,
 } from '@nestjs/common';
 import { IsEnum, IsBoolean, IsOptional } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -31,6 +34,16 @@ class InitializePaymentDto {
 
   @IsOptional()
   callbackUrl?: string;
+
+  /** Keep the card and charge it when the period ends. Ticked by default. */
+  @IsBoolean()
+  @IsOptional()
+  autoRenew?: boolean;
+}
+
+class AutoRenewDto {
+  @IsBoolean()
+  enabled: boolean;
 }
 
 /**
@@ -79,6 +92,25 @@ export class PaymentsController {
   }
 
   /**
+   * What paying for a plan would cost now, and whether it renews, upgrades or starts a plan
+   */
+  @Get('quote')
+  @UseGuards(JwtAuthGuard)
+  async quote(
+    @Request() req: { user: UserWithContext },
+    @Query('tier') tier: SubscriptionTier,
+    @Query('yearly') yearly?: string,
+  ) {
+    await this.subscriptionsService.validatePrincipalAccess(req.user);
+    const schoolId = req.user.currentSchoolId;
+    if (!schoolId) throw new BadRequestException('School context required');
+    if (!Object.values(SubscriptionTier).includes(tier)) throw new BadRequestException('Unknown plan');
+    const isYearly = yearly === 'true';
+    const quote = await this.paymentsService.quoteCheckout(schoolId, tier, isYearly);
+    return { success: true, data: quote };
+  }
+
+  /**
    * Initialize a subscription payment
    */
   @Post('subscribe')
@@ -97,38 +129,47 @@ export class PaymentsController {
     // Get or create subscription
     const subscription = await this.subscriptionsService.getOrCreateSubscription(schoolId);
 
-    // Calculate prorated amount
-    const amount = await this.paymentsService.calculateProratedAmount(
-      schoolId,
-      dto.tier,
-      dto.isYearly || false
-    );
-
-    if (amount === 0 && dto.tier !== SubscriptionTier.FREE) {
-      // If amount is 0 but it's a paid tier, it means they have enough credit from a previous plan
-      // to cover the initial period. We can either admit them immediately or charge a minimum fee.
-      // For now, let's charge at least 100 Naira if they are upgrading to prevent exploitation.
-      // But a better way is to just admit them and update the endDate.
-    }
-
-    if (amount === 0 && dto.tier === SubscriptionTier.FREE) {
+    const quote = await this.paymentsService.quoteCheckout(schoolId, dto.tier, dto.isYearly || false);
+    if (quote.amount <= 0) {
       throw new BadRequestException('This plan does not require payment');
     }
 
     // Get school email (use admin email from user or fetch school)
-    const email = req.user.email || 'payment@agora.ng';
+    const email = req.user.email || 'payments@myschoolbud.com';
 
     const result = await this.paymentsService.initializePayment({
       email,
-      amount,
+      amount: quote.amount,
+      mode: quote.mode,
       schoolId,
       subscriptionId: subscription.id,
       tier: dto.tier,
       isYearly: dto.isYearly || false,
       callbackUrl: dto.callbackUrl,
+      autoRenew: dto.autoRenew !== false,
     });
 
     return result;
+  }
+
+  /** Turn charging the saved card at the end of each period on or off */
+  @Patch('auto-renew')
+  @UseGuards(JwtAuthGuard)
+  async setAutoRenew(@Request() req: { user: UserWithContext }, @Body() dto: AutoRenewDto) {
+    await this.subscriptionsService.validatePrincipalAccess(req.user);
+    const schoolId = req.user.currentSchoolId;
+    if (!schoolId) throw new BadRequestException('School context required');
+    return { success: true, data: await this.paymentsService.setAutoRenew(schoolId, dto.enabled, req.user.id) };
+  }
+
+  /** Forget the saved card; auto-renew stops */
+  @Delete('card')
+  @UseGuards(JwtAuthGuard)
+  async removeCard(@Request() req: { user: UserWithContext }) {
+    await this.subscriptionsService.validatePrincipalAccess(req.user);
+    const schoolId = req.user.currentSchoolId;
+    if (!schoolId) throw new BadRequestException('School context required');
+    return { success: true, data: await this.paymentsService.removeCard(schoolId, req.user.id) };
   }
 
   /**

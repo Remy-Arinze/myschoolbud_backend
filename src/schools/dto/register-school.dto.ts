@@ -113,7 +113,7 @@ export class RegisterSchoolDto {
     @Type(() => RegisterSchoolOwnerDto)
     owner: RegisterSchoolOwnerDto;
 
-    @ApiPropertyOptional({ description: 'Optional note/message to Myschoolbud team' })
+    @ApiPropertyOptional({ description: 'Optional note/message to Schoolbud team' })
     @IsOptional()
     @IsString()
     @MaxLength(1000)

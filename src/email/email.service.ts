@@ -16,7 +16,7 @@ export class EmailService {
   private readonly driver: EmailDriver;
   private transporter: nodemailer.Transporter | null = null;
 
-  /** Myschoolbud logo URL for email headers (Cloudinary) */
+  /** Schoolbud logo URL for email headers (Cloudinary) */
   private static readonly AGORA_LOGO_URL =
     'https://res.cloudinary.com/dstm3asg5/image/upload/v1771924083/agora_main_htekwx.png';
 
@@ -258,15 +258,15 @@ export class EmailService {
   }
 
   /**
-   * Returns the shared email header HTML with Myschoolbud logo and optional title.
+   * Returns the shared email header HTML with Schoolbud logo and optional title.
    * Logo and title are on one line; logo sized to match header text (~24px).
    */
-  private getEmailHeaderHtml(title: string = 'Myschoolbud'): string {
+  private getEmailHeaderHtml(title: string = 'Schoolbud'): string {
     const logoUrl = EmailService.AGORA_LOGO_URL;
     return `<div style="background-color: #f9fafb; padding: 16px 20px; text-align: center; border-radius: 8px 8px 0 0; border-bottom: 2px solid #e5e7eb;">
 <table cellpadding="0" cellspacing="0" border="0" style="margin: 0 auto;">
 <tr>
-<td style="vertical-align: middle; padding-right: 12px;"><img src="${logoUrl}" alt="Myschoolbud" width="36" height="36" style="display: block; width: 36px; height: 36px; object-fit: contain; border: 0; outline: none; text-decoration: none;" /></td>
+<td style="vertical-align: middle; padding-right: 12px;"><img src="${logoUrl}" alt="Schoolbud" width="36" height="36" style="display: block; width: 36px; height: 36px; object-fit: contain; border: 0; outline: none; text-decoration: none;" /></td>
 <td style="vertical-align: middle;"><h1 style="color: #1f2937; margin: 0; font-size: 24px;">${title}</h1></td>
 </tr>
 </table>
@@ -371,8 +371,8 @@ export class EmailService {
       replyTo: this.getReplyTo(),
       to: email,
       subject: isPasswordReset
-        ? 'Reset your password – Myschoolbud'
-        : 'Set your password – Myschoolbud',
+        ? 'Reset your password – Schoolbud'
+        : 'Set your password – Schoolbud',
       headers: this.getEmailHeaders(),
       html: `
         <!DOCTYPE html>
@@ -389,12 +389,12 @@ export class EmailService {
           ? `
             <h2 style="color: #1f2937; margin-top: 0;">Password Reset Request</h2>
             <p>Hi ${name},</p>
-            <p>We received a request to reset your password for your <strong>${role}</strong> account on Myschoolbud.</p>
+            <p>We received a request to reset your password for your <strong>${role}</strong> account on Schoolbud.</p>
             <p>If you didn't make this request, you can safely ignore this email. Your password will remain unchanged.</p>
             `
           : `
             <h2 style="color: #1f2937; margin-top: 0;">Welcome, ${name}!</h2>
-            <p>Your account has been created${schoolName ? ` at <strong>${schoolName}</strong>` : ''} on Myschoolbud as a <strong>${role}</strong>.</p>
+            <p>Your account has been created${schoolName ? ` at <strong>${schoolName}</strong>` : ''} on Schoolbud as a <strong>${role}</strong>.</p>
             <p>To get started, please set your password using the link below.</p>
             `
         }
@@ -425,7 +425,7 @@ export class EmailService {
         }
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} Myschoolbud. All rights reserved.
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.
             </p>
           </div>
         </body>
@@ -478,7 +478,7 @@ export class EmailService {
       from: this.getFormattedFrom(),
       replyTo: this.getReplyTo(),
       to: email,
-      subject: 'Your password was changed – Myschoolbud',
+      subject: 'Your password was changed – Schoolbud',
       headers: this.getEmailHeaders(),
       html: `
         <!DOCTYPE html>
@@ -512,7 +512,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} Myschoolbud. All rights reserved.
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.
             </p>
           </div>
         </body>
@@ -569,7 +569,7 @@ export class EmailService {
       from: this.getFormattedFrom(),
       replyTo: this.getReplyTo(),
       to: email,
-      subject: `Role Change Notification - ${newRole} - School Bud`,
+      subject: `Role Change Notification - ${newRole} - Schoolbud`,
       headers: this.getEmailHeaders(),
       html: `
         <!DOCTYPE html>
@@ -607,7 +607,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -704,7 +704,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -785,7 +785,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -890,7 +890,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -976,7 +976,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -1080,7 +1080,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -1123,7 +1123,7 @@ export class EmailService {
 
     return {
       'Message-ID': messageId,
-      'X-Mailer': 'School Bud',
+      'X-Mailer': 'Schoolbud',
       'List-Unsubscribe': `<mailto:${replyToEmail}?subject=unsubscribe>`,
       'Precedence': 'bulk',
       'X-Auto-Response-Suppress': 'All', // Prevents auto-replies
@@ -1197,7 +1197,7 @@ export class EmailService {
     verificationSentence: string;
   } {
     const originLine = `@myschoolbud.com #${otpCode}`;
-    const verificationSentence = `Your Myschoolbud verification code is ${otpCode}`;
+    const verificationSentence = `Your Schoolbud verification code is ${otpCode}`;
     const jsonLd = `<script type="application/ld+json">${JSON.stringify({
       '@context': 'http://schema.org',
       '@type': 'EmailMessage',
@@ -1225,7 +1225,7 @@ export class EmailService {
       jsonLd,
       originLine,
       codeBlockHtml,
-      subject: `${otpCode} is your Myschoolbud verification code`,
+      subject: `${otpCode} is your Schoolbud verification code`,
       verificationSentence,
     };
   }
@@ -1311,7 +1311,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -1394,7 +1394,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -1477,7 +1477,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -1583,6 +1583,12 @@ export class EmailService {
     note?: string | null;
     cta?: { label: string; path: string } | null;
     tone?: 'info' | 'success' | 'warning';
+    /** Line above the heading; defaults to "<school> · Bursary" */
+    label?: string;
+    /** Footer text; defaults to the bursary footer */
+    footer?: string;
+    /** Send as Schoolbud rather than under the school's sender name */
+    fromPlatform?: boolean;
   }): Promise<void> {
     const esc = (v: string) =>
       v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -1598,7 +1604,7 @@ export class EmailService {
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${esc(opts.subject)}</title></head>
 <body style="margin:0;padding:24px 12px;background:#f3f4f6;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1f2937;">
 <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e5e7eb;">
-  <div style="padding:18px 24px;border-bottom:1px solid #f1f5f9;font-size:13px;font-weight:600;color:#6b7280;letter-spacing:.02em;">${esc(opts.schoolName)} · Bursary</div>
+  <div style="padding:18px 24px;border-bottom:1px solid #f1f5f9;font-size:13px;font-weight:600;color:#6b7280;letter-spacing:.02em;">${esc(opts.label ?? `${opts.schoolName} · Bursary`)}</div>
   <div style="padding:28px 24px 8px;">
     <div style="width:40px;height:4px;border-radius:4px;background:${accent};margin-bottom:18px;"></div>
     <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#111827;">${esc(opts.heading)}</h1>
@@ -1608,11 +1614,11 @@ export class EmailService {
     ${opts.cta ? `<div style="margin:8px 0 22px;"><a href="${esc(base + opts.cta.path)}" style="display:inline-block;background:${accent};color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:12px 22px;border-radius:10px;">${esc(opts.cta.label)}</a></div>` : ''}
     ${opts.note ? `<p style="margin:0 0 20px;font-size:13px;line-height:1.6;color:#6b7280;">${para(opts.note)}</p>` : ''}
   </div>
-  <div style="padding:16px 24px;background:#f9fafb;font-size:12px;color:#9ca3af;line-height:1.5;">Sent by ${esc(opts.schoolName)} through Myschoolbud. Questions about this? Reply to the school's bursary directly.</div>
+  <div style="padding:16px 24px;background:#f9fafb;font-size:12px;color:#9ca3af;line-height:1.5;">${esc(opts.footer ?? `Sent by ${opts.schoolName} through Schoolbud. Questions about this? Reply to the school's bursary directly.`)}</div>
 </div></body></html>`;
 
     await this.dispatchMail({
-      from: await this.formattedFromForSchool(opts.schoolId),
+      from: opts.fromPlatform ? this.getFormattedFrom('Schoolbud') : await this.formattedFromForSchool(opts.schoolId),
       replyTo: this.getReplyTo(),
       to: opts.to,
       subject: opts.subject,
@@ -1620,6 +1626,28 @@ export class EmailService {
       html,
     });
     this.logger.log(`Fee notice sent: "${opts.subject}"`);
+  }
+
+  /** Schoolbud's own billing emails to a school: charge reminders, receipts, failed charges. */
+  async sendBillingEmail(opts: {
+    schoolId: string;
+    schoolName: string;
+    to: string;
+    subject: string;
+    heading: string;
+    message: string;
+    rows?: Array<[string, string]>;
+    note?: string | null;
+    tone?: 'info' | 'success' | 'warning';
+  }): Promise<void> {
+    await this.sendFeeNoticeEmail({
+      ...opts,
+      greeting: 'Hello,',
+      cta: { label: 'Open plan & billing', path: '/dashboard/school/subscription' },
+      label: `Schoolbud · ${opts.schoolName}`,
+      footer: "You get this email because you manage your school's Schoolbud plan. Turn off auto-renew any time on the Plan & billing page.",
+      fromPlatform: true,
+    });
   }
 
   /**
@@ -1715,7 +1743,7 @@ export class EmailService {
             
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -1761,7 +1789,7 @@ export class EmailService {
     // Plain text version for better deliverability + OS copy/autofill
     const textVersion = `Hi ${name},
 
-You've requested to log in to your School Bud account.
+You've requested to log in to your Schoolbud account.
 
 ${otp.verificationSentence}
 
@@ -1771,7 +1799,7 @@ If you didn't request this code, please ignore this email or contact support imm
 
 ${otp.originLine}
 
-© ${new Date().getFullYear()} School Bud. All rights reserved.
+© ${new Date().getFullYear()} Schoolbud. All rights reserved.
 
 — Bud, your school bud`;
 
@@ -1795,7 +1823,7 @@ ${otp.originLine}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Login Verification Code</h2>
             <p>Hi ${name},</p>
-            <p>You've requested to log in to your School Bud account. Use the verification code below to complete your login:</p>
+            <p>You've requested to log in to your Schoolbud account. Use the verification code below to complete your login:</p>
             <p>${otp.verificationSentence}</p>
             ${otp.codeBlockHtml}
 
@@ -1811,7 +1839,7 @@ ${otp.originLine}
             
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
             </p>
           </div>
         </body>
@@ -1872,7 +1900,7 @@ ${otp.originLine}
             <p style="margin: 0; color: #92400e; font-size: 14px;">If you didn't request this change, please secure your account and contact support.</p>
           </div>
           <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
-          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Myschoolbud.</p>
+          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Schoolbud.</p>
         </div>
       </body>
       </html>
@@ -1925,7 +1953,7 @@ ${otp.originLine}
         <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
           <h2 style="color: #1f2937; margin-top: 0;">Reset Your Password</h2>
           <p>Hi ${name},</p>
-          <p>We received a request to reset your password. Enter this 6-digit code on the Myschoolbud reset page, then choose a new password:</p>
+          <p>We received a request to reset your password. Enter this 6-digit code on the Schoolbud reset page, then choose a new password:</p>
           <p>${otp.verificationSentence}</p>
           ${otp.codeBlockHtml}
           <p style="color: #6b7280; font-size: 14px;">This code expires in 10 minutes. Do not share it with anyone.</p>
@@ -1935,7 +1963,7 @@ ${otp.originLine}
           <p style="color: #6b7280; font-size: 12px; word-break: break-all;">Or open: ${continueUrl}</p>
           <p style="color: #6b7280; font-size: 14px;">If you didn't request a password reset, you can safely ignore this email.</p>
           <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
-          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Myschoolbud.</p>
+          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Schoolbud.</p>
         </div>
       </body>
       </html>
@@ -1983,7 +2011,7 @@ ${otp.originLine}
         <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
           <h2 style="color: #1f2937; margin-top: 0;">We've Received Your Registration</h2>
           <p>Hi ${principalName},</p>
-          <p>Thank you for registering <strong>${schoolName}</strong> on School Bud.</p>
+          <p>Thank you for registering <strong>${schoolName}</strong> on Schoolbud.</p>
           <p>Your application has been received and is currently under review by our team. To ensure the quality of our platform, all new school accounts must be verified before they become fully active.</p>
           <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
             <p style="margin: 0; color: #1e40af;"><strong>What's next?</strong></p>
@@ -1993,7 +2021,7 @@ ${otp.originLine}
             If you have any questions in the meantime, feel free to reply to this email.
           </p>
           <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
-          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} School Bud.<br>— Bud, your school bud</p>
+          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Schoolbud.<br>— Bud, your school bud</p>
         </div>
       </body>
       </html>
@@ -2003,7 +2031,7 @@ ${otp.originLine}
       from: this.getFormattedFrom(),
       replyTo: this.getReplyTo(),
       to: email,
-      subject: 'Your School Bud Registration - Under Review',
+      subject: 'Your Schoolbud Registration - Under Review',
       headers: this.getEmailHeaders(),
       html,
     });
@@ -2047,7 +2075,7 @@ ${otp.originLine}
         <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
           <h2 style="color: #1f2937; margin-top: 0;">Your School Registration Was Not Approved</h2>
           <p>Hi ${escapedPrincipal},</p>
-          <p>After review, we are unable to approve the registration for <strong>${escapedSchool}</strong> on School Bud at this time.</p>
+          <p>After review, we are unable to approve the registration for <strong>${escapedSchool}</strong> on Schoolbud at this time.</p>
           <div style="background-color: #fee2e2; border-left: 4px solid #ef4444; padding: 15px; margin: 20px 0; border-radius: 4px;">
             <p style="margin: 0; color: #991b1b; font-weight: bold;">Reason provided by our team:</p>
             <p style="margin: 10px 0 0; color: #7f1d1d;">${escapedReason}</p>
@@ -2056,7 +2084,7 @@ ${otp.originLine}
             If you believe this was a mistake or you would like to discuss next steps, please reply to this email or contact support.
           </p>
           <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
-          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} School Bud.<br>— Bud, your school bud</p>
+          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Schoolbud.<br>— Bud, your school bud</p>
         </div>
       </body>
       </html>
@@ -2066,7 +2094,7 @@ ${otp.originLine}
       from: this.getFormattedFrom(),
       replyTo: this.getReplyTo(),
       to: email,
-      subject: `Your School Bud registration for ${schoolName} was not approved`,
+      subject: `Your Schoolbud registration for ${schoolName} was not approved`,
       headers: this.getEmailHeaders(),
       html,
     });
@@ -2138,7 +2166,7 @@ ${otp.originLine}
           </p>
         </div>
         <div style="background-color: #f9fafb; padding: 20px; text-align: center; border-radius: 0 0 8px 8px; border-top: 2px solid #e5e7eb;">
-          <p style="color: #6b7280; font-size: 12px; margin: 0;">© ${new Date().getFullYear()} School Bud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span></p>
+          <p style="color: #6b7280; font-size: 12px; margin: 0;">© ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span></p>
         </div>
       </body>
       </html>
@@ -2201,7 +2229,7 @@ ${otp.originLine}
           <div style="background:#f9fafb;padding:24px;border-radius:0 0 8px 8px;">
             <p>${copy.body}</p>
             ${reasonHtml}
-            <p style="color:#9ca3af;font-size:12px;text-align:center;">© ${new Date().getFullYear()} Myschoolbud</p>
+            <p style="color:#9ca3af;font-size:12px;text-align:center;">© ${new Date().getFullYear()} Schoolbud</p>
           </div>
         </body></html>
       `,

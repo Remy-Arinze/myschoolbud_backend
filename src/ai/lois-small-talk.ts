@@ -97,8 +97,8 @@ export function smallTalkReply(params: {
 
   if (normalized.startsWith('who are you') || normalized.startsWith('what can you do') || normalized.startsWith('what do you do')) {
     const who = school
-      ? `I am Lois, the AI assistant for ${school} on Myschoolbud.`
-      : 'I am Lois, your Myschoolbud AI assistant.';
+      ? `I am Lois, the AI assistant for ${school} on Schoolbud.`
+      : 'I am Lois, your Schoolbud AI assistant.';
     return `${who} Ask me about the school, and I'll look it up.`;
   }
 

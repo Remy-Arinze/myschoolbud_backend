@@ -108,7 +108,7 @@ describe('EmailService', () => {
       expect(mockTransporter.sendMail).toHaveBeenCalledWith(
         expect.objectContaining({
           to: email,
-          subject: `${otp} is your Myschoolbud verification code`,
+          subject: `${otp} is your Schoolbud verification code`,
           html: expect.stringContaining(otp),
           text: expect.stringContaining(`@myschoolbud.com #${otp}`),
         })

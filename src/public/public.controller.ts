@@ -16,7 +16,7 @@ export class PublicController {
   ) {}
 
   @Get('schools')
-  @ApiOperation({ summary: 'Get list of schools using Agora (public endpoint)' })
+  @ApiOperation({ summary: 'Schools that agreed to appear on the public website' })
   @ApiResponse({
     status: 200,
     description: 'Schools retrieved successfully',

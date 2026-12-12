@@ -12,6 +12,16 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { Throttle } from '@nestjs/throttler';
 import { PrismaService } from '../../database/prisma.service';
 import { ScheduleCloseDto } from '../dto/schedule-close.dto';
+import { UpdateShowcaseDto } from '../dto/update-showcase.dto';
+import { NotFoundException } from '@nestjs/common';
+
+const SHOWCASE_SELECT = {
+  showcaseOnWebsite: true,
+  showcaseQuote: true,
+  showcaseQuoteBy: true,
+  showcaseOrder: true,
+  showcaseConsentAt: true,
+} as const;
 
 /**
  * standard tier: Super Admin management of school entities.
@@ -172,6 +182,36 @@ export class SuperAdminSchoolsController {
   async cancelClose(@Param('id') id: string): Promise<ResponseDto<SchoolDto>> {
     const data = await this.superAdminSchoolsService.cancelClose(id);
     return ResponseDto.ok(data, 'School close cancelled');
+  }
+
+  @Get(':id/showcase')
+  @ApiOperation({ summary: 'Public website showcase settings for a school (Super Admin only)' })
+  async getShowcase(@Param('id') id: string) {
+    const school = await this.prisma.school.findUnique({ where: { id }, select: SHOWCASE_SELECT });
+    if (!school) throw new NotFoundException('School not found');
+    return ResponseDto.ok(school, 'Showcase settings retrieved');
+  }
+
+  @Patch(':id/showcase')
+  @ApiOperation({ summary: 'Show or hide a school on the public website (Super Admin only)' })
+  async updateShowcase(@Param('id') id: string, @Body() dto: UpdateShowcaseDto) {
+    const existing = await this.prisma.school.findUnique({ where: { id }, select: { showcaseConsentAt: true } });
+    if (!existing) throw new NotFoundException('School not found');
+
+    const clean = (v: string | null | undefined) => (v === undefined ? undefined : v?.trim() || null);
+    const school = await this.prisma.school.update({
+      where: { id },
+      data: {
+        showcaseOnWebsite: dto.enabled,
+        showcaseQuote: clean(dto.quote),
+        showcaseQuoteBy: clean(dto.quoteBy),
+        showcaseOrder: dto.order === undefined ? undefined : dto.order,
+        // Turning it on records when permission was given; it stays as the audit trail if later turned off
+        showcaseConsentAt: dto.enabled && !existing.showcaseConsentAt ? new Date() : undefined,
+      },
+      select: SHOWCASE_SELECT,
+    });
+    return ResponseDto.ok(school, school.showcaseOnWebsite ? 'School is shown on the website' : 'School is hidden from the website');
   }
 
   @Patch(':id')

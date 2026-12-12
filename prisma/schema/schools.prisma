@@ -1,23 +1,26 @@
 model School {
-  id           String      @id @default(cuid())
-  name         String
-  schoolId     String?     @unique // Unique school identifier (nullable for migration)
-  domain       String?
-  logo         String? // Cloudinary URL for school logo
-  address      String?
-  city         String?
-  state        String?
-  country      String      @default("Nigeria")
-  phone        String?
-  email        String?
-  isActive     Boolean     @default(true)
-  hasPrimary   Boolean     @default(false)
-  hasSecondary Boolean     @default(false)
-  hasTertiary  Boolean     @default(false)
+  resultSheets       ResultSheet[]
+  classResults       ClassResult[]
+  studentTermReports StudentTermReport[]
+  id                 String              @id @default(cuid())
+  name               String
+  schoolId           String?             @unique // Unique school identifier (nullable for migration)
+  domain             String?
+  logo               String? // Cloudinary URL for school logo
+  address            String?
+  city               String?
+  state              String?
+  country            String              @default("Nigeria")
+  phone              String?
+  email              String?
+  isActive           Boolean             @default(true)
+  hasPrimary         Boolean             @default(false)
+  hasSecondary       Boolean             @default(false)
+  hasTertiary        Boolean             @default(false)
   /// School instructional weekdays (default Mon–Fri). Weekends outside this list are non-school days.
-  workingDays  DayOfWeek[] @default([MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY])
-  createdAt    DateTime    @default(now())
-  updatedAt    DateTime    @updatedAt
+  workingDays        DayOfWeek[]         @default([MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY])
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
 
   // Registration & Verification
   registrationStatus String    @default("VERIFIED") // "UNAPPROVED" | "VERIFIED" | "REJECTED"
@@ -34,6 +37,13 @@ model School {
   deactivatedAt                 DateTime?
   deactivationRequestedByUserId String?
   deactivationRequestedByRole   String? // SCHOOL_OWNER | SUPER_ADMIN
+
+  /// Public website showcase. Off by default; super admin turns it on only with the school's permission.
+  showcaseOnWebsite  Boolean   @default(false)
+  showcaseQuote      String? // Short testimonial in the school's own words
+  showcaseQuoteBy    String? // e.g. "Mrs Funmi Adeyemi, Proprietor"
+  showcaseConsentAt  DateTime? // When the school's permission was recorded
+  showcaseOrder      Int? // Lower shows first; null sorts last
 
   admins                       SchoolAdmin[]
   teachers                     Teacher[]
@@ -110,10 +120,11 @@ model School {
   slugRedirects       SchoolSlugRedirect[]
   portalTransferCodes PortalTransferCode[]
 
-  subjectPlanEntries SubjectPlanEntry[]
-  subjectTracks      SubjectTrack[]
-  optionBlocks       OptionBlock[]
+  subjectPlanEntries    SubjectPlanEntry[]
+  subjectTracks         SubjectTrack[]
+  optionBlocks          OptionBlock[]
   studentSubjectChoices StudentSubjectChoice[]
+
   @@index([schoolId])
   @@index([isActive])
   @@index([isActive, createdAt])
@@ -404,6 +415,21 @@ model Subscription {
   paystackEmailToken       String? // For managing subscriptions via Paystack
   paystackCustomerId       String? // Store customer ID for recurring charges
   isRecurring              Boolean @default(false)
+
+  // Auto-renew: Paystack's reusable card token from the school's last payment. Never the card itself.
+  autoRenew             Boolean   @default(false)
+  billingYearly         Boolean   @default(false) // the period auto-renew buys
+  cardAuthorizationCode String?
+  cardLast4             String?
+  cardBrand             String?
+  cardBank              String?
+  cardExpMonth          String?
+  cardExpYear           String?
+  cardSavedAt           DateTime?
+  cardEmail             String? // Paystack charges a saved card only with the email it was saved under
+  renewalReminderFor    DateTime? // endDate the last "charging soon" reminder was sent for
+  lastAutoChargeAt      DateTime? // last automatic charge attempt, for retry spacing
+  autoChargeFailures    Int       @default(0)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

@@ -6,7 +6,10 @@ export interface PublicSchool {
   name: string;
   logo: string | null;
   type: string;
+  city: string | null;
   state: string | null;
+  quote: string | null;
+  quoteBy: string | null;
 }
 
 export interface PlatformStats {
@@ -24,40 +27,50 @@ export class PublicService {
    * Get all schools that are actively using Agora
    * Returns all active schools (not just those with enrollments) to match the hero stats
    */
+  /**
+   * Schools shown on the public website. Only schools a super admin has switched
+   * on (with the school's permission), that are verified and still running.
+   */
   async getPublicSchools(): Promise<PublicSchool[]> {
     const schools = await this.prisma.school.findMany({
       where: {
-        // Show all active schools, regardless of enrollment status
+        showcaseOnWebsite: true,
         isActive: true,
+        lifecycleStatus: 'ACTIVE',
+        registrationStatus: 'VERIFIED',
       },
       select: {
         id: true,
         name: true,
         logo: true,
+        city: true,
         state: true,
         hasPrimary: true,
         hasSecondary: true,
         hasTertiary: true,
+        showcaseQuote: true,
+        showcaseQuoteBy: true,
       },
-      orderBy: {
-        createdAt: 'desc',
-      },
-      take: 20, // Limit to 20 schools for the landing page
+      orderBy: [{ showcaseOrder: { sort: 'asc', nulls: 'last' } }, { name: 'asc' }],
+      take: 24,
     });
 
     return schools.map((school) => {
-      // Derive school type from boolean flags
       const types: string[] = [];
       if (school.hasPrimary) types.push('Primary');
       if (school.hasSecondary) types.push('Secondary');
       if (school.hasTertiary) types.push('Tertiary');
 
+      const quote = school.showcaseQuote?.trim() || null;
       return {
         id: school.id,
         name: school.name,
         logo: school.logo,
         type: types.join(' & ') || 'School',
+        city: school.city,
         state: school.state,
+        quote,
+        quoteBy: quote ? school.showcaseQuoteBy?.trim() || null : null,
       };
     });
   }
