@@ -52,6 +52,6 @@ import { PlatformFeeService } from './platform-fee.service';
     InvoicesService,
     PlatformFeeService,
   ],
-  exports: [BursaryAccessService, FinancialClearanceService, PlatformFeeService, BursaryLedgerService],
+  exports: [FinanceInsightsService, BursaryAccessService, FinancialClearanceService, PlatformFeeService, BursaryLedgerService],
 })
 export class BursaryModule {}

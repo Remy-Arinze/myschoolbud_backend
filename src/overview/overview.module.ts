@@ -1,0 +1,14 @@
+import { Module } from '@nestjs/common';
+import { DatabaseModule } from '../database/database.module';
+import { ResultsModule } from '../results/results.module';
+import { BursaryModule } from '../bursary/bursary.module';
+import { OverviewController } from './overview.controller';
+import { OverviewTodoService } from './overview-todo.service';
+import { OverviewInsightsService } from './overview-insights.service';
+
+@Module({
+  imports: [DatabaseModule, ResultsModule, BursaryModule],
+  controllers: [OverviewController],
+  providers: [OverviewTodoService, OverviewInsightsService],
+})
+export class OverviewModule {}
