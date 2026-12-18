@@ -10,6 +10,7 @@ import { generateSecurePasswordHash } from '../common/utils/password.utils';
 import { SubmitAdmissionApplicationDto, ApproveAdmissionApplicationDto } from './dto/admission-application.dto';
 import { NotificationService } from '../notification/notification.service';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
+import { EmailService } from '../email/email.service';
 
 /** Store MALE / FEMALE; anything else (blank, "UNSPECIFIED") is left unrecorded. */
 export function normalizeGender(value?: string | null): 'MALE' | 'FEMALE' | null {
@@ -19,6 +20,10 @@ export function normalizeGender(value?: string | null): 'MALE' | 'FEMALE' | null
   return null;
 }
 
+import { assertReviewRoom } from '../common/review/school-review';
+import { randomBytes } from 'crypto';
+import { Prisma } from '@prisma/client';
+import { lineApplies } from '../bursary/fee-structures.service';
 @Injectable()
 export class StudentAdmissionService {
   constructor(
@@ -29,6 +34,7 @@ export class StudentAdmissionService {
     private readonly subscriptionsService: SubscriptionsService,
     private readonly notificationService: NotificationService,
     private readonly schoolSettingsService: SchoolSettingsService,
+    private readonly emailService: EmailService,
   ) { }
 
   /**
@@ -60,6 +66,8 @@ export class StudentAdmissionService {
       studentData.academicYear
         ? Promise.resolve(studentData.academicYear)
         : this.resolveAdmissionYear(schoolId, studentData.classArmId),
+      // A school under review may hold only a few students
+      assertReviewRoom(this.prisma, schoolId, 'students'),
     ]);
     if (!school) {
       throw new BadRequestException('School not found');
@@ -259,12 +267,43 @@ export class StudentAdmissionService {
    * Submit an admission application (public)
    */
   async submitApplication(schoolId: string, dto: SubmitAdmissionApplicationDto) {
-    const school = await this.schoolRepository.findById(schoolId);
+    // One round: the school, its admission settings, and whether this email is already a student or applicant
+    const [school, admissionPolicy, existingUser, alreadyApplied] = await Promise.all([
+      this.schoolRepository.findById(schoolId),
+      this.schoolSettingsService.getAdmissionPolicy(schoolId),
+      dto.email
+        ? this.prisma.user.findUnique({ where: { email: dto.email }, select: { studentProfile: { select: { id: true } } } })
+        : null,
+      // The same child waiting already: same email, or same name with the same parent email
+      this.prisma.admissionApplication.findFirst({
+        where: {
+          schoolId,
+          status: AdmissionStatus.PENDING,
+          OR: [
+            ...(dto.email ? [{ email: { equals: dto.email, mode: 'insensitive' as const } }] : []),
+            ...(dto.parentEmail
+              ? [{
+                  parentEmail: { equals: dto.parentEmail, mode: 'insensitive' as const },
+                  firstName: { equals: dto.firstName.trim(), mode: 'insensitive' as const },
+                  lastName: { equals: dto.lastName.trim(), mode: 'insensitive' as const },
+                }]
+              : []),
+          ],
+        },
+        select: { id: true },
+      }),
+    ]);
+    if (!dto.email && !dto.parentEmail) {
+      throw new BadRequestException("Give the child's email or a parent's email, so the school can reply.");
+    }
     if (!school) {
       throw new BadRequestException('School not found');
     }
+    // Admissions are public: a school must be verified before it takes applications
+    if (school.registrationStatus !== 'VERIFIED') {
+      throw new BadRequestException('This school is not currently accepting applications.');
+    }
 
-    const admissionPolicy = await this.schoolSettingsService.getAdmissionPolicy(schoolId);
     if (!admissionPolicy.applicationsOpen) {
       throw new BadRequestException('This school is not currently accepting applications.');
     }
@@ -274,6 +313,7 @@ export class StudentAdmissionService {
 
     const formFields = (admissionPolicy.formFields as Array<{
       key: string;
+      label?: string;
       required?: boolean;
       visible?: boolean;
     }> | null) ?? [];
@@ -291,23 +331,23 @@ export class StudentAdmissionService {
     for (const field of formFields) {
       if (field.visible === false) continue;
       if (!field.required) continue;
+      // A required child email is met by a parent's email: many children have none.
+      // (Older policies saved email as required because the system once needed it.)
+      if (field.key === 'email' && dto.parentEmail?.trim()) continue;
       const value = dtoRecord[field.key];
       if (value == null || String(value).trim() === '') {
-        throw new BadRequestException(`${field.key} is required.`);
+        throw new BadRequestException(`${field.label || field.key} is required.`);
       }
     }
 
-    // Check if student email exists globally
-    const existingUser = await this.prisma.user.findUnique({
-      where: { email: dto.email },
-      include: { studentProfile: true },
-    });
-
-    if (existingUser && existingUser.studentProfile) {
+    if (existingUser?.studentProfile) {
       throw new ConflictException(
-        `A student with email ${dto.email} already exists in the Schoolbud system. ` +
-        `Please log in and initiate a transfer instead.`
+        `${dto.email} already belongs to a student on Schoolbud. ` +
+        `Ask the current school for a transfer code instead of applying again.`
       );
+    }
+    if (alreadyApplied) {
+      throw new ConflictException('An application for this child is already waiting for review at this school.');
     }
 
     const application = await this.prisma.admissionApplication.create({
@@ -337,8 +377,16 @@ export class StudentAdmissionService {
         emergencyContactPhone: dto.emergencyContactPhone,
         medicalNotes: dto.medicalNotes,
         status: AdmissionStatus.PENDING,
+        statusToken: randomBytes(18).toString('base64url'),
       },
     });
+
+    // Confirmation with the private status link, to the child and/or the parent
+    for (const email of this.contacts(application)) {
+      void this.emailService
+        .sendApplicationReceivedEmail(email, `${dto.firstName} ${dto.lastName}`, school.name, application.statusToken!)
+        .catch(() => undefined);
+    }
 
     try {
       void this.notificationService.notifySchoolAdmins(schoolId, {
@@ -353,7 +401,102 @@ export class StudentAdmissionService {
       // Notifications must never interrupt a public application submission.
     }
 
-    return application;
+    // The public caller gets only what it needs: no echo of the child's details
+    return { id: application.id, statusToken: application.statusToken, status: application.status };
+  }
+
+  /** Where emails about an application go: the child's email and the parent's, without repeats. */
+  private contacts(a: { email: string | null; parentEmail: string | null }) {
+    return [...new Set([a.email, a.parentEmail].filter((e): e is string => !!e).map((e) => e.toLowerCase()))];
+  }
+
+  /** The family's status page: just enough to know where things stand. */
+  async applicationStatus(token: string) {
+    const a = await this.prisma.admissionApplication.findUnique({
+      where: { statusToken: token },
+      select: {
+        firstName: true,
+        lastName: true,
+        classLevel: true,
+        status: true,
+        createdAt: true,
+        reviewedAt: true,
+        rejectionReason: true,
+        school: { select: { id: true, name: true, logo: true, email: true, phone: true } },
+      },
+    });
+    if (!a) throw new NotFoundException('We could not find that application. Check the link in your email.');
+    return {
+      applicant: `${a.firstName} ${a.lastName}`,
+      classLevel: a.classLevel,
+      status: a.status,
+      submittedAt: a.createdAt,
+      decidedAt: a.status === AdmissionStatus.PENDING ? null : a.reviewedAt,
+      reason: a.status === AdmissionStatus.DECLINED ? a.rejectionReason : null,
+      school: a.school,
+    };
+  }
+
+  /**
+   * What a child placed in this arm would be billed this term: published fee plans that target the
+   * arm (whole school, its class, the arm itself, or its faculty), with per-class prices applied.
+   */
+  async feePreview(schoolId: string, classArmId: string) {
+    const arm = await this.prisma.classArm.findFirst({
+      where: { id: classArmId, classLevel: { schoolId } },
+      select: { id: true, classLevel: { select: { id: true, type: true, facultyId: true } } },
+    });
+    if (!arm) throw new NotFoundException('Class not found');
+    const term = await this.prisma.term.findFirst({
+      where: {
+        status: TermStatus.ACTIVE,
+        academicSession: { schoolId, status: SessionStatus.ACTIVE, OR: [{ schoolType: arm.classLevel.type }, { schoolType: null }] },
+      },
+      orderBy: { number: 'desc' },
+      select: { id: true, name: true, academicSessionId: true },
+    });
+    if (!term) return { term: null, plans: [], required: 0, optional: 0 };
+    const scopes: Prisma.FeeStructureTargetWhereInput[] = [
+      { scope: 'SCHOOL' },
+      { scope: 'CLASS_LEVEL', scopeId: arm.classLevel.id },
+      { scope: 'CLASS_ARM', scopeId: arm.id },
+      ...(arm.classLevel.facultyId ? [{ scope: 'FACULTY' as const, scopeId: arm.classLevel.facultyId }] : []),
+    ];
+    const structures = await this.prisma.feeStructure.findMany({
+      where: {
+        schoolId,
+        status: 'PUBLISHED',
+        OR: [{ termId: term.id }, { termId: null, academicSessionId: term.academicSessionId }],
+        AND: [{ OR: [{ schoolType: null }, { schoolType: arm.classLevel.type }] }],
+        targets: { some: { OR: scopes } },
+      },
+      select: {
+        id: true,
+        name: true,
+        pocket: { select: { name: true } },
+        lines: { select: { amount: true, isOptional: true, appliesTo: true, dueDate: true, category: { select: { name: true } } } },
+      },
+    });
+    const plans = structures
+      .map((s) => {
+        const lines = s.lines.filter((l) => lineApplies(l.appliesTo, arm.classLevel.id));
+        const sum = (opt: boolean) => lines.filter((l) => l.isOptional === opt).reduce((t, l) => t + Number(l.amount), 0);
+        return {
+          id: s.id,
+          name: s.pocket?.name ?? s.name,
+          required: sum(false),
+          optional: sum(true),
+          dueDate: lines.reduce<Date | null>((d, l) => (!d || l.dueDate < d ? l.dueDate : d), null),
+          items: lines.map((l) => ({ name: l.category.name, amount: Number(l.amount), optional: l.isOptional })),
+        };
+      })
+      .filter((p) => p.items.length);
+    return {
+      term: term.name,
+      plans,
+      required: plans.reduce((t, p) => t + p.required, 0),
+      optional: plans.reduce((t, p) => t + p.optional, 0),
+    };
   }
 
   /**
@@ -381,16 +524,22 @@ export class StudentAdmissionService {
       throw new NotFoundException('Application not found');
     }
 
-    if (application.status !== AdmissionStatus.PENDING) {
-      throw new BadRequestException('Application is already processed');
+    // Claim it first, so a double click or a second admin can't admit the same child twice
+    const claimed = await this.prisma.admissionApplication.updateMany({
+      where: { id: applicationId, status: AdmissionStatus.PENDING },
+      data: { status: AdmissionStatus.ACCEPTED, reviewedBy: reviewerId, reviewedAt: new Date() },
+    });
+    if (!claimed.count) {
+      throw new BadRequestException('This application has already been dealt with.');
     }
+    const armId = approvalDto.classArmId || application.classArmId || undefined;
 
     // Convert application data to AddStudentDto
     const studentData: AddStudentDto = {
       firstName: application.firstName,
       middleName: application.middleName || undefined,
       lastName: application.lastName,
-      email: application.email,
+      email: application.email || undefined,
       phone: application.phone || undefined,
       dateOfBirth: application.dateOfBirth.toISOString(),
       gender: application.gender,
@@ -398,28 +547,49 @@ export class StudentAdmissionService {
       nationality: application.nationality,
       state: application.state,
       classLevel: approvalDto.classLevel || application.classLevel || undefined,
-      classArmId: approvalDto.classArmId || application.classArmId || undefined,
-      academicYear: approvalDto.academicYear || application.academicYear || undefined,
+      classArmId: armId,
+      // An arm belongs to one academic year: let it decide. Otherwise the school's running session.
+      academicYear: armId ? undefined : approvalDto.academicYear || undefined,
       parentName: application.parentName,
       parentPhone: application.parentPhone,
       parentEmail: application.parentEmail || undefined,
       parentRelationship: application.parentRelationship,
     } as any;
 
-    // Use existing addStudent logic
-    const result = await this.addStudent(schoolId, studentData);
-
-    // Update application status
-    await this.prisma.admissionApplication.update({
-      where: { id: applicationId },
-      data: {
-        status: AdmissionStatus.ACCEPTED,
-        reviewedBy: reviewerId,
-        reviewedAt: new Date(),
-      },
-    });
-
+    // Use existing addStudent logic; if admitting fails, the application goes back to waiting
+    let result: Awaited<ReturnType<StudentAdmissionService['addStudent']>>;
     try {
+      result = await this.addStudent(schoolId, studentData);
+    } catch (e) {
+      await this.prisma.admissionApplication.update({
+        where: { id: applicationId },
+        data: { status: AdmissionStatus.PENDING, reviewedBy: null, reviewedAt: null },
+      });
+      throw e;
+    }
+
+    // The family hears back by email, with the sign-in ID (the student also gets the set-password email)
+    void (async () => {
+      const enr = await this.prisma.enrollment.findFirst({
+        where: { studentId: result.id, schoolId, isActive: true },
+        select: { classLevel: true, classArm: { select: { name: true } } },
+      });
+      const school = await this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } });
+      const classLabel = [enr?.classLevel, enr?.classArm?.name].filter(Boolean).join(' ') || 'their class';
+      for (const email of this.contacts(application)) {
+        await this.emailService
+          .sendAdmissionAcceptedEmail(email, `${application.firstName} ${application.lastName}`, school?.name ?? 'The school', {
+            classLabel,
+            publicId: result.publicId,
+            statusToken: application.statusToken,
+            studentHasEmail: !!application.email,
+          })
+          .catch(() => undefined);
+      }
+    })().catch(() => undefined);
+
+    // In the background: the admin doesn't wait for the new student's welcome notice
+    void (async () => {
       const user = application.email
         ? await this.prisma.user.findUnique({ where: { email: application.email }, select: { id: true } })
         : null;
@@ -435,9 +605,7 @@ export class StudentAdmissionService {
           metadata: { applicationId },
         });
       }
-    } catch {
-      // Admission completion is independent of notification delivery.
-    }
+    })().catch(() => undefined); // admission completion is independent of notification delivery
 
     return result;
   }
@@ -454,8 +622,8 @@ export class StudentAdmissionService {
       throw new NotFoundException('Application not found');
     }
 
-    const rejected = await this.prisma.admissionApplication.update({
-      where: { id: applicationId },
+    const done = await this.prisma.admissionApplication.updateMany({
+      where: { id: applicationId, status: AdmissionStatus.PENDING },
       data: {
         status: AdmissionStatus.DECLINED,
         rejectionReason: reason,
@@ -463,6 +631,18 @@ export class StudentAdmissionService {
         reviewedAt: new Date(),
       },
     });
+    if (!done.count) {
+      throw new BadRequestException('This application has already been dealt with.');
+    }
+    const rejected = { ...application, status: AdmissionStatus.DECLINED, rejectionReason: reason };
+
+    // Applicants have no account yet: the email is the only way they hear back
+    const school = await this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } });
+    for (const email of this.contacts(application)) {
+      void this.emailService
+        .sendAdmissionDeclinedEmail(email, `${application.firstName} ${application.lastName}`, school?.name ?? 'The school', reason, application.statusToken)
+        .catch(() => undefined);
+    }
 
     try {
       const user = application.email

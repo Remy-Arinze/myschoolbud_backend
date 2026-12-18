@@ -6,6 +6,7 @@ import { SubscriptionTier } from '../subscriptions/dto/subscription.dto';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { SubscriptionBillingService } from '../subscriptions/subscription-billing.service';
 import { SubscriptionAuditService } from '../subscriptions/subscription-audit.service';
+import { PlanPricingService } from '../subscriptions/pricing/plan-pricing.service';
 import {
   addPaidPeriod,
   getSubscriptionGraceMs,
@@ -16,6 +17,7 @@ import { SchoolBillingPhase } from '@prisma/client';
 import { NotificationService } from '../notification/notification.service';
 import { EmailService } from '../email/email.service';
 import * as crypto from 'crypto';
+import { TERM_BILL_PAYSTACK_EVENT, TERM_BILL_REF_PREFIX } from './term-billing/term-billing.service';
 
 const EMPTY_CARD = {
   cardAuthorizationCode: null,
@@ -88,6 +90,7 @@ export class PaymentsService {
   // Pricing configuration (in Naira) - 3 tiers: FREE, PRO, PRO_PLUS
   private readonly pricing: Record<SubscriptionTier, { monthly: number; yearly: number }> = {
     [SubscriptionTier.FREE]: { monthly: 0, yearly: 0 },
+    [SubscriptionTier.CORE]: { monthly: 0, yearly: 0 }, // per student per term only
     [SubscriptionTier.PRO]: { monthly: 49999, yearly: 499990 },
     [SubscriptionTier.PRO_PLUS]: { monthly: 99999, yearly: 999990 },
     [SubscriptionTier.CUSTOM]: { monthly: 0, yearly: 0 },
@@ -103,6 +106,7 @@ export class PaymentsService {
     private readonly events: EventEmitter2,
     private readonly notifications: NotificationService,
     private readonly email: EmailService,
+    private readonly planPricing: PlanPricingService,
   ) {
     this.secretKey = this.configService.get<string>('PAYSTACK_SECRET_KEY') || null;
 
@@ -153,12 +157,20 @@ export class PaymentsService {
     isYearly: boolean,
   ): Promise<{ amount: number; mode: 'NEW' | 'RENEW' | 'UPGRADE'; fullPrice: number }> {
     const fullPrice = await this.getPlanPrice(tier, isYearly);
+    const current = await this.prisma.subscription.findUnique({ where: { schoolId }, select: { billingModel: true } });
+    if (current?.billingModel === 'PER_STUDENT_TERM' || (await this.isPerStudentPlan(schoolId, tier))) {
+      throw new BadRequestException('This plan is billed per student each term. Choose it on the Plan & billing page.');
+    }
+    if (fullPrice <= 0) {
+      // Per-student plans (Core, and Pro once it moves) are paid by term bill, not checkout
+      throw new BadRequestException('This plan is billed per student each term. Term billing opens soon.');
+    }
     const sub = await this.prisma.subscription.findUnique({ where: { schoolId } });
     const hasTimeLeft = !!sub?.endDate && sub.endDate.getTime() > Date.now() && sub.tier !== SubscriptionTier.FREE;
     if (!sub || !hasTimeLeft) return { amount: fullPrice, mode: 'NEW', fullPrice };
     if (sub.tier === tier) return { amount: fullPrice, mode: 'RENEW', fullPrice };
 
-    const order: Record<string, number> = { FREE: 0, PRO: 1, PRO_PLUS: 2, CUSTOM: 3 };
+    const order: Record<string, number> = { FREE: 0, CORE: 1, PRO: 2, PRO_PLUS: 3, CUSTOM: 4 };
     if ((order[tier] ?? 0) < (order[sub.tier] ?? 0)) {
       throw new BadRequestException(
         'You can move to a smaller plan when this one ends. Until then you keep everything you paid for.',
@@ -167,6 +179,13 @@ export class PaymentsService {
     const unused = await this.unusedCredit(sub);
     // Paystack's smallest charge is ₦100
     return { amount: Math.max(100, Math.floor(fullPrice - unused)), mode: 'UPGRADE', fullPrice };
+  }
+
+  /** The school's plan for this tier is sold per student per term (not monthly). */
+  private async isPerStudentPlan(schoolId: string, tier: SubscriptionTier): Promise<boolean> {
+    if (tier === SubscriptionTier.FREE) return false;
+    const price = await this.planPricing.priceForSchool(schoolId, tier as any).catch(() => null);
+    return price?.pricingModel === 'PER_STUDENT_TERM';
   }
 
   /** Value of the time left on the current paid period, from what was last paid for it. */
@@ -350,10 +369,12 @@ export class PaymentsService {
   async runAutoRenewals(now = new Date()): Promise<{ reminded: number; charged: number; failed: number }> {
     const result = { reminded: 0, charged: 0, failed: 0 };
     if (!this.secretKey) return result;
+    // Term-billed schools are charged per bill by TermBillingService
     const base = {
       autoRenew: true,
       cardAuthorizationCode: { not: null },
       tier: { not: SubscriptionTier.FREE as any },
+      billingModel: 'FLAT_PERIOD' as const,
     };
 
     const [toRemind, toCharge] = await Promise.all([
@@ -374,6 +395,7 @@ export class PaymentsService {
     ]);
 
     for (const sub of toRemind) {
+      if (await this.isPerStudentPlan(sub.schoolId, sub.tier as any)) continue;
       if (sub.renewalReminderFor?.getTime() === sub.endDate!.getTime()) continue;
       await this.prisma.subscription.update({ where: { id: sub.id }, data: { renewalReminderFor: sub.endDate } });
       await this.sendChargeReminder(sub, sub.school.name);
@@ -381,6 +403,8 @@ export class PaymentsService {
     }
 
     for (const sub of toCharge) {
+      // A plan now sold per term is not renewed monthly: the school moves to term billing instead
+      if (await this.isPerStudentPlan(sub.schoolId, sub.tier as any)) continue;
       const ok = await this.chargeSavedCard(sub, sub.school.name, now);
       if (ok === true) result.charged++;
       else if (ok === false) result.failed++;
@@ -633,6 +657,11 @@ export class PaymentsService {
    * Handle successful payment - upgrade subscription
    */
   async handleSuccessfulPayment(reference: string, paystackData?: any): Promise<void> {
+    // Term bills settle in TermBillingService, which re-verifies with Paystack itself
+    if (reference.startsWith(TERM_BILL_REF_PREFIX)) {
+      await this.events.emitAsync(TERM_BILL_PAYSTACK_EVENT, { event: 'charge.success', data: { reference } });
+      return;
+    }
     // Check idempotency
     if (await this.audit.isProcessed(reference)) {
       this.logger.log(`Payment ${reference} already processed (idempotency)`);
@@ -697,9 +726,10 @@ export class PaymentsService {
     const base = extendsCurrent ? new Date(currentEnd!) : now;
     const endDate = addPaidPeriod(base, metadata.isYearly);
 
-    const limits =
-      this.subscriptionsService.getTierLimitCaps(metadata.tier) ||
-      this.subscriptionsService.getTierLimitCaps(SubscriptionTier.FREE);
+    const { planId, ...limits } = await this.subscriptionsService.getPlanLimitCaps(
+      payment.subscription.schoolId,
+      metadata.tier,
+    );
 
     const sub = payment.subscription;
     let newAiCredits = limits.aiCredits;
@@ -716,6 +746,7 @@ export class PaymentsService {
     // Atomically update the subscription
     await this.subscriptionBillingService.onSuccessfulPaidRenewal(payment.subscription.schoolId, {
       tier: metadata.tier as any,
+      ...(planId ? { planId } : {}),
       endDate,
       isActive: true,
       maxStudents: limits.maxStudents,
@@ -836,6 +867,14 @@ export class PaymentsService {
       return;
     }
 
+    if (
+      (event === 'charge.success' || event === 'charge.failed') &&
+      (data?.metadata?.product === 'TERM_BILL' || String(data?.reference || '').startsWith(TERM_BILL_REF_PREFIX))
+    ) {
+      await this.events.emitAsync(TERM_BILL_PAYSTACK_EVENT, { event, data });
+      return;
+    }
+
     // Handle initial payment success (standard transaction)
     if (event === 'charge.success') {
       if (data?.metadata?.product === 'BUD' || String(data?.reference || '').startsWith('agora_bud_')) {
@@ -918,7 +957,7 @@ export class PaymentsService {
   }) {
     if (!this.secretKey) throw new BadRequestException('Payment service is not configured');
     const plan = await this.prisma.budPlan.findUnique({ where: { id: options.planId } });
-    if (!plan || !plan.isActive) throw new BadRequestException('Bud plan not found');
+    if (!plan || !plan.isActive || plan.forSchools) throw new BadRequestException('Bud plan not found');
     const reference = `agora_bud_${options.studentId.slice(-6)}_${Date.now()}`;
     const payload = {
       email: options.email,

@@ -329,6 +329,11 @@ export class InvoicesService {
         where: { id: invoiceId },
         data: { status: 'VOID', voidedAt: new Date(), voidReason: reason, balance: 0 },
       });
+      // A voided bill gives its Schoolbud line back, so a new bill this term can carry it.
+      const sbLines = await tx.invoiceLine.findMany({ where: { invoiceId, isSchoolbudLine: true }, select: { id: true } });
+      if (sbLines.length) await tx.schoolbudLineCharge.deleteMany({ where: { invoiceLineId: { in: sbLines.map((l) => l.id) } } });
+      const budLines = await tx.invoiceLine.findMany({ where: { invoiceId, isBudLine: true }, select: { id: true } });
+      if (budLines.length) await tx.budLineCharge.deleteMany({ where: { invoiceLineId: { in: budLines.map((l) => l.id) }, paidAt: null } });
       if (owed.greaterThan(0)) {
         await this.ledger.write(tx, {
           schoolId,
@@ -470,6 +475,8 @@ export class InvoicesService {
         isOptional: l.isOptional,
         accepted: l.accepted,
         clearanceRelevant: l.clearanceRelevant,
+        isSchoolbudLine: l.isSchoolbudLine,
+        isBudLine: l.isBudLine,
       })),
       adjustments: inv.adjustments.map((a) => ({
         id: a.id,

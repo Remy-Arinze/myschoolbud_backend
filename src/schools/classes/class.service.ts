@@ -3,7 +3,9 @@ import {
   BadRequestException,
   ConflictException,
   NotFoundException,
+  ForbiddenException,
 } from '@nestjs/common';
+import { ClassTeachingService } from './class-teaching.service';
 import { PrismaService } from '../../database/prisma.service';
 import { EmailService } from '../../email/email.service';
 import { SchoolRepository } from '../domain/repositories/school.repository';
@@ -28,6 +30,7 @@ export class ClassService {
     private readonly schoolValidator: SchoolValidatorService,
     private readonly notificationService: NotificationService,
     private readonly schoolSettingsService: SchoolSettingsService,
+    private readonly classTeaching: ClassTeachingService,
   ) { }
 
   // Access Prisma models using bracket notation for reserved keywords
@@ -45,40 +48,6 @@ export class ClassService {
 
   private get classLevelModel() {
     return (this.prisma as any)['classLevel'];
-  }
-
-  /**
-   * Check if school uses ClassArms (has any ClassArms for PRIMARY/SECONDARY)
-   */
-  private async schoolUsesClassArms(
-    schoolId: string,
-    academicYear: string,
-    typeFilter?: ClassType
-  ): Promise<boolean> {
-    const where: any = {
-      classLevel: {
-        schoolId,
-      },
-      academicYear,
-      isActive: true,
-    };
-
-    // Filter by type if provided
-    if (typeFilter && typeFilter !== ClassType.TERTIARY) {
-      where.classLevel = {
-        ...where.classLevel,
-        type: typeFilter,
-      };
-    } else {
-      // For PRIMARY/SECONDARY only (TERTIARY doesn't use ClassArms)
-      where.classLevel = {
-        ...where.classLevel,
-        type: { in: ['PRIMARY', 'SECONDARY'] },
-      };
-    }
-
-    const classArmCount = await this.classArmModel.count({ where });
-    return classArmCount > 0;
   }
 
   /**
@@ -165,24 +134,21 @@ export class ClassService {
    * For TERTIARY: Returns Classes (backward compatibility)
    */
   async getTeacherClasses(schoolId: string, teacherId: string): Promise<ClassDto[]> {
-    // Validate school exists
-    const school = await this.schoolRepository.findById(schoolId);
+    // School, teacher and the school's set-up in one round (the dev DB is remote; trips add up)
+    const [school, teacher, structure] = await Promise.all([
+      this.schoolRepository.findById(schoolId),
+      this.prisma.teacher.findFirst({
+        where: { OR: [{ id: teacherId }, { teacherId: teacherId }], schoolId },
+      }),
+      this.schoolSettingsService.getStructureConfig(schoolId),
+    ]);
     if (!school) {
       throw new BadRequestException('School not found');
     }
-
-    // Validate teacher exists in school - check both id and teacherId fields
-    const teacher = await this.prisma.teacher.findFirst({
-      where: {
-        OR: [{ id: teacherId }, { teacherId: teacherId }],
-        schoolId: school.id,
-      },
-    });
     if (!teacher) {
       throw new NotFoundException('Teacher not found in this school');
     }
 
-    const structure = await this.schoolSettingsService.getStructureConfig(school.id);
     if (structure.teacherScope === 'ALL_SCHOOL') {
       // Each section's own running session decides its year
       const [arms, tertiary] = await Promise.all([
@@ -194,110 +160,76 @@ export class ClassService {
       return [...byId.values()];
     }
 
-    // The teacher's section's running session decides the year, as on the admin screens
-    const academicYear = await this.resolveAcademicYear(school.id, teacher.schoolType ?? undefined);
-
-    // Check if school uses ClassArms (for PRIMARY/SECONDARY)
-    const usesClassArms = await this.schoolUsesClassArms(school.id, academicYear);
-
-    if (usesClassArms) {
-      // Get unique ClassArm IDs from multiple sources:
-      // 1. ClassTeacher records (form teacher assignments - PRIMARY)
-      // 2. TimetablePeriod records (timetable-based assignments - SECONDARY)
-      const classArmIds = new Set<string>();
-
-      // 1. Get ClassArms from ClassTeacher records (form teacher for PRIMARY)
-      const [classTeacherAssignments, timetablePeriods] = await Promise.all([(this.prisma as any).classTeacher.findMany({
-        where: {
-          teacherId: teacher.id,
-          classArmId: { not: null },
-          classArm: {
-            isActive: true,
-            classLevel: {
-              schoolId: school.id,
-            },
-          },
-        },
-        select: {
-          classArmId: true,
-        },
+    // A teacher's classes: what they're assigned this session (subjects, form/class teacher,
+    // option blocks) plus anything on the running term's timetable. Past terms don't count.
+    const thisSession = { OR: [{ sessionId: null }, { session: { status: 'ACTIVE' as const } }] };
+    const [armCount, assigned, formArms, blockOptions, timetabled] = await Promise.all([
+      this.prisma.classArm.count({ where: { isActive: true, classLevel: { schoolId: school.id } } }),
+      this.prisma.classTeacher.findMany({
+        where: { teacherId: teacher.id, classArmId: { not: null }, ...thisSession },
+        select: { classArmId: true },
       }),
-      // 2. ClassArms from TimetablePeriod records (for SECONDARY schools),
-      // where teachers are assigned via the timetable
+      this.prisma.classArm.findMany({ where: { classTeacherId: teacher.id }, select: { id: true } }),
+      this.prisma.optionBlockOption.findMany({
+        where: { teacherId: teacher.id, block: { schoolId: school.id } },
+        select: { block: { select: { classLevelId: true } } },
+      }),
       this.prisma.timetablePeriod.findMany({
-        where: {
-          teacherId: teacher.id,
-          classArmId: { not: null },
-          type: 'LESSON',
-        },
-        select: {
-          classArmId: true,
-        },
+        where: { teacherId: teacher.id, classArmId: { not: null }, type: 'LESSON', term: { status: 'ACTIVE' } },
+        select: { classArmId: true },
         distinct: ['classArmId'],
-      })]);
-      classTeacherAssignments.forEach((ct: any) => {
-        if (ct.classArmId) classArmIds.add(ct.classArmId);
-      });
-      timetablePeriods.forEach((period: any) => {
-        if (period.classArmId) classArmIds.add(period.classArmId);
-      });
+      }),
+    ]);
 
-      // If no classes found, return empty array
-      if (classArmIds.size === 0) {
-        return [];
-      }
+    // Schools with class arms (Primary/Secondary); the course-based path is further down
+    if (armCount > 0) {
+      const classArmIds = new Set<string>();
+      for (const r of [...assigned, ...timetabled]) if (r.classArmId) classArmIds.add(r.classArmId);
+      for (const a of formArms) classArmIds.add(a.id);
+      const blockLevels = [...new Set(blockOptions.map((o) => o.block.classLevelId))];
 
-      // Fetch full ClassArm data for all collected IDs
-      const classArms = await (this.prisma as any).classArm.findMany({
-        where: {
-          id: { in: Array.from(classArmIds) },
-          isActive: true,
-          classLevel: {
-            schoolId: school.id,
-          },
-        },
-        include: {
-          classLevel: true,
-          classTeachers: {
-            include: {
-              teacher: true,
+      const classArms = classArmIds.size || blockLevels.length
+        ? await this.prisma.classArm.findMany({
+            where: {
+              isActive: true,
+              classLevel: { schoolId: school.id, isActive: true },
+              OR: [{ id: { in: [...classArmIds] } }, ...(blockLevels.length ? [{ classLevelId: { in: blockLevels } }] : [])],
             },
-          },
-        },
-        orderBy: [{ classLevel: { level: 'asc' } }, { name: 'asc' }],
-      });
+            select: {
+              id: true, name: true, classLevelId: true, classTeacherId: true, academicYear: true, isActive: true, createdAt: true, updatedAt: true,
+              classLevel: { select: { name: true, type: true, schoolId: true } },
+            },
+            orderBy: [{ classLevel: { level: 'asc' } }, { name: 'asc' }],
+          })
+        : [];
+      if (!classArms.length) return [];
 
-      // Student counts and the subjects this teacher teaches, for every arm at once
-      const armIds = classArms.map((arm: any) => arm.id);
-      const [counts, lessons] = await Promise.all([
+      const armIds = classArms.map((arm) => arm.id);
+      const [counts, teaching] = await Promise.all([
         this.prisma.enrollment.groupBy({
           by: ['classArmId'],
-          where: { schoolId: school.id, classArmId: { in: armIds }, isActive: true, academicYear },
+          where: { schoolId: school.id, classArmId: { in: armIds }, isActive: true },
           _count: { _all: true },
         }),
-        this.prisma.timetablePeriod.findMany({
-          where: { teacherId: teacher.id, classArmId: { in: armIds }, type: 'LESSON' },
-          select: { classArmId: true, subjectId: true, subject: { select: { id: true, name: true } } },
-          distinct: ['classArmId', 'subjectId'],
-        }),
+        this.classTeaching.forArms(school.id, classArms),
       ]);
       const countByArm = new Map(counts.map((c) => [c.classArmId, c._count._all]));
-      const subjectsByArm = new Map<string, string[]>();
-      for (const l of lessons) {
-        if (!l.classArmId || !l.subject) continue;
-        const list = subjectsByArm.get(l.classArmId) ?? [];
-        list.push(l.subject.name);
-        subjectsByArm.set(l.classArmId, list);
-      }
+      const teachingByArm = new Map(teaching.map((t) => [t.classArmId, t]));
 
-      const classArmsWithCounts = await Promise.all(
-        classArms.map(async (arm: any) => {
-          const studentsCount = countByArm.get(arm.id) ?? 0;
-          const teacherSubjects = (subjectsByArm.get(arm.id) ?? []).join(', ');
-
-          return {
+      return classArms
+        .map((arm) => {
+          const t = teachingByArm.get(arm.id)!;
+          const mine = t.subjects.filter((x) => x.teacher?.id === teacher.id && !x.viaClassTeacher).map((x) => x.name);
+          const isForm = t.formTeacher?.id === teacher.id;
+          // Option-block levels add every arm; keep only arms where they teach or lead the class
+          if (!isForm && !mine.length && !classArmIds.has(arm.id)) return null;
+          const others = t.subjects
+            .filter((x) => x.teacher && x.teacher.id !== teacher.id && !x.viaClassTeacher)
+            .reduce((m, x) => m.set(x.teacher!.id, { ...x.teacher!, subjects: [...(m.get(x.teacher!.id)?.subjects ?? []), x.name] }), new Map<string, { id: string; name: string; subjects: string[] }>());
+          const split = (name: string) => ({ firstName: name.split(' ')[0], lastName: name.split(' ').slice(1).join(' ') });
+          return this.mapToClassDto({
             id: arm.id,
-            name: `${arm.classLevel.name} ${arm.name}`, // e.g., "JSS 1 Gold"
+            name: t.className,
             code: null,
             classLevel: arm.classLevel.name,
             type: arm.classLevel.type,
@@ -307,48 +239,31 @@ export class ClassService {
             createdAt: arm.createdAt,
             updatedAt: arm.updatedAt,
             schoolId: school.id,
-            studentsCount,
+            studentsCount: countByArm.get(arm.id) ?? 0,
             teachers: [
-              // Include the current teacher with their subjects in this class
               {
-                id: `timetable-${teacher.id}-${arm.id}`,
+                id: `me-${teacher.id}-${arm.id}`,
                 teacherId: teacher.id,
                 firstName: teacher.firstName,
                 lastName: teacher.lastName,
                 email: teacher.email,
-                subject: teacherSubjects || null,
-                isPrimary:
-                  arm.classTeachers?.some(
-                    (ct: any) => ct.teacherId === teacher.id && ct.isPrimary
-                  ) || false,
-                isFormTeacher:
-                  arm.classTeachers?.some(
-                    (ct: any) => ct.teacherId === teacher.id && ct.isFormTeacher
-                  ) || false,
+                subject: mine.join(', ') || null,
+                isPrimary: isForm,
+                isFormTeacher: isForm,
                 createdAt: arm.createdAt,
               },
-              // Include other form teachers if any
-              ...arm.classTeachers
-                .filter((ct: any) => ct.teacherId !== teacher.id)
-                .map((ct: any) => ({
-                  id: ct.id,
-                  teacherId: ct.teacher.id,
-                  firstName: ct.teacher.firstName,
-                  lastName: ct.teacher.lastName,
-                  email: ct.teacher.email,
-                  subject: ct.subject || ct.teacher.subject,
-                  isPrimary: ct.isPrimary,
-                  isFormTeacher: !!ct.isFormTeacher,
-                  createdAt: ct.createdAt,
-                })),
+              ...(t.formTeacher && !isForm
+                ? [{ id: `form-${t.formTeacher.id}-${arm.id}`, teacherId: t.formTeacher.id, ...split(t.formTeacher.name), email: null, subject: null, isPrimary: true, isFormTeacher: true, createdAt: arm.createdAt }]
+                : []),
+              ...[...others.values()]
+                .filter((o) => o.id !== t.formTeacher?.id)
+                .map((o) => ({ id: `t-${o.id}-${arm.id}`, teacherId: o.id, ...split(o.name), email: null, subject: o.subjects.join(', '), isPrimary: false, isFormTeacher: false, createdAt: arm.createdAt })),
             ],
             classArmId: arm.id,
             classLevelId: arm.classLevelId,
-          };
+          });
         })
-      );
-
-      return classArmsWithCounts.map((arm: any) => this.mapToClassDto(arm));
+        .filter((c): c is ClassDto => !!c);
     }
 
     // Fallback to Classes (for schools without ClassArms or TERTIARY - backward compatibility)
@@ -544,6 +459,15 @@ export class ClassService {
    * For PRIMARY/SECONDARY: If classId is ClassArm, returns ClassArm data
    * For TERTIARY: Returns Class data (backward compatibility)
    */
+  /** A student may only read their own class arm. */
+  async assertStudentInArm(schoolId: string, classArmId: string, userId: string) {
+    const enrolled = await this.prisma.enrollment.findFirst({
+      where: { schoolId, classArmId, isActive: true, student: { userId } },
+      select: { id: true },
+    });
+    if (!enrolled) throw new ForbiddenException('You can only see your own class');
+  }
+
   async getClassById(schoolId: string, classId: string): Promise<ClassDto> {
     const school = await this.schoolRepository.findById(schoolId);
     if (!school) {
@@ -555,7 +479,9 @@ export class ClassService {
       where: { id: classId },
       include: {
         classLevel: true,
+        // This session's assignments (and older ones saved before sessions were recorded)
         classTeachers: {
+          where: { OR: [{ sessionId: null }, { session: { status: 'ACTIVE' } }] },
           include: {
             teacher: true,
           },

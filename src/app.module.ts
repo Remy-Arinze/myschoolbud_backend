@@ -1,3 +1,4 @@
+import { queueDashboardAuth } from './common/security/queue-dashboard-auth';
 import { Module, NestModule, MiddlewareConsumer, RequestMethod } from '@nestjs/common';
 import { SectionScopeInterceptor } from './common/interceptors/section-scope.interceptor';
 import { ConfigModule } from '@nestjs/config';
@@ -6,8 +7,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ThrottlerModule, ThrottlerStorage } from '@nestjs/throttler';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { Reflector } from '@nestjs/core';
-import { ThrottlerWithHeadersGuard } from './common/guards/throttler-with-headers.guard';
-import { ThrottlerHeadersInterceptor } from './common/interceptors/throttler-headers.interceptor';
+import { ThrottlerWithHeadersGuard, GLOBAL_THROTTLER, GLOBAL_LIMIT_ANONYMOUS } from './common/guards/throttler-with-headers.guard';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { DatabaseModule } from './database/database.module';
@@ -29,6 +29,7 @@ import { EventsModule } from './events/events.module';
 import { GradesModule } from './grades/grades.module';
 import { ResultsModule } from './results/results.module';
 import { OverviewModule } from './overview/overview.module';
+import { PeopleModule } from './people/people.module';
 import { GoogleCalendarModule } from './integrations/google-calendar/google-calendar.module';
 import { CloudinaryModule } from './storage/cloudinary/cloudinary.module';
 import { PublicModule } from './public/public.module';
@@ -60,6 +61,8 @@ import { BursaryModule } from './bursary/bursary.module';
     BullBoardModule.forRoot({
       route: '/admin/queues',
       adapter: ExpressAdapter,
+      // Closed unless QUEUE_DASHBOARD_USER/PASSWORD are set (and QUEUE_DASHBOARD_ENABLED in production)
+      middleware: queueDashboardAuth,
     }),
     ConfigModule.forRoot({
       isGlobal: true,
@@ -68,29 +71,21 @@ import { BursaryModule } from './bursary/bursary.module';
     ScheduleModule.forRoot(),
     EventEmitterModule.forRoot(),
     // ---------------------------------------------------------
-    // TIERED RATE LIMITING CONFIGURATION
+    // RATE LIMITING (see ThrottlerWithHeadersGuard). ttl is in MILLISECONDS.
+    // default: the app-wide budget on every route, per signed-in user (600/min) or per
+    //   IP (300/min); the numbers live in the guard and can be tuned by env.
+    // standard / heavy-ai / database-intensive: only on routes that ask with @Throttle,
+    //   counted per route. A route's own { limit, ttl } overrides these defaults.
     // ---------------------------------------------------------
-    // standard (300 req/min): Default for common UI fetches.
-    // heavy-ai (10 req/min): For Lois, BullMQ jobs, and PDF parsing.
-    // database-intensive (30 req/min): For reports, aggregations, and global search.
-    // ---------------------------------------------------------
-    ThrottlerModule.forRoot([
-      {
-        name: 'standard',
-        ttl: 60,
-        limit: 300,
-      },
-      {
-        name: 'heavy-ai',
-        ttl: 60,
-        limit: 100,
-      },
-      {
-        name: 'database-intensive',
-        ttl: 60,
-        limit: 100,
-      },
-    ]),
+    ThrottlerModule.forRoot({
+      throttlers: [
+        { name: GLOBAL_THROTTLER, ttl: 60_000, limit: GLOBAL_LIMIT_ANONYMOUS },
+        { name: 'standard', ttl: 60_000, limit: 300 },
+        { name: 'heavy-ai', ttl: 60_000, limit: 100 },
+        { name: 'database-intensive', ttl: 60_000, limit: 100 },
+      ],
+      errorMessage: 'Too many requests. Please wait a moment and try again.',
+    }),
     DatabaseModule,
     TenantModule,
     AuthModule,
@@ -108,6 +103,7 @@ import { BursaryModule } from './bursary/bursary.module';
     GradesModule,
     ResultsModule,
     OverviewModule,
+    PeopleModule,
     GoogleCalendarModule,
     CloudinaryModule,
     PublicModule,
@@ -133,15 +129,10 @@ import { BursaryModule } from './bursary/bursary.module';
   controllers: [AppController],
   providers: [
     AppService,
-    // Apply enhanced rate limiting globally with user-based tracking and headers
+    // Rate limiting on every route; the library sets the X-RateLimit-* headers itself
     {
       provide: APP_GUARD,
       useClass: ThrottlerWithHeadersGuard,
-    },
-    // Add rate limit headers to all responses
-    {
-      provide: APP_INTERCEPTOR,
-      useClass: ThrottlerHeadersInterceptor,
     },
     // HTTP Metrics Interceptor
     {

@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, Post, Put, Request, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query, Request, UseGuards } from '@nestjs/common';
+import { countryCode } from '../subscriptions/pricing/country';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { UserRole } from '@prisma/client';
@@ -49,12 +50,12 @@ export class PlatformFeeController {
   constructor(private readonly fees: PlatformFeeService) {}
 
   @Get()
-  async current() {
-    return ResponseDto.ok(await this.fees.current(), 'Platform fee');
+  async current(@Query('country') country?: string) {
+    return ResponseDto.ok(await this.fees.current(countryCode(country || 'NG')), 'Platform fee');
   }
 
   @Put()
   async update(@Request() req: { user: { id: string } }, @Body() dto: UpdatePlatformFeeDto) {
-    return ResponseDto.ok(await this.fees.update(req.user.id, dto.amountNaira, dto.reason), 'Platform fee updated');
+    return ResponseDto.ok(await this.fees.update(req.user.id, dto.amountNaira, dto.reason, countryCode(dto.country || 'NG')), 'Platform fee updated');
   }
 }

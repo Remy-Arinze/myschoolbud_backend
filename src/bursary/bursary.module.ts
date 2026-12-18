@@ -1,4 +1,6 @@
 import { FeeOnlineService } from './fee-online.service';
+import { SchoolbudLineService } from './schoolbud-line/schoolbud-line.service';
+import { PlanPricingService } from '../subscriptions/pricing/plan-pricing.service';
 import { PortalsModule } from '../portals/portals.module';
 import { BursaryInsightsController } from './bursary-insights.controller';
 import { FinanceInsightsService } from './finance-insights.service';
@@ -25,6 +27,7 @@ import { FinanceAuditService } from './finance-audit.service';
 import { FinancialClearanceService } from './financial-clearance.service';
 import { InvoicesService } from './invoices.service';
 import { PlatformFeeService } from './platform-fee.service';
+import { BudBundleService } from '../bud/bud-bundle.service';
 
 /**
  * Bursary (Schoolbud "Bursary Pro"): fee items, fee structures, invoices, payments, receipts and the
@@ -35,6 +38,9 @@ import { PlatformFeeService } from './platform-fee.service';
   imports: [DatabaseModule, ConfigModule, CloudinaryModule, NotificationModule, EmailModule, SchoolSettingsModule, PortalsModule],
   controllers: [BursaryAdminController, BursaryInsightsController, BursaryStudentController, ReceiptVerifyController, PayoutChangeStopController, PlatformFeeController],
   providers: [
+    SchoolbudLineService,
+    BudBundleService,
+    PlanPricingService,
     BursaryService,
     BursaryAccessService,
     BursaryPlanGuard,
@@ -52,6 +58,6 @@ import { PlatformFeeService } from './platform-fee.service';
     InvoicesService,
     PlatformFeeService,
   ],
-  exports: [FinanceInsightsService, BursaryAccessService, FinancialClearanceService, PlatformFeeService, BursaryLedgerService],
+  exports: [SchoolbudLineService, FinanceInsightsService, BursaryAccessService, FinancialClearanceService, PlatformFeeService, BursaryLedgerService],
 })
 export class BursaryModule {}

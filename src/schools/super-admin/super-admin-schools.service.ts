@@ -1,4 +1,4 @@
-import { Injectable, ConflictException, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Injectable, ConflictException, BadRequestException, NotFoundException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { AuthService } from '../../auth/auth.service';
 import { SchoolRepository } from '../domain/repositories/school.repository';
@@ -15,6 +15,7 @@ import { AdminAccessTier, isPrincipalRole, canonicalizeUniqueTitle, isUniqueAdmi
 import { EmailService } from '../../email/email.service';
 import { PortalsService } from '../../portals/portals.service';
 import { SchoolLifecycleService } from '../lifecycle/school-lifecycle.service';
+import { NotificationService } from '../../notification/notification.service';
 
 /**
  * Service for super admin school management operations
@@ -22,6 +23,8 @@ import { SchoolLifecycleService } from '../lifecycle/school-lifecycle.service';
  */
 @Injectable()
 export class SuperAdminSchoolsService {
+  private readonly logger = new Logger(SuperAdminSchoolsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly authService: AuthService,
@@ -34,6 +37,7 @@ export class SuperAdminSchoolsService {
     private readonly emailService: EmailService,
     private readonly portals: PortalsService,
     private readonly lifecycle: SchoolLifecycleService,
+    private readonly notifications: NotificationService,
   ) { }
 
   /**
@@ -651,15 +655,15 @@ export class SuperAdminSchoolsService {
         },
       });
 
-      // 2. Mark principal's user account as ACTIVE
+      // 2. An owner who never set a password (registered before review access) gets the set-up link now.
+      // Owners who registered since already set theirs and have been working while under review.
       const principalAdmin = school.admins[0];
-      if (principalAdmin && principalAdmin.userId) {
+      if (principalAdmin && principalAdmin.userId && principalAdmin.user?.accountStatus === 'SHADOW') {
         await tx.user.update({
           where: { id: principalAdmin.userId },
           data: { accountStatus: 'ACTIVE' },
         });
 
-        // 3. Send password setup email to principal
         await this.authService.sendPasswordResetForNewUser(
           principalAdmin.userId,
           principalAdmin.user.email!,
@@ -676,6 +680,23 @@ export class SuperAdminSchoolsService {
     });
 
     await this.portals.lockSlug(result.id);
+
+    // Every lock lifts with the status change; tell the school
+    const owner = school.admins[0];
+    if (owner?.user?.email && owner.user.accountStatus !== 'SHADOW') {
+      await this.emailService
+        .sendSchoolVerifiedEmail(owner.user.email, result.name, `${owner.firstName} ${owner.lastName}`.trim())
+        .catch((e) => this.logger.warn(`Verified email failed for ${result.id}: ${e}`));
+    }
+    await this.notifications
+      .notifySchoolAdmins(result.id, {
+        type: 'SYSTEM',
+        title: 'Your school is verified',
+        subtitle: 'Everything is open',
+        body: 'Your public page, admissions, Bursary and online payments, bulk imports and transfers are now open, and the staff and student limits are gone.',
+        link: '/dashboard/school/overview',
+      })
+      .catch((e) => this.logger.warn(`Verified notice failed for ${result.id}: ${e}`));
 
     return this.findOne(result.id);
   }
@@ -714,6 +735,8 @@ export class SuperAdminSchoolsService {
       data: {
         registrationStatus: 'REJECTED',
         rejectionReason: reason,
+        // A rejected school was usable while under review; it is closed now
+        isActive: false,
       },
     });
     await this.portals.holdSlugOnReject(schoolId);

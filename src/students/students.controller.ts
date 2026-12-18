@@ -47,6 +47,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../auth/types/user-with-context.type';
 import { Throttle } from '@nestjs/throttler';
 import { AdmissionStatus } from '@prisma/client';
+import { LockedUntilVerified, REVIEW_LOCKS } from '../common/review/school-review';
 
 /**
  * standard tier: Student data listing and entity fetches.
@@ -212,6 +213,18 @@ export class SchoolStudentAdmissionController {
     return ResponseDto.ok(data, 'Applications retrieved successfully');
   }
 
+  @Get('admissions/fee-preview')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'What a new student in this class arm would be billed this term' })
+  async feePreview(
+    @Param('schoolId') schoolId: string,
+    @Query('classArmId') classArmId: string
+  ): Promise<ResponseDto<any>> {
+    const data = await this.studentAdmissionService.feePreview(schoolId, classArmId);
+    return ResponseDto.ok(data, 'Fee preview');
+  }
+
+  @LockedUntilVerified(REVIEW_LOCKS.admissions)
   @Post('admissions/applications/:applicationId/approve')
   @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
   @ApiOperation({ summary: 'Approve an admission application' })
@@ -225,6 +238,7 @@ export class SchoolStudentAdmissionController {
     return ResponseDto.ok(data, 'Application approved successfully');
   }
 
+  @LockedUntilVerified(REVIEW_LOCKS.admissions)
   @Post('admissions/applications/:applicationId/reject')
   @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
   @ApiOperation({ summary: 'Reject an admission application' })
@@ -238,6 +252,7 @@ export class SchoolStudentAdmissionController {
     return ResponseDto.ok(data, 'Application rejected successfully');
   }
 
+  @LockedUntilVerified(REVIEW_LOCKS.bulkImport)
   @Post('bulk-import')
   @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
   @UseInterceptors(

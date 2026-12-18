@@ -6,6 +6,7 @@ import {
 import { PrismaService } from '../database/prisma.service';
 import { PasswordOtpType } from '@prisma/client';
 import { randomBytes } from 'crypto';
+import { generateOtpCode, hashOtpCode, otpCodeMatches } from './otp-code.util';
 
 const OTP_EXPIRY_MINUTES = 10;
 const MAX_OTP_ATTEMPTS = 5;
@@ -17,7 +18,7 @@ export class PasswordOtpService {
   constructor(private readonly prisma: PrismaService) {}
 
   private generateOtpCode(): string {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+    return generateOtpCode();
   }
 
   private generateSessionId(): string {
@@ -52,7 +53,7 @@ export class PasswordOtpService {
         type,
         userId: userId ?? null,
         email: normalizedEmail,
-        otpCode,
+        otpCode: hashOtpCode(otpCode, sessionId),
         expiresAt,
       },
     });
@@ -86,7 +87,7 @@ export class PasswordOtpService {
     if (record.attempts >= MAX_OTP_ATTEMPTS) {
       throw new BadRequestException('Too many failed attempts. Please request a new code.');
     }
-    if (record.otpCode !== code) {
+    if (!otpCodeMatches(record.otpCode, code, record.sessionId)) {
       await this.prisma.passwordOtp.update({
         where: { id: record.id },
         data: { attempts: record.attempts + 1 },
@@ -128,7 +129,7 @@ export class PasswordOtpService {
     if (record.attempts >= MAX_OTP_ATTEMPTS) {
       throw new BadRequestException('Too many failed attempts. Please request a new code.');
     }
-    if (record.otpCode !== code) {
+    if (!otpCodeMatches(record.otpCode, code, record.sessionId)) {
       await this.prisma.passwordOtp.update({
         where: { id: record.id },
         data: { attempts: record.attempts + 1 },

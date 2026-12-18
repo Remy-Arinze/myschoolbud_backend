@@ -417,6 +417,36 @@ export class BursaryNotifierService {
     });
   }
 
+  /** Two-person check: the first person has checked a proof; ask the others to confirm it. */
+  async proofNeedsSecondCheck(schoolId: string, paymentId: string, checkerUserId: string) {
+    await this.safely('proof second check', async () => {
+      const [p, checker] = await Promise.all([
+        this.prisma.payment.findFirst({
+          where: { id: paymentId, schoolId },
+          select: { amount: true, student: { select: { firstName: true, lastName: true } } },
+        }),
+        this.prisma.user.findUnique({ where: { id: checkerUserId }, select: { firstName: true, lastName: true } }),
+      ]);
+      if (!p) return;
+      const staff = (await this.bursaryStaff(schoolId)).filter((id) => id !== checkerUserId);
+      const who = `${checker?.firstName ?? ''} ${checker?.lastName ?? ''}`.trim() || 'A colleague';
+      const name = `${p.student.firstName} ${p.student.lastName}`.trim();
+      await this.inbox.createManyAndFanOut(
+        schoolId,
+        staff.map((userId) => ({
+          userId,
+          schoolId,
+          role: 'SCHOOL_ADMIN',
+          type: 'FEE_PROOF_SECOND_CHECK',
+          title: `Second check needed: ${naira(Number(p.amount))}`,
+          body: `${who} checked ${name}'s payment proof. A second person needs to confirm it before the receipt is issued.`,
+          link: `/dashboard/school/bursary/payments?tab=review&payment=${paymentId}`,
+          metadata: { kind: 'payment', paymentId },
+        })),
+      );
+    });
+  }
+
   /** The morning auto-billing run: one short summary per school, only when something was billed. */
   async autoBillSummary(schoolId: string, billed: Array<{ pocketId: string; name: string; created: number; newCycle: boolean }>) {
     const real = billed.filter((b) => b.created > 0);
@@ -455,8 +485,6 @@ export class BursaryNotifierService {
       where: {
         status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
         balance: { gt: 0 },
-        // Automatic reminders are part of Pro: schools on Free stop sending them.
-        school: PAID_SCHOOL,
         // Rules reach at most 30 days before and 180 days after a due date.
         dueDate: { gte: new Date(today.getTime() - 181 * DAY), lt: new Date(today.getTime() + 32 * DAY) },
       },
@@ -465,11 +493,14 @@ export class BursaryNotifierService {
     if (!invoices.length) return 0;
 
     const schoolIds = [...new Set(invoices.map((i) => i.schoolId))];
-    const [rules, off, everConfigured] = await Promise.all([
+    const [rules, off, everConfigured, paid] = await Promise.all([
       this.prisma.feeReminder.findMany({ where: { schoolId: { in: schoolIds }, isActive: true } }),
       this.prisma.financePolicy.findMany({ where: { schoolId: { in: schoolIds }, remindersEnabled: false }, select: { schoolId: true } }),
       this.prisma.feeReminder.findMany({ where: { schoolId: { in: schoolIds } }, select: { schoolId: true }, distinct: ['schoolId'] }),
+      this.prisma.school.findMany({ where: { id: { in: schoolIds }, ...PAID_SCHOOL }, select: { id: true } }),
     ]);
+    // Custom rules are a paid extra: Free schools get the standard reminders.
+    const onPaid = new Set(paid.map((p) => p.id));
     const disabled = new Set(off.map((o) => o.schoolId));
     const configured = new Set(everConfigured.map((r) => r.schoolId));
     const rulesBySchool = new Map<string, ReminderRule[]>();
@@ -478,7 +509,7 @@ export class BursaryNotifierService {
     const matchedByStudent = new Map<string, Array<{ bill: OwingBill; rule: ReminderRule }>>();
     for (const inv of invoices) {
       if (disabled.has(inv.schoolId)) continue;
-      const schoolRules = configured.has(inv.schoolId) ? (rulesBySchool.get(inv.schoolId) ?? []) : DEFAULT_REMINDER_RULES;
+      const schoolRules = configured.has(inv.schoolId) && onPaid.has(inv.schoolId) ? (rulesBySchool.get(inv.schoolId) ?? []) : DEFAULT_REMINDER_RULES;
       const bill: OwingBill = {
         schoolId: inv.schoolId,
         studentId: inv.studentId,

@@ -329,6 +329,10 @@ model InvoiceLine {
   accepted          Boolean  @default(true) // optional lines can be declined (then excluded from totals)
   clearanceRelevant Boolean  @default(true)
   sortOrder         Int      @default(0)
+  /// The Schoolbud line: paid first from each payment
+  isSchoolbudLine   Boolean  @default(false)
+  /// The Bud line: paid right after the Schoolbud line; paying it switches Bud on for the student
+  isBudLine         Boolean  @default(false)
 
   invoice     Invoice             @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   category    FeeCategory?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
@@ -365,33 +369,42 @@ model InvoiceAdjustment {
 }
 
 model Payment {
-  id              String           @id @default(cuid())
-  schoolId        String
-  studentId       String
+  id               String           @id @default(cuid())
+  schoolId         String
+  studentId        String
   /// Amount credited to the student's account at the school (excludes Schoolbud's processing fee).
-  amount          Decimal          @db.Decimal(14, 2)
-  channel         PaymentChannel
-  status          PaymentStatus    @default(PENDING)
-  collectedBy     PaymentCollector @default(EXTERNAL)
+  amount           Decimal          @db.Decimal(14, 2)
+  channel          PaymentChannel
+  status           PaymentStatus    @default(PENDING)
+  collectedBy      PaymentCollector @default(EXTERNAL)
   /// Online payments only: what the payer was charged, Schoolbud's fee, the provider's fee, and what the school nets.
-  grossAmount     Decimal?         @db.Decimal(14, 2)
-  platformFee     Decimal          @default(0) @db.Decimal(14, 2)
-  providerFee     Decimal          @default(0) @db.Decimal(14, 2)
-  schoolNet       Decimal?         @db.Decimal(14, 2)
-  providerRef     String? // Paystack reference, Remita RRR, bank/teller reference
-  payerName       String?
-  narration       String?
-  proofUrl        String?
-  paidAt          DateTime
-  recordedById    String? // userId
-  recordedByRole  String? // SCHOOL_ADMIN | STUDENT | SYSTEM
-  confirmedById   String?
-  confirmedAt     DateTime?
-  rejectionReason String?
-  reversedAt      DateTime?
-  reversalReason  String?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  grossAmount      Decimal?         @db.Decimal(14, 2)
+  platformFee      Decimal          @default(0) @db.Decimal(14, 2)
+  providerFee      Decimal          @default(0) @db.Decimal(14, 2)
+  schoolNet        Decimal?         @db.Decimal(14, 2)
+  /// Online only: the part of `amount` paying Schoolbud's share of the Schoolbud line, sent to Schoolbud in the split
+  schoolbudShare   Decimal          @default(0) @db.Decimal(14, 2)
+  /// Of that share, the part for students who joined after the school's count (not on its term bill)
+  schoolbudLateShare Decimal        @default(0) @db.Decimal(14, 2)
+  /// Online: the Bud line part of this payment, sent to Schoolbud in the Paystack split
+  budShare         Decimal          @default(0) @db.Decimal(14, 2)
+  providerRef      String? // Paystack reference, Remita RRR, bank/teller reference
+  payerName        String?
+  narration        String?
+  proofUrl         String?
+  paidAt           DateTime
+  recordedById     String? // userId
+  recordedByRole   String? // SCHOOL_ADMIN | STUDENT | SYSTEM
+  confirmedById    String?
+  confirmedAt      DateTime?
+  /// Two-person check: who did the first check (the payment stays PENDING until someone else confirms)
+  firstCheckedById String?
+  firstCheckedAt   DateTime?
+  rejectionReason  String?
+  reversedAt       DateTime?
+  reversalReason   String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
 
   school      School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   student     Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)
@@ -522,6 +535,9 @@ model PayoutAccountChange {
 /// Fallback when empty: env PLATFORM_FEE_FLAT_NGN (default 50).
 model PlatformFeeSetting {
   id            String   @id @default(cuid())
+  /// ISO 3166-1 alpha-2: each country keeps its own dated history
+  country       String   @default("NG")
+  /// In the country's minor unit (kobo for NG)
   amountKobo    Int
   effectiveFrom DateTime @default(now())
   changedById   String?
@@ -529,6 +545,7 @@ model PlatformFeeSetting {
   createdAt     DateTime @default(now())
 
   @@index([effectiveFrom])
+  @@index([country, effectiveFrom])
 }
 
 model FinanceAuditLog {
@@ -561,4 +578,61 @@ model FinanceInsightsGrant {
   admin  SchoolAdmin @relation(fields: [adminId], references: [id], onDelete: Cascade)
 
   @@index([schoolId])
+}
+
+/// The Schoolbud line on a student's bill: at most one per student per billing term (periodKey as in SchoolTermBill).
+model SchoolbudLineCharge {
+  id            String   @id @default(cuid())
+  schoolId      String
+  studentId     String
+  periodKey     String
+  invoiceLineId String   @unique
+  /// What the line charges the family
+  amount        Decimal  @db.Decimal(14, 2)
+  /// Schoolbud's part of it (its rate, or the whole line when the school set less); the rest is the school's
+  share         Decimal  @db.Decimal(14, 2)
+  createdAt     DateTime @default(now())
+
+  @@unique([schoolId, studentId, periodKey])
+  @@index([schoolId, periodKey])
+}
+
+/// Money families paid Schoolbud through the line online. Term bills subtract these; any extra carries over.
+model SchoolbudLineCredit {
+  id         String    @id @default(cuid())
+  schoolId   String
+  paymentId  String    @unique
+  studentId  String
+  /// Comes off the school's term bill
+  amount     Decimal   @db.Decimal(14, 2)
+  /// For a student who joined after the count: Schoolbud's payment for that student, not off the bill
+  lateAmount Decimal   @default(0) @db.Decimal(14, 2)
+  reversedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([schoolId])
+}
+
+/// The Bud line on a student's bill: at most one per student per billing term. Paying it in full
+/// switches Bud on for the student until the term ends.
+model BudLineCharge {
+  id            String    @id @default(cuid())
+  schoolId      String
+  studentId     String
+  periodKey     String
+  invoiceLineId String    @unique
+  amount        Decimal   @db.Decimal(14, 2)
+  /// What reached Schoolbud directly in the Paystack split
+  paidOnline    Decimal   @default(0) @db.Decimal(14, 2)
+  /// Set when the line is fully paid (Bud switched on)
+  paidAt        DateTime?
+  /// The part the school collected itself (bank, cash, or online with the split off): goes on its next term bill
+  owed          Decimal   @default(0) @db.Decimal(14, 2)
+  /// The term bill that charged `owed`
+  billId        String?
+  createdAt     DateTime  @default(now())
+
+  @@unique([schoolId, studentId, periodKey])
+  @@index([schoolId, periodKey])
+  @@index([schoolId, billId])
 }

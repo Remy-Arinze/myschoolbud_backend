@@ -39,11 +39,11 @@ model School {
   deactivationRequestedByRole   String? // SCHOOL_OWNER | SUPER_ADMIN
 
   /// Public website showcase. Off by default; super admin turns it on only with the school's permission.
-  showcaseOnWebsite  Boolean   @default(false)
-  showcaseQuote      String? // Short testimonial in the school's own words
-  showcaseQuoteBy    String? // e.g. "Mrs Funmi Adeyemi, Proprietor"
-  showcaseConsentAt  DateTime? // When the school's permission was recorded
-  showcaseOrder      Int? // Lower shows first; null sorts last
+  showcaseOnWebsite Boolean   @default(false)
+  showcaseQuote     String? // Short testimonial in the school's own words
+  showcaseQuoteBy   String? // e.g. "Mrs Funmi Adeyemi, Proprietor"
+  showcaseConsentAt DateTime? // When the school's permission was recorded
+  showcaseOrder     Int? // Lower shows first; null sorts last
 
   admins                       SchoolAdmin[]
   teachers                     Teacher[]
@@ -124,6 +124,7 @@ model School {
   subjectTracks         SubjectTrack[]
   optionBlocks          OptionBlock[]
   studentSubjectChoices StudentSubjectChoice[]
+  termBills             SchoolTermBill[]
 
   @@index([schoolId])
   @@index([isActive])
@@ -322,6 +323,8 @@ model GoogleCalendarSync {
 
 enum SubscriptionTier {
   FREE
+  /// Every non-AI feature, Bursary included; priced per student per term.
+  CORE
   PRO
   PRO_PLUS
   CUSTOM
@@ -382,14 +385,51 @@ model SubscriptionPlan {
   maxTeachers             Int              @default(-1)
   maxAdmins               Int              @default(-1)
   aiCredits               Int              @default(0)
+  /// How new purchases of this plan are billed. FLAT_PERIOD = monthly/yearly price above;
+  /// PER_STUDENT_TERM = students counted each term × the country's PlanPrice.
+  pricingModel            PlanPricingModel @default(FLAT_PERIOD)
+  /// Per-student plans: discounts by student count, applied like tax bands (no cliff).
+  /// [{ "from": 501, "discountPercent": 20 }, { "from": 1001, "discountPercent": 35 }]
+  volumeBands             Json?
+  /// Per-student plans: AI credits each term = max(minAiCredits, aiCreditsPerStudent × students billed).
+  aiCreditsPerStudent     Int              @default(0)
+  minAiCredits            Int              @default(0)
   createdAt               DateTime         @default(now())
   updatedAt               DateTime         @updatedAt
 
   customSchool  School?        @relation("CustomPlanSchool", fields: [customSchoolId], references: [id], onDelete: Cascade)
   subscriptions Subscription[]
+  prices        PlanPrice[]
 
   @@index([tierCode])
   @@index([isPublic])
+}
+
+enum PlanPricingModel {
+  FLAT_PERIOD
+  PER_STUDENT_TERM
+}
+
+/// A plan's price in one country, in that country's currency. A new country = new rows, not new plans.
+model PlanPrice {
+  id                  String   @id @default(cuid())
+  planId              String
+  /// ISO 3166-1 alpha-2, e.g. NG
+  country             String
+  /// ISO 4217, e.g. NGN
+  currency            String
+  termPricePerStudent Decimal  @db.Decimal(14, 2)
+  termMinimum         Decimal  @default(0) @db.Decimal(14, 2)
+  /// Charged to families per online fee payment; null = the platform default (PlatformFeeSetting).
+  processingFee       Decimal? @db.Decimal(14, 2)
+  isActive            Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  plan SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, country])
+  @@index([country])
 }
 
 model Subscription {
@@ -431,6 +471,13 @@ model Subscription {
   lastAutoChargeAt      DateTime? // last automatic charge attempt, for retry spacing
   autoChargeFailures    Int       @default(0)
 
+  /// How this school pays now: a monthly/yearly price, or a bill per term counted from its students
+  billingModel     PlanPricingModel  @default(FLAT_PERIOD)
+  /// First day of term billing: terms that ended before this are never billed
+  termBillingSince DateTime?
+  /// A move down (e.g. Pro → Core) waiting for the next term bill
+  pendingTier      SubscriptionTier?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -439,6 +486,7 @@ model Subscription {
   toolAccess      SchoolToolAccess[]
   payments        SubscriptionPayment[]
   creditPurchases AiCreditPurchase[]
+  termBills       SchoolTermBill[]
 
   @@index([schoolId])
   @@index([planId])
@@ -570,4 +618,85 @@ model Campaign {
   @@index([status])
   @@index([scheduledAt])
   @@index([createdBy])
+}
+
+enum TermBillKind {
+  /// The term's bill (also the first, part-term bill when a school starts paying mid-term)
+  TERM
+  /// Moving up mid-term: the difference for what is left of the term
+  UPGRADE
+  /// No school year set up when the paid-through date ran out: one term's price for 120 days
+  HOLDING
+}
+
+enum TermBillStatus {
+  OPEN
+  PAID
+  /// Already paid for by a whole-year payment
+  COVERED
+  WAIVED
+  /// Replaced or cancelled; never counts
+  VOID
+}
+
+/// One bill per school per billing term (pricing plan phase 2). Primary and Secondary terms with the
+/// same year and number share a bill; Tertiary semesters bill on their own at 1.5× a term.
+model SchoolTermBill {
+  id                String           @id @default(cuid())
+  schoolId          String
+  subscriptionId    String
+  kind              TermBillKind     @default(TERM)
+  /// e.g. "2026-2027#T2" (term 2), "2026-2027#S1" (semester 1), "hold:2027-05-01"
+  periodKey         String
+  /// e.g. "2026-2027#T"; whole-year payments cover the terms of one yearKey
+  yearKey           String?
+  termNumber        Int?
+  termsPerYear      Int              @default(3)
+  label             String
+  tier              SubscriptionTier
+  planId            String?
+  country           String           @default("NG")
+  currency          String           @default("NGN")
+  periodStart       DateTime
+  periodEnd         DateTime
+  countDay          DateTime
+  students          Int
+  /// [{ schoolType, termId, students }]
+  sectionCounts     Json?
+  /// The price working: bands, minimum, multiplier, part-term fraction, cap, true-up
+  breakdown         Json?
+  subtotal          Decimal          @db.Decimal(14, 2)
+  discount          Decimal          @default(0) @db.Decimal(14, 2)
+  /// Families' payments through the Schoolbud fee line (phase 4)
+  credit            Decimal          @default(0) @db.Decimal(14, 2)
+  /// Bud for the school's students this term (in subtotal and amountDue)
+  budAmount         Decimal          @default(0) @db.Decimal(14, 2)
+  amountDue         Decimal          @db.Decimal(14, 2)
+  aiCredits         Int              @default(0)
+  dueDate           DateTime
+  status            TermBillStatus   @default(OPEN)
+  /// Paying this bill switches the school onto term billing (it was on Free or a monthly plan)
+  startsTermBilling Boolean          @default(false)
+  /// Whole-year payment: how many terms (this one first) it paid for, and at what count
+  coversTerms       Int              @default(1)
+  yearStudents      Int?
+  coveredByBillId   String?
+  amountPaid        Decimal?         @db.Decimal(14, 2)
+  paidAt            DateTime?
+  paidVia           String? // PAYSTACK | CARD | BANK_TRANSFER | WAIVED | NONE
+  paymentReference  String?
+  note              String?
+  actorUserId       String?
+  reminderSentAt    DateTime?
+  lastChargeAt      DateTime?
+  chargeFailures    Int              @default(0)
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  school       School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@unique([schoolId, periodKey, kind])
+  @@index([schoolId, status])
+  @@index([status, dueDate])
 }

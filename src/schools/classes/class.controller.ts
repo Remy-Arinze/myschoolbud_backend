@@ -11,6 +11,9 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { ClassService } from './class.service';
+import { ClassTeachingService } from './class-teaching.service';
+import { CurrentUser } from '../../auth/decorators/current-user.decorator';
+import { UserWithContext } from '../../auth/types/user-with-context.type';
 import { CreateClassDto, ClassType } from '../dto/create-class.dto';
 import { AssignTeacherToClassDto } from '../dto/assign-teacher-to-class.dto';
 import { ClassDto } from '../dto/class.dto';
@@ -26,7 +29,10 @@ import { PermissionResource, PermissionType } from '../dto/permission.dto';
 @UseGuards(JwtAuthGuard, SchoolDataAccessGuard, PermissionGuard)
 @ApiBearerAuth()
 export class ClassController {
-  constructor(private readonly classService: ClassService) {}
+  constructor(
+    private readonly classService: ClassService,
+    private readonly classTeaching: ClassTeachingService,
+  ) {}
 
   @Post()
   @RequirePermission(PermissionResource.CLASSES, PermissionType.WRITE)
@@ -68,6 +74,19 @@ export class ClassController {
 
     const data = await this.classService.getClasses(schoolId, academicYear, type as ClassType | undefined);
     return ResponseDto.ok(data, 'Classes retrieved successfully');
+  }
+
+  @Get(':classId/teaching')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
+  @ApiOperation({ summary: 'Who teaches what in a class arm this session (form teacher, subjects, teachers)' })
+  async getClassTeaching(
+    @Param('schoolId') schoolId: string,
+    @Param('classId') classId: string,
+    @CurrentUser() user: UserWithContext,
+  ) {
+    // Students only see their own class
+    if (user.role === 'STUDENT') await this.classService.assertStudentInArm(schoolId, classId, user.id);
+    return ResponseDto.ok(await this.classTeaching.forArm(schoolId, classId));
   }
 
   @Get(':classId')

@@ -10,6 +10,8 @@ const RULE = '#e5e7eb';
 const TINT = '#f3f4f6';
 
 const fmt = (n: number | null | undefined, dp = 1) => (n == null ? '–' : Number.isInteger(n) ? String(n) : n.toFixed(dp));
+/** Fixed places, so averages line up: overall 2, subject statistics 1 */
+const places = (n: number | null | undefined, dp: number) => (n == null ? '–' : n.toFixed(dp));
 const longDate = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '–';
 
@@ -90,7 +92,7 @@ export class ReportCardPdfService {
     ];
     // Attendance is left off the card for now; the snapshot still records it
     const right: [string, string][] = [
-      ['Average', r.average == null ? '–' : `${fmt(r.average, 2)}%`],
+      ['Average', r.average == null ? '–' : `${places(r.average, 2)}%`],
     ];
     if (r.showPositions && r.position) right.push(['Position', `${ordinal(r.position, r.positionShared)} of ${r.classSize}`]);
     const rows = Math.max(left.length, right.length);
@@ -159,9 +161,9 @@ export class ReportCardPdfService {
         grade: s.grade ?? '–',
         remark: s.remark ?? '',
         pos: s.position ? ordinal(s.position, s.positionShared) : '–',
-        avg: fmt(s.classAverage),
-        high: fmt(s.highest),
-        low: fmt(s.lowest),
+        avg: places(s.classAverage, 1),
+        high: places(s.highest, 1),
+        low: places(s.lowest, 1),
       };
       for (const f of fixed) {
         doc.font(f.key === 'total' || f.key === 'grade' ? 'Helvetica-Bold' : 'Helvetica');

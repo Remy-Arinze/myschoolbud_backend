@@ -40,8 +40,9 @@ export class SchoolValidatorService {
       throw new ForbiddenException('This school is deactivated. An administrator can reactivate it.');
     }
 
-    if (school.registrationStatus === 'UNAPPROVED') {
-      throw new ForbiddenException('School registration is pending approval.');
+    // A school under review works inside its dashboard; locked areas use @RequiresVerifiedSchool
+    if (school.registrationStatus === 'REJECTED') {
+      throw new ForbiddenException('This school registration was not approved.');
     }
   }
 

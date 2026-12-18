@@ -4,7 +4,7 @@ export const DEFAULT_ADMISSION_FORM_FIELDS = [
   { key: 'firstName', label: 'First Name', required: true, visible: true },
   { key: 'lastName', label: 'Last Name', required: true, visible: true },
   { key: 'middleName', label: 'Middle Name', required: false, visible: true },
-  { key: 'email', label: 'Email', required: true, visible: true },
+  { key: 'email', label: "Child's email", required: false, visible: true },
   { key: 'phone', label: 'Phone', required: false, visible: true },
   { key: 'dateOfBirth', label: 'Date of Birth', required: true, visible: true },
   { key: 'gender', label: 'Gender', required: true, visible: true },
@@ -64,8 +64,8 @@ export const DEFAULT_GRADING_POLICY: Prisma.GradingPolicyCreateWithoutSchoolInpu
   templatesMode: 'TEACHER_DISCRETION',
   gradeLockDaysAfterTermEnd: 7,
   reportCardReleaseMode: 'MANUAL',
-  gradeApprovalRequired: false,
-  gradeApproverRoles: [],
+  primaryResultsReleaser: 'ADMIN',
+  secondaryResultsReleaser: 'ADMIN',
   minAttendancePercentForExam: 75,
 };
 

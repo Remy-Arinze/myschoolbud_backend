@@ -65,6 +65,7 @@ import { PermissionService } from './permissions/permission.service';
 import { StaffImportService } from './staff-import.service';
 import { AuthService } from '../../auth/auth.service';
 import { StaffImportSummaryDto } from '../dto/staff-bulk-import.dto';
+import { LockedUntilVerified, REVIEW_LOCKS } from '../../common/review/school-review';
 
 @ApiTags('schools')
 @Controller('schools/:schoolId')
@@ -716,6 +717,7 @@ export class StaffController {
   }
 
   // Bulk import staff
+  @LockedUntilVerified(REVIEW_LOCKS.bulkImport)
   @Post('staff/bulk-import')
   @RequirePermission(PermissionResource.STAFF, PermissionType.WRITE)
   @UseInterceptors(

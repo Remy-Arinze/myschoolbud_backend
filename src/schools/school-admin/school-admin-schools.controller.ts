@@ -37,6 +37,7 @@ import { SchoolDataAccessGuard } from '../../common/guards/school-data-access.gu
 import { PermissionGuard } from '../../common/guards/permission.guard';
 import { RequirePermission } from '../../common/decorators/permission.decorator';
 import { PermissionResource, PermissionType } from '../dto/permission.dto';
+import { LockedUntilVerified, REVIEW_LOCKS } from '../../common/review/school-review';
 
 /**
  * standard tier: School Admin dashboard and profile management.
@@ -240,6 +241,7 @@ export class SchoolAdminSchoolsController {
     return ResponseDto.ok(data, 'Favicon uploaded');
   }
 
+  @LockedUntilVerified(REVIEW_LOCKS.customDomain)
   @Post('school/custom-domain')
   @RequirePermission(PermissionResource.OVERVIEW, PermissionType.ADMIN)
   @ApiOperation({ summary: 'Request a custom domain for the school portal' })
@@ -248,6 +250,7 @@ export class SchoolAdminSchoolsController {
     return ResponseDto.ok(data, 'Custom domain saved. Add the DNS records to verify.');
   }
 
+  @LockedUntilVerified(REVIEW_LOCKS.customDomain)
   @Post('school/custom-domain/verify')
   @RequirePermission(PermissionResource.OVERVIEW, PermissionType.ADMIN)
   @ApiOperation({ summary: 'Verify custom domain DNS' })

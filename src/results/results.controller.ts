@@ -1,8 +1,10 @@
-import { Body, Controller, Get, Param, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsNumber, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsNumber, IsOptional, IsString, Matches, MaxLength, ValidateNested } from 'class-validator';
 import { Response } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SchoolDataAccessGuard } from '../common/guards/school-data-access.guard';
@@ -22,6 +24,10 @@ class SaveCellDto {
   @IsOptional() @IsBoolean() absent?: boolean;
 }
 
+class SaveCellsDto {
+  @IsArray() @ArrayMaxSize(2000) @ValidateNested({ each: true }) @Type(() => SaveCellDto) items: SaveCellDto[];
+}
+
 class ReasonDto {
   @IsString() @MaxLength(500) reason: string;
 }
@@ -38,6 +44,11 @@ class CommentsDto {
 
 class PlaceAssessmentDto {
   @IsOptional() @IsString() columnKey: string | null;
+}
+
+class ReleaseDateDto {
+  /** YYYY-MM-DD, or null to send waiting classes now */
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Pick a date' }) date?: string | null;
 }
 
 class FillDto {
@@ -92,6 +103,39 @@ export class ResultsController {
     @Body() dto: SaveCellDto, @CurrentUser() user: UserWithContext,
   ) {
     return ResponseDto.ok(await this.results.saveCell(s, t, a, sub, { ...dto, score: dto.score ?? null }, user));
+  }
+
+  @Put('terms/:termId/arms/:armId/sheets/:subjectId/cells/bulk')
+  @RequirePermission(PermissionResource.GRADES, PermissionType.WRITE)
+  async saveCells(
+    @Param('schoolId') s: string, @Param('termId') t: string, @Param('armId') a: string, @Param('subjectId') sub: string,
+    @Body() dto: SaveCellsDto, @CurrentUser() user: UserWithContext,
+  ) {
+    return ResponseDto.ok(await this.results.saveCells(s, t, a, sub, dto.items.map((i) => ({ ...i, score: i.score ?? null })), user));
+  }
+
+  /** The sheet as an Excel file, names filled in, to fill offline. */
+  @Get('terms/:termId/arms/:armId/sheets/:subjectId/template.xlsx')
+  @RequirePermission(PermissionResource.GRADES, PermissionType.READ)
+  async template(
+    @Param('schoolId') s: string, @Param('termId') t: string, @Param('armId') a: string, @Param('subjectId') sub: string,
+    @Res() res: Response, @CurrentUser() user: UserWithContext,
+  ) {
+    const { buffer, filename } = await this.results.sheetTemplate(s, t, a, sub, user);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
+  }
+
+  /** Read a filled template and list what it would change. Saves nothing. */
+  @Post('terms/:termId/arms/:armId/sheets/:subjectId/template')
+  @RequirePermission(PermissionResource.GRADES, PermissionType.WRITE)
+  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } }))
+  async readTemplate(
+    @Param('schoolId') s: string, @Param('termId') t: string, @Param('armId') a: string, @Param('subjectId') sub: string,
+    @UploadedFile() file: Express.Multer.File, @CurrentUser() user: UserWithContext,
+  ) {
+    return ResponseDto.ok(await this.results.readTemplate(s, t, a, sub, file, user));
   }
 
   @Post('terms/:termId/arms/:armId/sheets/:subjectId/submit')
@@ -152,6 +196,12 @@ export class ResultsController {
   @RequirePermission(PermissionResource.GRADES, PermissionType.ADMIN)
   async releaseChecked(@Param('schoolId') s: string, @Param('termId') t: string, @CurrentUser() user: UserWithContext) {
     return ResponseDto.ok(await this.results.releaseChecked(s, t, user));
+  }
+
+  @Put('terms/:termId/release-date')
+  @RequirePermission(PermissionResource.GRADES, PermissionType.ADMIN)
+  async releaseDate(@Param('schoolId') s: string, @Param('termId') t: string, @Body() dto: ReleaseDateDto, @CurrentUser() user: UserWithContext) {
+    return ResponseDto.ok(await this.results.setReleaseDate(s, t, dto.date ?? null, user), 'Release date saved');
   }
 
   @Post('terms/:termId/arms/:armId/reopen')

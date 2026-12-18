@@ -1,3 +1,4 @@
+import { isPaidSchool, paidExtraError } from './bursary-access.service';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
@@ -192,7 +193,7 @@ export class BursaryService {
 
   async listFeeItems(schoolId: string) {
     const items = await this.prisma.feeCategory.findMany({
-      where: { schoolId },
+      where: { schoolId, systemKey: null },
       orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
       include: { _count: { select: { structureLines: true } } },
     });
@@ -233,7 +234,7 @@ export class BursaryService {
   }
 
   async updateFeeItem(schoolId: string, userId: string, id: string, dto: UpdateFeeItemDto) {
-    const existing = await this.prisma.feeCategory.findFirst({ where: { id, schoolId } });
+    const existing = await this.prisma.feeCategory.findFirst({ where: { id, schoolId, systemKey: null } });
     if (!existing) throw new NotFoundException('Fee item not found');
     try {
       const item = await this.prisma.feeCategory.update({
@@ -351,7 +352,19 @@ export class BursaryService {
       create: { schoolId },
       update: {},
     });
-    const account = await this.prisma.schoolPaymentAccount.findUnique({ where: { schoolId } });
+    const [account, confirmers] = await Promise.all([
+      this.prisma.schoolPaymentAccount.findUnique({ where: { schoolId } }),
+      // People who can confirm payments (principal tier, or Bursary write/admin): the two-person check needs two
+      this.prisma.schoolAdmin.count({
+        where: {
+          schoolId,
+          OR: [
+            { accessTier: 'PRINCIPAL' },
+            { permissions: { some: { permission: { resource: 'BURSARY', type: { in: ['WRITE', 'ADMIN'] } } } } },
+          ],
+        },
+      }),
+    ]);
     return {
       feeVisibleToStudents: policy.feeVisibleToStudents,
       transferClearanceMode: policy.transferClearanceMode,
@@ -361,6 +374,9 @@ export class BursaryService {
       remindersEnabled: policy.remindersEnabled,
       emailFeeNotices: policy.emailFeeNotices,
       emailGuardians: policy.emailGuardians,
+      proofTwoPersonCheck: policy.proofTwoPersonCheck,
+      proofTwoPersonMinAmount: policy.proofTwoPersonMinAmount == null ? null : money(policy.proofTwoPersonMinAmount),
+      confirmers,
       onlinePayments: {
         status: account?.status ?? 'NOT_SET_UP',
         bankName: account?.bankName ?? null,
@@ -370,6 +386,7 @@ export class BursaryService {
   }
 
   async updateSettings(schoolId: string, userId: string, dto: UpdateBursarySettingsDto) {
+    if (dto.proofTwoPersonCheck && !(await isPaidSchool(this.prisma, schoolId))) throw paidExtraError('The two-person proof check');
     const before = await this.prisma.financePolicy.upsert({ where: { schoolId }, create: { schoolId }, update: {} });
     const after = await this.prisma.financePolicy.update({ where: { schoolId }, data: dto });
     await this.audit.log({

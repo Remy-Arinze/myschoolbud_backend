@@ -13,6 +13,7 @@ import { EmailService } from '../../email/email.service';
 import { TestUtils } from '../../common/test/test-utils';
 import { PortalsService } from '../../portals/portals.service';
 import { SchoolLifecycleService } from '../lifecycle/school-lifecycle.service';
+import { NotificationService } from '../../notification/notification.service';
 
 describe('SuperAdminSchoolsService', () => {
   let service: SuperAdminSchoolsService;
@@ -105,6 +106,10 @@ describe('SuperAdminSchoolsService', () => {
             getSchoolFrontendUrl: jest.fn().mockResolvedValue('http://test-school.localhost:3000'),
             buildPortalUrl: jest.fn().mockReturnValue('http://test-school.localhost:3000'),
           },
+        },
+        {
+          provide: NotificationService,
+          useValue: { notifySchoolAdmins: jest.fn().mockResolvedValue(undefined) },
         },
         {
           provide: SchoolLifecycleService,

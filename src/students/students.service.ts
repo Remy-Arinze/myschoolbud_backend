@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
+import { ClassTeachingService } from '../schools/classes/class-teaching.service';
 import { PrismaService } from '../database/prisma.service';
 import { StudentDto, StudentWithEnrollmentDto } from './dto/student.dto';
 import { PaginationDto, PaginatedResponseDto } from '../common/dto/pagination.dto';
@@ -38,6 +39,7 @@ export class StudentsService {
     private readonly cloudinaryService: CloudinaryService,
     private readonly notificationService: NotificationService,
     private readonly schoolSettingsService: SchoolSettingsService,
+    private readonly classTeaching: ClassTeachingService,
   ) { }
 
   async findAll(
@@ -1924,127 +1926,33 @@ export class StudentsService {
         // 3. SubjectTeacher for subjects taught at this class level
         // 4. Teachers assigned to timetable periods for this classArm
 
-        const teacherMap = new Map<string, any>();
-
-        // Source 1: ClassTeacher records
-        const classArmTeachers = await this.prisma.classTeacher.findMany({
-          where: {
-            classArmId: classArm.id,
-          },
-          include: {
-            teacher: {
-              select: {
-                id: true,
-                firstName: true,
-                lastName: true,
-                email: true,
-                phone: true,
-                subject: true,
-                profileImage: true,
-              },
-            },
-            subjectRef: {
-              select: {
-                name: true,
-              },
-            },
-          },
-        });
-
-        classArmTeachers.forEach((ct) => {
-          if (!teacherMap.has(ct.teacher.id)) {
-            teacherMap.set(ct.teacher.id, {
-              id: ct.teacher.id,
-              firstName: ct.teacher.firstName,
-              lastName: ct.teacher.lastName,
-              email: ct.teacher.email,
-              phone: ct.teacher.phone,
-              subject: ct.subjectRef?.name || ct.subject || ct.teacher.subject,
-              isPrimary: ct.isPrimary,
-              profileImage: ct.teacher.profileImage,
-            });
-          }
-        });
-
-        // Source 2: ClassArm's primary class teacher
-        if (classArm.classTeacherId) {
-          const primaryTeacher = await this.prisma.teacher.findUnique({
-            where: { id: classArm.classTeacherId },
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              email: true,
-              phone: true,
-              subject: true,
-              profileImage: true,
-            },
-          });
-          if (primaryTeacher && !teacherMap.has(primaryTeacher.id)) {
-            teacherMap.set(primaryTeacher.id, {
-              ...primaryTeacher,
-              isPrimary: true,
-            });
-          }
+        // Who teaches the class this session, one entry per teacher with all their subjects
+        const teaching = await this.classTeaching.forArm(enrollment.schoolId, classArm.id);
+        const bySubjectTeacher = new Map<string, { id: string; subjects: string[]; isPrimary: boolean }>();
+        if (teaching.formTeacher) bySubjectTeacher.set(teaching.formTeacher.id, { id: teaching.formTeacher.id, subjects: [], isPrimary: true });
+        for (const sub of teaching.subjects) {
+          if (!sub.teacher || sub.viaClassTeacher) continue;
+          const entry = bySubjectTeacher.get(sub.teacher.id) ?? { id: sub.teacher.id, subjects: [], isPrimary: false };
+          entry.subjects.push(sub.name);
+          bySubjectTeacher.set(sub.teacher.id, entry);
         }
-
-        // Source 3: Teachers from timetable periods for this classArm
-        // Get the active term - MUST filter by schoolType (classLevel.type) to get correct session
-        const activeTerm = await this.prisma.term.findFirst({
-          where: {
-            status: 'ACTIVE',
-            academicSession: {
-              schoolId: enrollment.schoolId,
-              status: 'ACTIVE',
-              schoolType: classLevel.type, // Critical: use the class level's type
-            },
-          },
-        });
-
-        if (activeTerm) {
-          const timetablePeriods = await this.prisma.timetablePeriod.findMany({
-            where: {
-              classArmId: classArm.id,
-              termId: activeTerm.id,
-              teacherId: { not: null },
-            },
-            include: {
-              teacher: {
-                select: {
-                  id: true,
-                  firstName: true,
-                  lastName: true,
-                  email: true,
-                  phone: true,
-                  subject: true,
-                  profileImage: true,
-                },
-              },
-              subject: {
-                select: {
-                  name: true,
-                },
-              },
-            },
-          });
-
-          timetablePeriods.forEach((period) => {
-            if (period.teacher && !teacherMap.has(period.teacher.id)) {
-              teacherMap.set(period.teacher.id, {
-                id: period.teacher.id,
-                firstName: period.teacher.firstName,
-                lastName: period.teacher.lastName,
-                email: period.teacher.email,
-                phone: period.teacher.phone,
-                subject: period.subject?.name || period.teacher.subject,
-                isPrimary: false,
-                profileImage: period.teacher.profileImage,
-              });
-            }
-          });
-        }
-
-        const allTeachers = Array.from(teacherMap.values());
+        const contacts = bySubjectTeacher.size
+          ? await this.prisma.teacher.findMany({
+              where: { id: { in: [...bySubjectTeacher.keys()] } },
+              select: { id: true, firstName: true, lastName: true, email: true, phone: true, profileImage: true },
+            })
+          : [];
+        const allTeachers = contacts.map((t) => {
+          const entry = bySubjectTeacher.get(t.id)!;
+          return {
+            ...t,
+            subject: entry.isPrimary && !entry.subjects.length
+              ? (classLevel.type === 'PRIMARY' ? 'Class teacher' : 'Form teacher')
+              : entry.subjects.join(', '),
+            subjects: entry.subjects,
+            isPrimary: entry.isPrimary,
+          };
+        }).sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.firstName.localeCompare(b.firstName));
 
         // Get ClassArm resources (or ClassLevel resources if shared)
         const classArmResources = await this.prisma.classResource.findMany({

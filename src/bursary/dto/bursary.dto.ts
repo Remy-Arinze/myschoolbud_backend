@@ -16,6 +16,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
   MinLength,
   ValidateNested,
 } from 'class-validator';
@@ -263,6 +264,16 @@ export class UpdateBursarySettingsDto {
   @ApiPropertyOptional() @IsOptional() @IsBoolean() remindersEnabled?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() emailFeeNotices?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() emailGuardians?: boolean;
+  @ApiPropertyOptional({ description: 'Payment proofs need two different people to confirm them' })
+  @IsOptional()
+  @IsBoolean()
+  proofTwoPersonCheck?: boolean;
+  @ApiPropertyOptional({ description: 'Only proofs of at least this amount need the second person; null = every proof' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  proofTwoPersonMinAmount?: number | null;
 }
 
 // ---------- Fee reminders ----------
@@ -330,6 +341,8 @@ export class UpdatePlatformFeeDto {
   amountNaira: number;
 
   @ApiProperty() @IsString() @MinLength(3) @MaxLength(300) reason: string;
+  /** Country (ISO code or name); default NG */
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(60) country?: string;
 }
 
 // ---------- Online payments (Paystack) ----------
@@ -360,4 +373,23 @@ export class StartOnlinePaymentDto {
   @Max(50_000_000)
   amount!: number;
   @ApiPropertyOptional() @IsOptional() @IsString() invoiceId?: string;
+}
+
+// ---------- Schoolbud line ----------
+
+export class UpdateSchoolbudLineDto {
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() on?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(60) label?: string;
+  /** null clears it */
+  @ApiPropertyOptional({ nullable: true }) @IsOptional() @ValidateIf((_, v) => v !== null) @IsString() pocketId?: string | null;
+}
+
+// ---------- Bud for the whole school ----------
+
+export class UpdateBudBundleDto {
+  /** OFF | SCHOOL (on the school's term bill) | FEES (a Bud line in one fee plan) */
+  @ApiPropertyOptional({ enum: ['OFF', 'SCHOOL', 'FEES'] }) @IsOptional() @IsIn(['OFF', 'SCHOOL', 'FEES']) mode?: 'OFF' | 'SCHOOL' | 'FEES';
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(60) label?: string;
+  /** null clears it */
+  @ApiPropertyOptional({ nullable: true }) @IsOptional() @ValidateIf((_, v) => v !== null) @IsString() pocketId?: string | null;
 }

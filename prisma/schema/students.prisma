@@ -212,7 +212,8 @@ model AdmissionApplication {
   firstName    String
   middleName   String?
   lastName     String
-  email        String
+  /// The child's own email; optional (young pupils rarely have one): the parent's email is then the contact
+  email        String?
   phone        String?
   dateOfBirth  DateTime
   gender       String
@@ -238,6 +239,8 @@ model AdmissionApplication {
   medicalNotes          String?
 
   status          AdmissionStatus @default(PENDING)
+  /// Secret for the family's status page (/admission/status/<token>); not guessable from the id
+  statusToken     String?         @unique
   reviewedBy      String? // SchoolAdmin ID
   reviewedAt      DateTime?
   rejectionReason String?

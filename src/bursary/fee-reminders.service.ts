@@ -1,3 +1,4 @@
+import { isPaidSchool } from './bursary-access.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { FinanceAuditService } from './finance-audit.service';
@@ -15,7 +16,7 @@ export class FeeRemindersService {
 
   async list(schoolId: string) {
     await this.ensureSeeded(schoolId);
-    const [rules, policy, school] = await Promise.all([
+    const [saved, policy, school, paid] = await Promise.all([
       this.prisma.feeReminder.findMany({
         where: { schoolId },
         orderBy: [{ offsetDays: 'asc' }, { createdAt: 'asc' }],
@@ -23,8 +24,15 @@ export class FeeRemindersService {
       }),
       this.prisma.financePolicy.upsert({ where: { schoolId }, create: { schoolId }, update: {} }),
       this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } }),
+      isPaidSchool(this.prisma, schoolId),
     ]);
+    // Free schools get the standard reminders (custom rules are a paid extra): show what really goes out.
+    const rules = paid
+      ? saved
+      : DEFAULT_REMINDER_RULES.map((r) => ({ ...r, pocket: null, isActive: true }));
     return {
+      /** false on Free: these are the standard reminders and can't be changed */
+      editable: paid,
       enabled: policy.remindersEnabled,
       emailFeeNotices: policy.emailFeeNotices,
       emailGuardians: policy.emailGuardians,

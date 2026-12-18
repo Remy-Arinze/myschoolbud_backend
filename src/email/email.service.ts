@@ -2013,10 +2013,10 @@ ${otp.originLine}
           <h2 style="color: #1f2937; margin-top: 0;">We've Received Your Registration</h2>
           <p>Hi ${principalName},</p>
           <p>Thank you for registering <strong>${schoolName}</strong> on Schoolbud.</p>
-          <p>Your application has been received and is currently under review by our team. To ensure the quality of our platform, all new school accounts must be verified before they become fully active.</p>
+          <p>You can start setting up your school today. We've sent a separate email with a link to set your password. While our team reviews your registration, your dashboard is open for setting up: classes, subjects, staff, students, timetables and results.</p>
           <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
-            <p style="margin: 0; color: #1e40af;"><strong>What's next?</strong></p>
-            <p style="margin: 5px 0 0; color: #1e40af;">You will receive another email once your school's account is verified. This email will contain a link to set your password and access your dashboard.</p>
+            <p style="margin: 0; color: #1e40af;"><strong>Open once you're verified</strong></p>
+            <p style="margin: 5px 0 0; color: #1e40af;">Your public school page, admissions, Bursary and online fee payments, bulk imports and student transfers. Until then you can add up to 10 staff and 50 students. We'll email you as soon as your school is verified.</p>
           </div>
           <p style="color: #6b7280; font-size: 14px; margin-top: 30px;">
             If you have any questions in the meantime, feel free to reply to this email.
@@ -2032,11 +2032,138 @@ ${otp.originLine}
       from: this.getFormattedFrom(),
       replyTo: this.getReplyTo(),
       to: email,
-      subject: 'Your Schoolbud Registration - Under Review',
+      subject: 'Welcome to Schoolbud: start setting up while we review your school',
       headers: this.getEmailHeaders(),
       html,
     });
     this.logger.log(`Registration received email sent to ${email}`);
+  }
+
+  /** One plain layout for the admissions emails families get (they have no Schoolbud account yet). */
+  private async sendAdmissionsMail(to: string, subject: string, heading: string, bodyHtml: string, statusUrl?: string) {
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${heading}</title></head>
+      <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+        ${this.getEmailHeaderHtml('Admissions')}
+        <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
+          <h2 style="color: #1f2937; margin-top: 0;">${heading}</h2>
+          ${bodyHtml}
+          ${
+            statusUrl
+              ? `<p style="text-align: center; margin: 28px 0;"><a href="${statusUrl}" style="background-color: #2563eb; color: #fff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold;">Check the application</a></p>`
+              : ''
+          }
+          <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
+          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Schoolbud.</p>
+        </div>
+      </body>
+      </html>
+    `;
+    await this.dispatchMail({ from: this.getFormattedFrom(), replyTo: this.getReplyTo(), to, subject, headers: this.getEmailHeaders(), html });
+  }
+
+  /** The family's link to follow an application. */
+  admissionStatusUrl(token: string) {
+    return `${this.getFrontendUrl()}/admission/status/${token}`;
+  }
+
+  async sendApplicationReceivedEmail(email: string, applicantName: string, schoolName: string, statusToken: string): Promise<void> {
+    const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    await this.sendAdmissionsMail(
+      email,
+      `Application received: ${schoolName}`,
+      `We've received ${esc(applicantName)}'s application`,
+      `<p><strong>${esc(schoolName)}</strong> has your application and will review it soon. You'll get an email when they decide.</p>
+       <p>You can check where it stands at any time with the button below. Keep this email: the link is private to you.</p>`,
+      this.admissionStatusUrl(statusToken),
+    );
+  }
+
+  async sendAdmissionAcceptedEmail(
+    email: string,
+    applicantName: string,
+    schoolName: string,
+    details: { classLabel: string; publicId: string; statusToken?: string | null; studentHasEmail: boolean },
+  ): Promise<void> {
+    const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    await this.sendAdmissionsMail(
+      email,
+      `Admission offered: ${schoolName}`,
+      `${esc(applicantName)} has been admitted`,
+      `<p>Good news: <strong>${esc(schoolName)}</strong> has admitted ${esc(applicantName)} into <strong>${esc(details.classLabel)}</strong>.</p>
+       <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 12px 16px; margin: 20px 0; border-radius: 4px;">
+         <p style="margin: 0; color: #1e40af; font-size: 14px;">Schoolbud ID (used to sign in)</p>
+         <p style="margin: 6px 0 0; font-size: 18px; font-weight: bold; color: #1e3a8a; letter-spacing: 1px;">${esc(details.publicId)}</p>
+       </div>
+       <p>${
+         details.studentHasEmail
+           ? 'A separate email has gone to the student with a link to set their password.'
+           : 'Ask the school for the first-time password, or for help signing in with this ID.'
+       }</p>`,
+      details.statusToken ? this.admissionStatusUrl(details.statusToken) : undefined,
+    );
+  }
+
+  /** Tell an applicant (and their parent) that the school declined the application, with the school's reason. */
+  async sendAdmissionDeclinedEmail(email: string, applicantName: string, schoolName: string, reason: string, statusToken?: string | null): Promise<void> {
+    const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    await this.sendAdmissionsMail(
+      email,
+      `Your application to ${schoolName}`,
+      `About ${esc(applicantName)}'s application`,
+      `<p>Thank you for applying to <strong>${esc(schoolName)}</strong>. After review, the school is not able to offer a place this time.</p>
+       <div style="background-color: #fff; border-left: 4px solid #94a3b8; padding: 12px 16px; margin: 20px 0; border-radius: 4px; color: #374151;">${esc(reason)}</div>
+       <p>If you have questions, please contact the school directly.</p>`,
+      statusToken ? this.admissionStatusUrl(statusToken) : undefined,
+    );
+  }
+
+  /**
+   * Tell the owner their school is verified and every review lock has lifted.
+   */
+  async sendSchoolVerifiedEmail(email: string, schoolName: string, principalName: string): Promise<void> {
+    const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const url = `${this.getFrontendUrl()}/dashboard/school/overview`;
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Your school is verified</title>
+      </head>
+      <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+        ${this.getEmailHeaderHtml('School verified')}
+        <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
+          <h2 style="color: #1f2937; margin-top: 0;">${esc(schoolName)} is verified</h2>
+          <p>Hi ${esc(principalName)},</p>
+          <p>Our review is done and everything on Schoolbud is now open for your school:</p>
+          <ul style="padding-left: 20px; color: #374151;">
+            <li>Your public school page and admissions</li>
+            <li>Bursary and online fee payments</li>
+            <li>Bulk imports and student transfers</li>
+            <li>No limit on staff and students beyond your plan's</li>
+          </ul>
+          <p style="text-align: center; margin: 30px 0;">
+            <a href="${url}" style="background-color: #2563eb; color: #fff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold;">Open your dashboard</a>
+          </p>
+          <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
+          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Schoolbud.<br>— Bud, your school bud</p>
+        </div>
+      </body>
+      </html>
+    `;
+    await this.dispatchMail({
+      from: this.getFormattedFrom(),
+      replyTo: this.getReplyTo(),
+      to: email,
+      subject: `${schoolName} is verified on Schoolbud`,
+      headers: this.getEmailHeaders(),
+      html,
+    });
+    this.logger.log(`School verified email sent to ${email}`);
   }
 
   /**

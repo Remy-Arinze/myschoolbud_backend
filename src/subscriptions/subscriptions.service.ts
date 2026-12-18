@@ -41,7 +41,9 @@ export class SubscriptionsService {
     SubscriptionTier,
     { maxStudents: number; maxTeachers: number; maxAdmins: number; aiCredits: number }
   > = {
-      [SubscriptionTier.FREE]: { maxStudents: 100, maxTeachers: 10, maxAdmins: 2, aiCredits: 0 },
+      [SubscriptionTier.FREE]: { maxStudents: 50, maxTeachers: 10, maxAdmins: 2, aiCredits: 0 },
+      // Per-student plan: no seat caps; AI is the only thing Core lacks.
+      [SubscriptionTier.CORE]: { maxStudents: -1, maxTeachers: -1, maxAdmins: -1, aiCredits: 0 },
       [SubscriptionTier.PRO]: { maxStudents: 800, maxTeachers: 80, maxAdmins: 20, aiCredits: 10000 },
       [SubscriptionTier.PRO_PLUS]: {
         maxStudents: 2000,
@@ -60,6 +62,7 @@ export class SubscriptionsService {
   // Tools available per tier
   private readonly tierTools: Record<SubscriptionTier, string[]> = {
     [SubscriptionTier.FREE]: [], // Core platform only
+    [SubscriptionTier.CORE]: [], // Everything but AI
     [SubscriptionTier.PRO]: ['agora-ai'], // Agora AI included
     [SubscriptionTier.PRO_PLUS]: ['agora-ai'], // Agora AI included
     [SubscriptionTier.CUSTOM]: ['agora-ai'], // Custom plans
@@ -75,6 +78,29 @@ export class SubscriptionsService {
   }
 
   /**
+   * Limits for a tier as the school's plan sets them (its custom plan first, then the public one),
+   * with the built-in table only when no plan exists. Paid per-student plans carry -1 (no cap).
+   */
+  async getPlanLimitCaps(schoolId: string, tier: SubscriptionTier) {
+    const plans = await this.prisma.subscriptionPlan.findMany({
+      where: {
+        tierCode: tier as any,
+        OR: [{ customSchoolId: schoolId }, { isPublic: true, customSchoolId: null }],
+      },
+      select: { id: true, customSchoolId: true, maxStudents: true, maxTeachers: true, maxAdmins: true, aiCredits: true },
+    });
+    const plan = plans.find((p) => p.customSchoolId === schoolId) ?? plans[0];
+    if (!plan) return { ...this.getTierLimitCaps(tier), planId: null as string | null };
+    return {
+      planId: plan.id as string | null,
+      maxStudents: applyDevStudentCap(tier, plan.maxStudents),
+      maxTeachers: plan.maxTeachers,
+      maxAdmins: plan.maxAdmins,
+      aiCredits: plan.aiCredits,
+    };
+  }
+
+  /**
    * Agora AI is tied to the subscription paid-through date (`endDate`), not the credit counter alone.
    * Unused credits stay on the subscription for rollover when a new paid period is purchased.
    */
@@ -85,7 +111,8 @@ export class SubscriptionsService {
   }): boolean {
     const now = Date.now();
     const tier = sub.tier as SubscriptionTier;
-    if (tier === SubscriptionTier.FREE) {
+    // Free and Core have no AI
+    if (tier === SubscriptionTier.FREE || tier === SubscriptionTier.CORE) {
       return false;
     }
 

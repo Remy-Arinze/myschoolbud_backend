@@ -241,7 +241,7 @@ export class SchoolSettingsService {
         return {
           policy: await this.prisma.financePolicy.findUniqueOrThrow({ where: { schoolId } }),
           categories: await this.prisma.feeCategory.findMany({
-            where: { schoolId },
+            where: { schoolId, systemKey: null },
             include: { schedules: true },
             orderBy: { name: 'asc' },
           }),
@@ -551,7 +551,7 @@ export class SchoolSettingsService {
   }
 
   async updateFeeCategory(schoolId: string, id: string, dto: UpdateFeeCategoryDto) {
-    const cat = await this.prisma.feeCategory.findFirst({ where: { id, schoolId } });
+    const cat = await this.prisma.feeCategory.findFirst({ where: { id, schoolId, systemKey: null } });
     if (!cat) throw new NotFoundException('Fee category not found');
     return this.prisma.feeCategory.update({ where: { id }, data: dto });
   }

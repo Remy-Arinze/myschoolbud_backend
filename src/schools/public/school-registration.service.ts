@@ -7,6 +7,7 @@ import { RegisterSchoolDto, RegisterSchoolResponseDto } from '../dto/register-sc
 import { generateSecurePasswordHash } from '../../common/utils/password.utils';
 import { PortalsService } from '../../portals/portals.service';
 import { AdminAccessTier } from '../dto/permission.dto';
+import { AuthService } from '../../auth/auth.service';
 
 @Injectable()
 export class SchoolRegistrationService {
@@ -18,6 +19,7 @@ export class SchoolRegistrationService {
         private readonly idGenerator: IdGeneratorService,
         private readonly schoolValidator: SchoolValidatorService,
         private readonly portals: PortalsService,
+        private readonly authService: AuthService,
     ) { }
 
     /**
@@ -103,14 +105,15 @@ export class SchoolRegistrationService {
                         hasPrimary: levels.primary || false,
                         hasSecondary: levels.secondary || false,
                         hasTertiary: levels.tertiary || false,
-                        isActive: false, // Not active until verified
+                        // Usable at once; public, money and outreach features wait for verification
+                        isActive: true,
                         registrationStatus: 'UNAPPROVED',
                         registrationNote: registrationNote?.trim() || null,
                         slug: reservedSlug,
                     },
                 });
 
-                // Create the owner user (SHADOW — no password until verification)
+                // Create the owner user (SHADOW until they set a password from the email below)
                 const user = await tx.user.create({
                     data: {
                         email: sanitizedOwnerEmail,
@@ -153,6 +156,22 @@ export class SchoolRegistrationService {
                 this.logger.warn(`Failed to send registration email to ${sanitizedOwnerEmail}: ${emailErr.message}`);
             }
 
+            // 9b. The owner sets a password now and starts setting up while the review runs
+            try {
+                await this.authService.sendPasswordResetForNewUser(
+                    result.user.id,
+                    sanitizedOwnerEmail,
+                    `${owner.firstName.trim()} ${owner.lastName.trim()}`,
+                    'School Owner',
+                    ownerPublicId,
+                    sanitizedName,
+                    undefined,
+                    result.school.id,
+                );
+            } catch (emailErr) {
+                this.logger.warn(`Failed to send password setup email to ${sanitizedOwnerEmail}: ${emailErr.message}`);
+            }
+
             // 10. Notify Super Admin about new registration
             try {
                 await this.notifySuperAdmin(sanitizedName, sanitizedOwnerEmail, owner.firstName.trim(), result.school.id);
@@ -165,7 +184,7 @@ export class SchoolRegistrationService {
             return {
                 schoolName: sanitizedName,
                 email: sanitizedOwnerEmail,
-                message: 'Your school registration has been received. You will receive an email once your account is verified.',
+                message: 'Your school is registered. Check your email for a link to set your password and start setting up while we review it.',
             };
         } catch (error) {
             if (error instanceof ConflictException || error instanceof BadRequestException) {

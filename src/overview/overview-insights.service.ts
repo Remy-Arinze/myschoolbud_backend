@@ -50,6 +50,7 @@ export interface OverviewInsights {
 
 const num = (v: unknown) => Number(v ?? 0) || 0;
 const round1 = (n: number) => Math.round(n * 10) / 10;
+const round2 = (n: number) => Math.round(n * 100) / 100;
 const name = (p: { firstName: string; lastName: string }) => `${p.firstName} ${p.lastName}`.trim();
 
 /**
@@ -218,14 +219,14 @@ export class OverviewInsightsService {
       term: `${term.name} ${term.academicSession.name}`,
       classesReleased: classes.size,
       students: averages.length,
-      average: round1(averages.reduce((a, b) => a + b, 0) / averages.length),
+      average: round2(averages.reduce((a, b) => a + b, 0) / averages.length),
       passRate: averages.filter((a) => a >= passMark).length / averages.length,
       passMark,
       subjects: [...subjects.entries()]
         .map(([n, x]) => ({ name: n, average: round1(x.sum / x.n), takers: x.n }))
         .sort((a, b) => b.average - a.average),
       classes: [...classes.entries()]
-        .map(([id, x]) => ({ name: armName.get(id) ?? 'Class', average: round1(x.sum / x.n), students: x.n }))
+        .map(([id, x]) => ({ name: armName.get(id) ?? 'Class', average: round2(x.sum / x.n), students: x.n }))
         .sort((a, b) => b.average - a.average),
     };
   }

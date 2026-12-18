@@ -19,6 +19,7 @@ import { SubscriptionsModule } from '../subscriptions/subscriptions.module';
 import { NotificationModule } from '../notification/notification.module';
 import { SchoolSettingsModule } from '../school-settings/school-settings.module';
 import { TransfersModule } from '../transfers/transfers.module';
+import { EmailModule } from '../email/email.module';
 
 @Module({
   imports: [
@@ -36,6 +37,7 @@ import { TransfersModule } from '../transfers/transfers.module';
     NotificationModule,
     SchoolSettingsModule,
     forwardRef(() => TransfersModule),
+    EmailModule,
   ],
   controllers: [
     StudentMeController,

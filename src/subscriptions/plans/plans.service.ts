@@ -1,7 +1,22 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
-import { CreateSubscriptionPlanDto, UpdateSubscriptionPlanDto } from '../dto/subscription-plan.dto';
+import { Prisma } from '@prisma/client';
+import { CreateSubscriptionPlanDto, SetPlanPricesDto, UpdateSubscriptionPlanDto } from '../dto/subscription-plan.dto';
 import { applyDevPlanOverrides } from '../subscription-dev.config';
+import { cleanBands } from '../pricing/term-quote';
+
+/** Per-student pricing fields shared by create and update (undefined = leave as is). */
+function pricingFields(data: CreateSubscriptionPlanDto | UpdateSubscriptionPlanDto) {
+    return {
+        pricingModel: data.pricingModel,
+        volumeBands:
+            data.volumeBands === undefined ? undefined : (cleanBands(data.volumeBands) as unknown as Prisma.InputJsonValue),
+        aiCreditsPerStudent: data.aiCreditsPerStudent,
+        minAiCredits: data.minAiCredits,
+    };
+}
+
+const activePrices = { prices: { where: { isActive: true }, orderBy: { country: 'asc' as const } } };
 
 @Injectable()
 export class SubscriptionPlansService {
@@ -11,6 +26,7 @@ export class SubscriptionPlansService {
         const plans = await this.prisma.subscriptionPlan.findMany({
             where: { isPublic: true },
             orderBy: { monthlyPrice: 'asc' },
+            include: activePrices,
         });
         return plans.map((plan) => applyDevPlanOverrides(plan));
     }
@@ -24,6 +40,7 @@ export class SubscriptionPlansService {
                 ],
             },
             orderBy: { monthlyPrice: 'asc' },
+            include: activePrices,
         });
         return plans.map((plan) => applyDevPlanOverrides(plan));
     }
@@ -38,6 +55,7 @@ export class SubscriptionPlansService {
                 customSchool: {
                     select: { name: true },
                 },
+                prices: { orderBy: { country: 'asc' } },
             },
         });
     }
@@ -68,6 +86,7 @@ export class SubscriptionPlansService {
                 maxTeachers: data.maxTeachers,
                 maxAdmins: data.maxAdmins,
                 aiCredits: data.aiCredits,
+                ...pricingFields(data),
             },
         });
     }
@@ -91,6 +110,7 @@ export class SubscriptionPlansService {
                 maxTeachers: data.maxTeachers,
                 maxAdmins: data.maxAdmins,
                 aiCredits: data.aiCredits,
+                ...pricingFields(data),
             },
         });
 
@@ -113,6 +133,33 @@ export class SubscriptionPlansService {
         }
 
         return updatedPlan;
+    }
+
+    /** Upsert a plan's price per country. Countries left out are untouched; switch one off with isActive false. */
+    async setPrices(id: string, dto: SetPlanPricesDto) {
+        await this.getPlanById(id);
+        const seen = new Set<string>();
+        for (const p of dto.prices) {
+            if (seen.has(p.country)) throw new BadRequestException(`${p.country} is listed twice.`);
+            seen.add(p.country);
+        }
+        await this.prisma.$transaction(
+            dto.prices.map((p) => {
+                const data = {
+                    currency: p.currency.toUpperCase(),
+                    termPricePerStudent: p.termPricePerStudent,
+                    termMinimum: p.termMinimum ?? 0,
+                    processingFee: p.processingFee ?? null,
+                    isActive: p.isActive ?? true,
+                };
+                return this.prisma.planPrice.upsert({
+                    where: { planId_country: { planId: id, country: p.country } },
+                    create: { planId: id, country: p.country, ...data },
+                    update: data,
+                });
+            }),
+        );
+        return this.prisma.planPrice.findMany({ where: { planId: id }, orderBy: { country: 'asc' } });
     }
 
     async deletePlan(id: string) {

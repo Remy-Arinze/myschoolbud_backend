@@ -27,6 +27,7 @@ import { NotificationService } from '../../../notification/notification.service'
  * Service for managing teachers
  * Handles creating, updating, and deleting teachers
  */
+import { assertReviewRoom } from '../../../common/review/school-review';
 @Injectable()
 export class TeacherService {
   constructor(
@@ -63,6 +64,8 @@ export class TeacherService {
       subjectIds.length
         ? this.prisma.subject.findMany({ where: { id: { in: subjectIds }, schoolId }, select: { id: true } })
         : Promise.resolve([] as { id: string }[]),
+      // A school under review may hold only a few staff
+      assertReviewRoom(this.prisma, schoolId, 'staff'),
     ]);
     if (!school) {
       throw new BadRequestException('School not found');

@@ -73,7 +73,8 @@ export class BudController {
 
   @Get('plans')
   async plans() {
-    const data = await this.prisma.budPlan.findMany({ where: { isActive: true }, orderBy: { priceKobo: 'asc' } });
+    // The school bundle is bought by schools, never by a student
+    const data = await this.prisma.budPlan.findMany({ where: { isActive: true, forSchools: false, customSchoolId: null }, orderBy: { priceKobo: 'asc' } });
     return ResponseDto.ok(data);
   }
 

@@ -39,9 +39,10 @@ export class CompleteTransferDto {
   @IsString()
   targetClassLevel: string;
 
-  @ApiProperty({ description: 'Academic year (e.g., 2024/2025)' })
+  @ApiPropertyOptional({ description: 'Only without a class arm (an arm sets its own year); defaults to the running session' })
+  @IsOptional()
   @IsString()
-  academicYear: string;
+  academicYear?: string;
 
   @ApiPropertyOptional({ description: 'Class ID (if class exists)' })
   @IsOptional()
@@ -57,6 +58,7 @@ export class CompleteTransferDto {
 export class RejectTransferDto {
   @ApiProperty({ description: 'Reason for rejection' })
   @IsString()
+  @MaxLength(500)
   reason: string;
 }
 

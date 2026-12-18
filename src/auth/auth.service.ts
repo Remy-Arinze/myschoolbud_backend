@@ -1,3 +1,6 @@
+import { Optional } from '@nestjs/common';
+import { RedisService } from '../common/redis/redis.service';
+import { LoginLock, LOGIN_LOCK_S, LOGIN_MAX_FAILURES } from './login-lock';
 import {
   Injectable,
   UnauthorizedException,
@@ -41,7 +44,12 @@ export class AuthService {
     private readonly metricsService: MetricsService,
     private readonly schoolSettingsService: SchoolSettingsService,
     private readonly portals: PortalsService,
-  ) { }
+    @Optional() private readonly redis?: RedisService,
+  ) {
+    this.loginLock = new LoginLock(redis);
+  }
+
+  private readonly loginLock: LoginLock;
 
   private applyPortalSchoolHint(
     user: any,
@@ -199,8 +207,7 @@ export class AuthService {
         phone: user.phone,
         role: user.role,
         accountStatus: user.accountStatus,
-        firstName: user.firstName || null,
-        lastName: user.lastName || null,
+        ...this.nameParts(user as any),
         profileId: hinted.currentProfileId,
         publicId: hinted.currentPublicId,
         schoolId: hinted.currentSchoolId,
@@ -382,9 +389,8 @@ export class AuthService {
         select: { registrationStatus: true },
       });
       if (school) {
-        if (school.registrationStatus === 'UNAPPROVED') {
-          throw new UnauthorizedException('Your school registration is unapproved and under review. Please wait for verification.');
-        } else if (school.registrationStatus === 'REJECTED') {
+        // A school under review signs in and sets itself up; only rejected schools are turned away
+        if (school.registrationStatus === 'REJECTED') {
           throw new UnauthorizedException('Your school registration was rejected. Please contact support for more information.');
         }
       }
@@ -424,11 +430,26 @@ export class AuthService {
     this.logger.log(`[AUTH] Login attempt for: ${loginDto.emailOrPublicId}`);
     this.metricsService.authLoginAttemptsTotal.inc({ status: 'attempt' });
 
+    // Outside the try below: its catch would turn the 429 into a 400
+    await this.loginLock.assertOpen(loginDto.emailOrPublicId);
+
     try {
       const { emailOrPublicId, password } = loginDto;
 
-      // Validate credentials
-      const { user } = await this.validateCredentials(emailOrPublicId, password, portalSchoolId);
+      // Validate credentials; wrong passwords count towards a short lock on this sign-in name
+      let user: Awaited<ReturnType<AuthService['validateCredentials']>>['user'];
+      try {
+        ({ user } = await this.validateCredentials(emailOrPublicId, password, portalSchoolId));
+      } catch (credError) {
+        if (credError instanceof UnauthorizedException) {
+          const n = await this.loginLock.recordFailure(emailOrPublicId);
+          if (n >= LOGIN_MAX_FAILURES) {
+            this.logger.warn(`[AUTH] Sign-in locked for ${LOGIN_LOCK_S / 60} min after ${n} wrong passwords. IP: ${ipAddress}`);
+          }
+        }
+        throw credError;
+      }
+      await this.loginLock.clear(emailOrPublicId);
       this.logger.log(`[AUTH] Credentials validated for user: ${user.id}, role: ${user.role}. IP: ${ipAddress}, UA: ${userAgent}`);
 
       // Ensure user has an email (required for OTP)
@@ -612,8 +633,7 @@ export class AuthService {
           phone: user.phone,
           role: user.role,
           accountStatus: user.accountStatus,
-          firstName: user.firstName || null,
-          lastName: user.lastName || null,
+          ...this.nameParts(user as any),
           profileId: currentProfileId,
           publicId: currentPublicId,
           schoolId: currentSchoolId,
@@ -808,8 +828,7 @@ export class AuthService {
         phone: user.phone,
         role: user.role,
         accountStatus: user.accountStatus,
-        firstName: user.firstName || null,
-        lastName: user.lastName || null,
+        ...this.nameParts(user as any),
         profileId: hinted.currentProfileId,
         publicId: hinted.currentPublicId,
         schoolId: hinted.currentSchoolId,
@@ -967,8 +986,8 @@ export class AuthService {
         where: { id: currentSchoolId },
         select: { registrationStatus: true },
       });
-      if (school && (school.registrationStatus === 'UNAPPROVED' || school.registrationStatus === 'REJECTED')) {
-        this.logger.warn(`[FORGOT_PASSWORD] Skipping OTP for unapproved/rejected school ${currentSchoolId}`);
+      if (school && school.registrationStatus === 'REJECTED') {
+        this.logger.warn(`[FORGOT_PASSWORD] Skipping OTP for rejected school ${currentSchoolId}`);
         return;
       }
     }
@@ -1563,6 +1582,30 @@ export class AuthService {
     } catch (error) {
       this.logger.error('Failed to send password confirmation email:', error instanceof Error ? error.stack : error);
     }
+  }
+
+  /**
+   * First and last name for the session payload. Students, teachers and admins keep their
+   * names on their profile, not on User, so fall back to the profile for their role.
+   */
+  private nameParts(user: {
+    role?: string;
+    firstName?: string | null;
+    lastName?: string | null;
+    schoolAdmins?: { firstName: string; lastName: string }[];
+    teacherProfiles?: { firstName: string; lastName: string }[];
+    studentProfile?: { firstName: string; lastName: string } | null;
+  }): { firstName: string | null; lastName: string | null } {
+    if (user.firstName) return { firstName: user.firstName, lastName: user.lastName || null };
+    const profile =
+      user.role === 'STUDENT'
+        ? user.studentProfile
+        : user.role === 'TEACHER'
+          ? user.teacherProfiles?.[0]
+          : user.role === 'SCHOOL_ADMIN'
+            ? user.schoolAdmins?.[0]
+            : null;
+    return { firstName: profile?.firstName || null, lastName: profile?.lastName || null };
   }
 
   private getUserDisplayName(user: {

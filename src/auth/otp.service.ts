@@ -7,6 +7,7 @@ import { ThrottlerException } from '@nestjs/throttler';
 import { PrismaService } from '../database/prisma.service';
 import { EmailService } from '../email/email.service';
 import { randomBytes } from 'crypto';
+import { generateOtpCode, hashOtpCode, otpCodeMatches } from './otp-code.util';
 
 @Injectable()
 export class OtpService {
@@ -24,7 +25,7 @@ export class OtpService {
    * Generate a 6-digit OTP code
    */
   private generateOtpCode(): string {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+    return generateOtpCode();
   }
 
   /**
@@ -118,7 +119,7 @@ export class OtpService {
         data: {
           userId,
           sessionId,
-          otpCode,
+          otpCode: hashOtpCode(otpCode, sessionId),
           email,
           ipAddress,
           userAgent,
@@ -216,7 +217,7 @@ export class OtpService {
     }
 
     // Verify OTP code
-    if (session.otpCode !== code) {
+    if (!otpCodeMatches(session.otpCode, code, session.sessionId)) {
       // Increment attempts
       await this.prisma.loginSession.update({
         where: { id: session.id },

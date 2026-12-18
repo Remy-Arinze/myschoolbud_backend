@@ -22,7 +22,8 @@ import {
 } from './subscription-billing.constants';
 
 export const PRODUCTION_PRO_MAX_STUDENTS = 800;
-export const PRODUCTION_FREE_MAX_STUDENTS = 100;
+/** New Free schools (pricing plan, 2026-12-17). Free schools that joined under 100 keep their stored cap. */
+export const PRODUCTION_FREE_MAX_STUDENTS = 50;
 export const DEFAULT_DEV_PERIOD_DAYS = 1;
 export const DEFAULT_DEV_GRACE_DAYS = 1;
 export const DEFAULT_DEV_PRO_MAX_STUDENTS = 5;

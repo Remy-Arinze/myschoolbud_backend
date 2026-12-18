@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsObject, IsOptional, IsString, Min } from 'class-validator';
-import { GradeScaleType, ReportCardReleaseMode, TemplatesMode } from '@prisma/client';
+import { IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsObject, IsOptional, Min } from 'class-validator';
+import { GradeScaleType, ReportCardReleaseMode, ResultsReleaser, TemplatesMode } from '@prisma/client';
 
 export class UpdateGradingSettingsDto {
   @ApiPropertyOptional({ enum: GradeScaleType })
@@ -80,16 +80,15 @@ export class UpdateGradingSettingsDto {
   @IsEnum(ReportCardReleaseMode)
   reportCardReleaseMode?: ReportCardReleaseMode;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ enum: ResultsReleaser, description: 'Who releases Primary results' })
   @IsOptional()
-  @IsBoolean()
-  gradeApprovalRequired?: boolean;
+  @IsEnum(ResultsReleaser)
+  primaryResultsReleaser?: ResultsReleaser;
 
-  @ApiPropertyOptional({ type: [String] })
+  @ApiPropertyOptional({ enum: ResultsReleaser, description: 'Who releases Secondary results' })
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  gradeApproverRoles?: string[];
+  @IsEnum(ResultsReleaser)
+  secondaryResultsReleaser?: ResultsReleaser;
 
   @ApiPropertyOptional()
   @IsOptional()

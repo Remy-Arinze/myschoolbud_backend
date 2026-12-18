@@ -3,6 +3,7 @@ import { IsString, IsOptional, IsEnum, IsInt, Min, IsBoolean, IsDateString, IsAr
 // Enums matching Prisma schema
 export enum SubscriptionTier {
   FREE = 'FREE',
+  CORE = 'CORE',
   PRO = 'PRO',
   PRO_PLUS = 'PRO_PLUS',
   CUSTOM = 'CUSTOM',

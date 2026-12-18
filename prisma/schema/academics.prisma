@@ -74,6 +74,8 @@ model AcademicSession {
 model Term {
   /// Printed on report cards; defaults to the next term's start date when unset
   nextTermBegins           DateTime?
+  /// Results released before this time reach students only at this time, so every class goes out together
+  resultsReleaseAt         DateTime?
   resultSheets             ResultSheet[]
   classResults             ClassResult[]
   studentTermReports       StudentTermReport[]

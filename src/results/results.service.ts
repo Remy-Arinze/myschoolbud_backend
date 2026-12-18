@@ -1,9 +1,12 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { ClassResultStatus, Prisma, ResultSheetStatus } from '@prisma/client';
+import { Cron } from '@nestjs/schedule';
+import { ClassResultStatus, Prisma, ResultSheetStatus, ResultsReleaser } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
 import { NotificationService } from '../notification/notification.service';
 import { UserWithContext } from '../auth/types/user-with-context.type';
+import { Workbook } from 'exceljs';
+import { Readable } from 'stream';
 import {
   bandsFor,
   calculateClassResults,
@@ -20,11 +23,19 @@ import {
 /** Subject-plan kinds a student may or may not take (the rest are compulsory for the level). */
 const CHOICE_KINDS = ['ELECTIVE', 'TRADE', 'FAITH', 'LANGUAGE', 'OPTIONAL'];
 
+/** An assessment the teacher chose to leave out of results (null means not decided yet). */
+export const NOT_COUNTED = 'none';
+const TEMPLATE_TAG = 'schoolbud-sheet';
+const TEMPLATE_HEADER_ROW = 5;
+const norm = (s: string | null | undefined) => (s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+export type CellInput = { enrollmentId: string; columnKey: string; score: number | null; absent?: boolean };
+
 type Actor = { userId: string; isAdmin: boolean; teacherId: string | null };
 
 export interface ArmContext {
   schoolId: string;
-  term: { id: string; name: string; academicSessionId: string; sessionName: string; endDate: Date; nextTermBegins: Date | null };
+  term: { id: string; name: string; academicSessionId: string; sessionName: string; endDate: Date; nextTermBegins: Date | null; resultsReleaseAt: Date | null };
   arm: { id: string; name: string; levelId: string; levelName: string; levelType: string; classTeacherId: string | null; trackSubjectIds: string[] };
   students: { enrollmentId: string; studentId: string; userId: string; name: string; publicId: string | null; gender: string | null }[];
   subjects: { id: string; name: string; teacherIds: string[] }[];
@@ -34,10 +45,10 @@ export interface ArmContext {
   awaitingReview: { assessmentId: string; title: string; subjectId: string; studentId: string; columnKey: string | null }[];
   unplacedAssessments: { id: string; title: string; subjectId: string; type: string; maxScore: number }[];
   sheets: Map<string, { status: ResultSheetStatus; returnReason: string | null; submittedAt: Date | null }>;
-  classResult: { status: ClassResultStatus; checkedAt: Date | null; releasedAt: Date | null; reopenReason: string | null } | null;
+  classResult: { status: ClassResultStatus; checkedAt: Date | null; releasedAt: Date | null; studentsNotifiedAt: Date | null; reopenReason: string | null } | null;
   reports: Map<string, { formTeacherComment: string | null; principalComment: string | null }>;
   attendance: Map<string, { present: number; marked: number }>;
-  grading: GradingInput & { showPositions: boolean; principalBands: { min: number; comment: string }[]; gradeLockDaysAfterTermEnd: number };
+  grading: GradingInput & { showPositions: boolean; principalBands: { min: number; comment: string }[]; gradeLockDaysAfterTermEnd: number; releaser: ResultsReleaser };
 }
 
 @Injectable()
@@ -69,9 +80,25 @@ export class ResultsService {
     return !!a.teacherId && ctx.arm.classTeacherId === a.teacherId;
   }
 
-  /** Subject teacher for this arm, the class teacher in a primary class, or an admin. */
+  /** Admins always can; the form teacher can when the school lets form teachers release this section. */
+  private canRelease(a: Actor, ctx: ArmContext) {
+    return a.isAdmin || (ctx.grading.releaser === ResultsReleaser.FORM_TEACHER && this.isFormTeacher(a, ctx));
+  }
+
+  /**
+   * When a release reaches students: now, or the term's release date when that is later.
+   * The date only holds back a class whose students haven't seen a card yet; a re-release after a reopen goes out at once.
+   */
+  private visibleFrom(ctx: ArmContext, now: Date) {
+    const hold = ctx.term.resultsReleaseAt;
+    return hold && hold > now && !ctx.classResult?.studentsNotifiedAt ? hold : now;
+  }
+
+  /**
+   * Who enters scores: the subject teacher for this arm, or the class teacher in a primary class.
+   * Admins don't enter or change scores; they release what the form teacher has checked.
+   */
   private canEditSubject(a: Actor, ctx: ArmContext, subjectId: string) {
-    if (a.isAdmin) return true;
     if (!a.teacherId) return false;
     if (ctx.arm.levelType === 'PRIMARY' && ctx.arm.classTeacherId === a.teacherId) return true;
     return !!ctx.subjects.find((s) => s.id === subjectId)?.teacherIds.includes(a.teacherId);
@@ -93,7 +120,7 @@ export class ResultsService {
     const [term, arm, policy, enrollmentRows] = await Promise.all([
       this.prisma.term.findFirst({
         where: { id: termId, academicSession: { schoolId } },
-        select: { id: true, name: true, endDate: true, nextTermBegins: true, academicSessionId: true, academicSession: { select: { name: true } } },
+        select: { id: true, name: true, endDate: true, nextTermBegins: true, resultsReleaseAt: true, academicSessionId: true, academicSession: { select: { name: true } } },
       }),
       this.prisma.classArm.findFirst({
         where: { id: armId, classLevel: { schoolId } },
@@ -224,6 +251,8 @@ export class ResultsService {
       showPositions: policy.showPositions,
       principalBands: ((policy.principalCommentBands as any) ?? null) || DEFAULT_PRINCIPAL_BANDS,
       gradeLockDaysAfterTermEnd: policy.gradeLockDaysAfterTermEnd ?? 7,
+      releaser:
+        (arm.classLevel.type === 'PRIMARY' ? policy.primaryResultsReleaser : policy.secondaryResultsReleaser) ?? ResultsReleaser.ADMIN,
     };
 
     const columnsBySubject = new Map<string, { columns: ResultColumn[]; fallback: boolean }>();
@@ -265,7 +294,7 @@ export class ResultsService {
       schoolId,
       term: {
         id: term.id, name: term.name, academicSessionId: term.academicSessionId, sessionName: term.academicSession.name,
-        endDate: term.endDate, nextTermBegins: term.nextTermBegins,
+        endDate: term.endDate, nextTermBegins: term.nextTermBegins, resultsReleaseAt: term.resultsReleaseAt,
       },
       arm: {
         id: arm.id, name: arm.name, levelId: arm.classLevel.id, levelName: arm.classLevel.name, levelType: arm.classLevel.type,
@@ -286,7 +315,7 @@ export class ResultsService {
           teacherId: g.teacherId, columnKey: g.assessment?.resultColumnKey ?? null,
         })),
       awaitingReview: assessments
-        .filter((a) => a.resultColumnKey)
+        .filter((a) => a.resultColumnKey && a.resultColumnKey !== NOT_COUNTED)
         .flatMap((a) =>
           a.submissions
             .filter((s) => studentOfEnrollment.has(s.studentId))
@@ -297,7 +326,10 @@ export class ResultsService {
         .map((a) => ({ id: a.id, title: a.title, subjectId: a.subjectId, type: a.type, maxScore: Number(a.maxScore) })),
       sheets: new Map(sheets.map((s) => [s.subjectId, { status: s.status, returnReason: s.returnReason, submittedAt: s.submittedAt }])),
       classResult: classResult
-        ? { status: classResult.status, checkedAt: classResult.checkedAt, releasedAt: classResult.releasedAt, reopenReason: classResult.reopenReason }
+        ? {
+            status: classResult.status, checkedAt: classResult.checkedAt, releasedAt: classResult.releasedAt,
+            studentsNotifiedAt: classResult.studentsNotifiedAt, reopenReason: classResult.reopenReason,
+          }
         : null,
       reports: new Map(reports.map((r) => [r.enrollmentId, { formTeacherComment: r.formTeacherComment, principalComment: r.principalComment }])),
       attendance: att,
@@ -311,7 +343,7 @@ export class ResultsService {
       subjectsByStudent: ctx.subjectsByStudent,
       columnsBySubject: ctx.columnsBySubject,
       // Hand-entered marks and reviewed assessment marks; assessments set to "doesn't count" stay out
-      scores: ctx.grades.filter((g) => !g.assessmentId || g.columnKey),
+      scores: ctx.grades.filter((g) => !g.assessmentId || (g.columnKey && g.columnKey !== NOT_COUNTED)),
       grading: ctx.grading,
     });
   }
@@ -340,12 +372,21 @@ export class ResultsService {
   async overview(schoolId: string, termId: string, user: UserWithContext) {
     const a = await this.actor(schoolId, user);
     this.requireAdmin(a);
-    const term = await this.prisma.term.findFirst({
-      where: { id: termId, academicSession: { schoolId } },
-      select: { id: true, academicSessionId: true, academicSession: { select: { schoolType: true } } },
-    });
+    const [term, policy] = await Promise.all([
+      this.prisma.term.findFirst({
+        where: { id: termId, academicSession: { schoolId } },
+        select: { id: true, academicSessionId: true, resultsReleaseAt: true, academicSession: { select: { schoolType: true } } },
+      }),
+      this.policyFor(schoolId),
+    ]);
     if (!term) throw new NotFoundException('Term not found');
     const levelType = term.academicSession.schoolType;
+    // A term on a shared calendar covers both sections, which may release differently
+    const releasers = [
+      ...new Set(
+        [levelType !== 'SECONDARY' ? policy.primaryResultsReleaser : null, levelType !== 'PRIMARY' ? policy.secondaryResultsReleaser : null].filter(Boolean),
+      ),
+    ];
     const arms = await this.prisma.classArm.findMany({
       where: { isActive: true, classLevel: { schoolId, isActive: true, ...(levelType ? { type: levelType as any } : {}) } },
       select: {
@@ -370,7 +411,10 @@ export class ResultsService {
         select: { classArmId: true, subjectId: true },
       }),
       this.prisma.resultSheet.findMany({ where: { termId, classArmId: { in: armIds } }, select: { classArmId: true, subjectId: true, status: true } }),
-      this.prisma.classResult.findMany({ where: { termId, classArmId: { in: armIds } }, select: { classArmId: true, status: true, releasedAt: true } }),
+      this.prisma.classResult.findMany({
+        where: { termId, classArmId: { in: armIds } },
+        select: { classArmId: true, status: true, releasedAt: true, studentsNotifiedAt: true },
+      }),
     ]);
     // One enrollment per student per arm, preferring this term's
     const enrollByKey = new Map<string, (typeof enrollRows)[number]>();
@@ -395,6 +439,8 @@ export class ResultsService {
     const commented = new Set(comments.filter((c) => c.formTeacherComment?.trim()).map((c) => c.enrollmentId));
 
     return {
+      releaseAt: term.resultsReleaseAt,
+      releaseBy: releasers.length === 1 ? releasers[0] : 'MIXED',
       arms: arms.map((arm) => {
         const studentsHere = enrollments.filter((e) => e.classArmId === arm.id);
         const levelPlan = plan.filter((x) => x.classLevelId === arm.classLevelId);
@@ -422,6 +468,8 @@ export class ResultsService {
           comments: studentsHere.filter((e) => commented.has(e.id)).length,
           status: cr?.status ?? 'OPEN',
           releasedAt: cr?.releasedAt ?? null,
+          // Released, but waiting for the term's release date
+          scheduled: cr?.status === ClassResultStatus.RELEASED && !cr.studentsNotifiedAt,
         };
       }),
     };
@@ -441,20 +489,86 @@ export class ResultsService {
       this.prisma.classArm.findMany({ where: { classTeacherId: a.teacherId, isActive: true }, select: { id: true } }),
     ]);
     const ids = [...new Set([...teaching.map((t) => t.classArmId!), ...form.map((f) => f.id)])];
-    const arms = await this.prisma.classArm.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, name: true, classLevel: { select: { name: true, level: true } } },
-      orderBy: [{ classLevel: { level: 'asc' } }, { name: 'asc' }],
-    });
+    if (!ids.length) return { arms: [] };
+    const subjectIds = [...new Set(teaching.map((t) => t.subjectId!))];
+
+    // Everything for the progress figures in one round, not class by class
+    const [arms, enrollRows, sheets, results, plan, marks, choices] = await Promise.all([
+      this.prisma.classArm.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, name: true, classLevelId: true, track: { select: { subjectIds: true } }, classLevel: { select: { name: true, level: true } } },
+        orderBy: [{ classLevel: { level: 'asc' } }, { name: 'asc' }],
+      }),
+      this.prisma.enrollment.findMany({
+        where: { schoolId, classArmId: { in: ids }, OR: [{ termId }, { termId: null, isActive: true }] },
+        select: { id: true, termId: true, classArmId: true, studentId: true },
+      }),
+      this.prisma.resultSheet.findMany({
+        where: { termId, classArmId: { in: ids } },
+        select: { classArmId: true, subjectId: true, status: true, returnReason: true, submittedAt: true },
+      }),
+      this.prisma.classResult.findMany({ where: { termId, classArmId: { in: ids } }, select: { classArmId: true, status: true } }),
+      this.prisma.subjectPlanEntry.findMany({
+        where: { schoolId, subjectId: { in: subjectIds }, classLevel: { classArms: { some: { id: { in: ids } } } } },
+        select: { classLevelId: true, subjectId: true, kind: true },
+      }),
+      this.prisma.grade.findMany({
+        where: { termId, subjectId: { in: subjectIds }, enrollment: { classArmId: { in: ids } } },
+        select: { enrollmentId: true, subjectId: true, assessmentId: true, assessment: { select: { resultColumnKey: true } } },
+        distinct: ['enrollmentId', 'subjectId', 'assessmentId'],
+      }),
+      this.prisma.studentSubjectChoice.findMany({
+        where: { schoolId, academicSessionId: term.academicSessionId, subjectId: { in: subjectIds }, student: { enrollments: { some: { classArmId: { in: ids } } } } },
+        select: { studentId: true, subjectId: true },
+      }),
+    ]);
+
+    // One enrollment per student per arm, preferring this term's
+    const enrollByKey = new Map<string, (typeof enrollRows)[number]>();
+    for (const e of enrollRows) {
+      const k = `${e.classArmId}:${e.studentId}`;
+      const seen = enrollByKey.get(k);
+      if (!seen || (!seen.termId && e.termId)) enrollByKey.set(k, e);
+    }
+    const enrollments = [...enrollByKey.values()];
+    const chose = new Set(choices.map((c) => `${c.studentId}:${c.subjectId}`));
+    const studentsWithChoices = new Set(choices.map((c) => c.studentId));
+    const scored = new Set(
+      marks.filter((m) => !m.assessmentId || (m.assessment?.resultColumnKey && m.assessment.resultColumnKey !== NOT_COUNTED)).map((m) => `${m.enrollmentId}:${m.subjectId}`),
+    );
+
     return {
-      arms: arms.map((arm) => ({
-        armId: arm.id,
-        name: `${arm.classLevel.name} ${arm.name}`.trim(),
-        isFormClass: form.some((f) => f.id === arm.id),
-        subjects: [
+      arms: arms.map((arm) => {
+        const here = enrollments.filter((e) => e.classArmId === arm.id);
+        const released = results.find((r) => r.classArmId === arm.id)?.status === ClassResultStatus.RELEASED;
+        const subjects = [
           ...new Map(teaching.filter((t) => t.classArmId === arm.id).map((t) => [t.subjectId!, { id: t.subjectId!, name: t.subjectRef?.name ?? 'Subject' }])).values(),
-        ].sort((x, y) => x.name.localeCompare(y.name)),
-      })),
+        ]
+          .sort((x, y) => x.name.localeCompare(y.name))
+          .map((s) => {
+            const entry = plan.find((p) => p.classLevelId === arm.classLevelId && p.subjectId === s.id);
+            const isChoice = entry && CHOICE_KINDS.includes(entry.kind);
+            const takers = isChoice
+              ? here.filter((e) => (studentsWithChoices.has(e.studentId) ? chose.has(`${e.studentId}:${s.id}`) : arm.track?.subjectIds.includes(s.id)))
+              : here;
+            const sheet = sheets.find((x) => x.classArmId === arm.id && x.subjectId === s.id);
+            return {
+              ...s,
+              status: released ? 'RELEASED' : (sheet?.status ?? ResultSheetStatus.OPEN),
+              returnReason: sheet?.status === ResultSheetStatus.RETURNED ? sheet.returnReason : null,
+              students: takers.length,
+              entered: takers.filter((e) => scored.has(`${e.id}:${s.id}`)).length,
+            };
+          });
+        return {
+          armId: arm.id,
+          name: `${arm.classLevel.name} ${arm.name}`.trim(),
+          isFormClass: form.some((f) => f.id === arm.id),
+          released,
+          students: here.length,
+          subjects,
+        };
+      }),
     };
   }
 
@@ -470,15 +584,21 @@ export class ResultsService {
       arm: { id: ctx.arm.id, name: `${ctx.arm.levelName} ${ctx.arm.name}`.trim() },
       status: ctx.classResult?.status ?? 'OPEN',
       releasedAt: ctx.classResult?.releasedAt ?? null,
+      scheduled: ctx.classResult?.status === ClassResultStatus.RELEASED && !ctx.classResult.studentsNotifiedAt,
+      releaseAt: ctx.term.resultsReleaseAt,
+      releaseBy: ctx.grading.releaser,
       reopenReason: ctx.classResult?.reopenReason ?? null,
       showPositions: ctx.grading.showPositions,
       lockedReason: this.locked(ctx),
       can: {
-        comment: a.isAdmin || this.isFormTeacher(a, ctx),
+        // Teachers enter, the form (or primary class) teacher checks, and an admin releases,
+        // unless the school lets form teachers release their own class
+        comment: this.isFormTeacher(a, ctx),
         principalComment: a.isAdmin,
-        check: a.isAdmin || this.isFormTeacher(a, ctx),
-        release: a.isAdmin,
-        returnSheet: a.isAdmin || this.isFormTeacher(a, ctx),
+        check: this.isFormTeacher(a, ctx) && ctx.grading.releaser === ResultsReleaser.ADMIN,
+        release: this.canRelease(a, ctx),
+        reopen: a.isAdmin,
+        returnSheet: this.isFormTeacher(a, ctx),
       },
       subjects: ctx.subjects.map((s) => ({
         id: s.id,
@@ -494,6 +614,7 @@ export class ResultsService {
         const rep = ctx.reports.get(st.enrollmentId);
         return {
           enrollmentId: st.enrollmentId,
+          studentId: st.studentId,
           name: st.name,
           publicId: st.publicId,
           average: r.average,
@@ -528,8 +649,16 @@ export class ResultsService {
     const noTeacher = !a.teacherId && !subject.teacherIds.length
       ? `No teacher takes ${subject.name} in this class yet. Give it one on the teaching board, then scores can go in.`
       : null;
+    const viewOnly = !canEdit
+      ? ctx.arm.classTeacherId
+        ? 'View only. The subject teacher enters these scores and the form teacher checks them before you release.'
+        : 'View only. The subject teacher enters these scores. This class has no form teacher, so it can be released once every sheet is submitted.'
+      : null;
     const locked =
-      this.locked(ctx) ?? (status === ResultSheetStatus.SUBMITTED ? 'Submitted. It can be returned to you if it needs a change.' : null) ?? noTeacher;
+      this.locked(ctx) ??
+      (status === ResultSheetStatus.SUBMITTED ? (canEdit ? 'Submitted. It can be returned to you if it needs a change.' : null) : null) ??
+      noTeacher ??
+      (a.isAdmin ? viewOnly : null);
 
     return {
       subject: { id: subject.id, name: subject.name },
@@ -546,6 +675,7 @@ export class ResultsService {
         const marks = ctx.grades.filter((g) => g.enrollmentId === st.enrollmentId && g.subjectId === subjectId);
         return {
           enrollmentId: st.enrollmentId,
+          studentId: st.studentId,
           name: st.name,
           publicId: st.publicId,
           cells: Object.fromEntries(
@@ -591,80 +721,324 @@ export class ResultsService {
     termId: string,
     armId: string,
     subjectId: string,
-    dto: { enrollmentId: string; columnKey: string; score: number | null; absent?: boolean },
+    dto: CellInput,
     user: UserWithContext,
   ) {
+    const res = await this.saveCells(schoolId, termId, armId, subjectId, [dto], user);
+    if (res.errors.length) throw new BadRequestException(res.errors[0].message);
+    const s = res.sheet;
+    return { row: s.rows.find((r) => r.enrollmentId === dto.enrollmentId) ?? null, stats: s.stats, rows: s.rows.map((r) => ({ enrollmentId: r.enrollmentId, position: r.position })) };
+  }
+
+  /**
+   * Save many hand-entered cells at once (typing, a paste, or an uploaded template).
+   * Cells that can't be saved come back as errors; the rest are written in one go.
+   */
+  async saveCells(schoolId: string, termId: string, armId: string, subjectId: string, items: CellInput[], user: UserWithContext) {
     const [a, ctx] = await Promise.all([this.actor(schoolId, user), this.loadArm(schoolId, termId, armId)]);
+    this.assertCanEnter(a, ctx, subjectId);
+    const cols = ctx.columnsBySubject.get(subjectId)!;
+    const subject = ctx.subjects.find((s) => s.id === subjectId)!;
+    const nameOf = (enrollmentId: string) => ctx.students.find((s) => s.enrollmentId === enrollmentId)?.name ?? 'A student';
+
+    // The last value for a cell wins
+    const byCell = new Map<string, CellInput>();
+    for (const it of items) byCell.set(`${it.enrollmentId}:${it.columnKey}`, it);
+
+    const errors: { enrollmentId: string; columnKey: string; name: string; message: string }[] = [];
+    const toDelete: string[] = [];
+    const toUpdate: { id: string; data: { score: number; maxScore: number; isAbsent: boolean } }[] = [];
+    const toCreate: { enrollmentId: string; col: ResultColumn; score: number; isAbsent: boolean }[] = [];
+
+    for (const it of byCell.values()) {
+      const fail = (message: string) => errors.push({ enrollmentId: it.enrollmentId, columnKey: it.columnKey, name: nameOf(it.enrollmentId), message });
+      const student = ctx.students.find((s) => s.enrollmentId === it.enrollmentId);
+      if (!student || !ctx.subjectsByStudent.get(it.enrollmentId)?.includes(subjectId)) {
+        fail(`Doesn't take ${subject.name} in this class`);
+        continue;
+      }
+      const col = cols.columns.find((c) => c.key === it.columnKey);
+      if (!col) {
+        fail('Unknown column');
+        continue;
+      }
+      const score = it.score ?? null;
+      if (score != null && (!Number.isFinite(score) || score < 0 || score > col.weight)) {
+        fail(`${col.name} is out of ${col.weight}`);
+        continue;
+      }
+      const fed = ctx.grades.some((g) => g.enrollmentId === it.enrollmentId && g.subjectId === subjectId && g.assessmentId && g.columnKey === col.key);
+      if (fed) {
+        fail(`${col.name} comes from an online assessment. Change it by re-marking the submission.`);
+        continue;
+      }
+      const existing = ctx.grades.find(
+        (g) => g.enrollmentId === it.enrollmentId && g.subjectId === subjectId && !g.assessmentId && norm(g.assessmentName) === norm(col.name),
+      );
+      if (score == null && !it.absent) {
+        if (existing) toDelete.push(existing.id);
+        continue;
+      }
+      const data = { score: it.absent ? 0 : score!, maxScore: col.weight, isAbsent: !!it.absent };
+      if (existing) {
+        const same = !!existing.isAbsent === data.isAbsent && Number(existing.score) === data.score && Number(existing.maxScore) === data.maxScore;
+        if (!same) toUpdate.push({ id: existing.id, data });
+      } else {
+        toCreate.push({ enrollmentId: it.enrollmentId, col, score: data.score, isAbsent: data.isAbsent });
+      }
+    }
+
+    const teacherId = a.teacherId ?? subject.teacherIds.at(0);
+    if (toCreate.length && !teacherId) throw new BadRequestException('Give this subject a teacher before entering scores');
+
+    // Independent writes, sent together: one slow round trip instead of one per cell
+    const [, created] = await Promise.all([
+      toDelete.length ? this.prisma.grade.deleteMany({ where: { id: { in: toDelete } } }) : null,
+      toCreate.length
+        ? this.prisma.grade.createManyAndReturn({
+            data: toCreate.map((c) => ({
+              enrollmentId: c.enrollmentId,
+              teacherId: teacherId!,
+              termId,
+              subjectId,
+              subject: subject.name,
+              term: ctx.term.name,
+              academicYear: ctx.term.sessionName,
+              isPublished: false,
+              score: c.score,
+              maxScore: c.col.weight,
+              isAbsent: c.isAbsent,
+              gradeType: c.col.gradeType as any,
+              assessmentName: c.col.name,
+            })),
+            select: { id: true, enrollmentId: true, score: true, maxScore: true, isAbsent: true, assessmentName: true, gradeType: true, teacherId: true },
+          })
+        : [],
+      ...toUpdate.map((u) => this.prisma.grade.update({ where: { id: u.id }, data: u.data, select: { id: true } })),
+    ]);
+
+    // Bring the loaded marks up to date, then work the sheet out again without reloading
+    const gone = new Set(toDelete);
+    ctx.grades = ctx.grades.filter((g) => !gone.has(g.id));
+    for (const u of toUpdate) Object.assign(ctx.grades.find((g) => g.id === u.id)!, u.data);
+    for (const c of created ?? []) {
+      ctx.grades.push({
+        id: c.id, enrollmentId: c.enrollmentId, subjectId, assessmentName: c.assessmentName, gradeType: c.gradeType,
+        score: Number(c.score), maxScore: Number(c.maxScore), isAbsent: c.isAbsent, assessmentId: null, teacherId: c.teacherId, columnKey: null,
+      });
+    }
+    return { sheet: this.buildSheet(a, ctx, subjectId), saved: toDelete.length + toUpdate.length + (created?.length ?? 0), errors };
+  }
+
+  private assertCanEnter(a: Actor, ctx: ArmContext, subjectId: string) {
     if (!this.canEditSubject(a, ctx, subjectId)) throw new ForbiddenException('You do not teach this subject here');
     const locked = this.locked(ctx);
     if (locked) throw new BadRequestException(locked);
     if (this.sheetStatus(ctx, subjectId) === ResultSheetStatus.SUBMITTED) {
       throw new BadRequestException('This sheet is submitted. Ask for it to be returned to change a score.');
     }
-    const student = ctx.students.find((s) => s.enrollmentId === dto.enrollmentId);
-    if (!student || !ctx.subjectsByStudent.get(dto.enrollmentId)?.includes(subjectId)) {
-      throw new BadRequestException('That student does not take this subject');
-    }
-    const cols = ctx.columnsBySubject.get(subjectId)!;
-    const col = cols.columns.find((c) => c.key === dto.columnKey);
-    if (!col) throw new BadRequestException('Unknown column');
-    if (dto.score != null && (dto.score < 0 || dto.score > col.weight)) {
-      throw new BadRequestException(`${col.name} is out of ${col.weight}`);
-    }
-    const fed = ctx.grades.some((g) => g.enrollmentId === dto.enrollmentId && g.subjectId === subjectId && g.assessmentId && g.columnKey === col.key);
-    if (fed) throw new BadRequestException(`${col.name} comes from an online assessment. Change it by re-marking the submission.`);
+  }
 
-    const existing = ctx.grades.find(
-      (g) => g.enrollmentId === dto.enrollmentId && g.subjectId === subjectId && !g.assessmentId && g.assessmentName?.trim().toLowerCase() === col.name.trim().toLowerCase(),
-    );
-    if (dto.score == null && !dto.absent) {
-      if (existing) {
-        await this.prisma.grade.delete({ where: { id: existing.id } });
-        ctx.grades = ctx.grades.filter((g) => g.id !== existing.id);
+  // ── Offline template ───────────────────────────────────────────────────────
+
+  /** An Excel file of the sheet: names filled in, one box per column, ready to fill offline and upload. */
+  async sheetTemplate(schoolId: string, termId: string, armId: string, subjectId: string, user: UserWithContext) {
+    const [a, ctx] = await Promise.all([this.actor(schoolId, user), this.loadArm(schoolId, termId, armId)]);
+    if (!this.canEditSubject(a, ctx, subjectId)) throw new ForbiddenException('Only the teacher who enters these scores can download the template');
+    const sheet = this.buildSheet(a, ctx, subjectId);
+    const wb = new Workbook();
+    wb.creator = 'Schoolbud';
+    const ws = wb.addWorksheet('Scores', { views: [{ state: 'frozen', xSplit: 3, ySplit: TEMPLATE_HEADER_ROW }] });
+
+    ws.getCell('A1').value = `${sheet.subject.name} · ${sheet.arm.name} · ${sheet.term.name}`;
+    ws.getCell('A1').font = { bold: true, size: 13 };
+    ws.getCell('A2').value = 'Type each score in its box. Leave a box empty if you have no score yet; type ABS for a student who was absent. Then upload this file on the score sheet.';
+    ws.getCell('A2').font = { italic: true, color: { argb: 'FF555555' } };
+    // Which sheet this file belongs to, so an upload to the wrong sheet is caught
+    ws.getCell('A3').value = `${TEMPLATE_TAG}:${termId}:${armId}:${subjectId}`;
+    ws.getCell('A3').font = { color: { argb: 'FFFFFFFF' }, size: 6 };
+
+    const header = ws.getRow(TEMPLATE_HEADER_ROW);
+    header.values = ['Ref', 'Student ID', 'Name', ...sheet.columns.map((c) => `${c.name} (out of ${c.weight})`)];
+    header.font = { bold: true };
+    header.eachCell((cell) => {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8EEF7' } };
+      cell.border = { bottom: { style: 'thin', color: { argb: 'FF9AA8BD' } } };
+    });
+    ws.getColumn(1).hidden = true;
+    ws.getColumn(1).width = 28;
+    ws.getColumn(2).width = 16;
+    ws.getColumn(3).width = 30;
+    sheet.columns.forEach((c, i) => (ws.getColumn(4 + i).width = Math.max(14, c.name.length + 12)));
+
+    sheet.rows.forEach((row, r) => {
+      const excelRow = ws.getRow(TEMPLATE_HEADER_ROW + 1 + r);
+      excelRow.getCell(1).value = row.enrollmentId;
+      excelRow.getCell(2).value = row.publicId ?? '';
+      excelRow.getCell(3).value = row.name;
+      sheet.columns.forEach((c, i) => {
+        const cell = excelRow.getCell(4 + i);
+        const v = row.cells[c.key];
+        if (v?.source === 'assessment') {
+          cell.value = v.value ?? '';
+          cell.note = 'From an online assessment. Changes here are ignored.';
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEDEDED' } };
+          cell.font = { color: { argb: 'FF777777' } };
+          return;
+        }
+        cell.value = v?.absent ? 'ABS' : v?.manualScore != null ? Math.round(v.manualScore * 100) / 100 : null;
+        cell.dataValidation = {
+          type: 'custom',
+          allowBlank: true,
+          showErrorMessage: true,
+          errorTitle: `${c.name} is out of ${c.weight}`,
+          error: `Type a number from 0 to ${c.weight}, or ABS.`,
+          formulae: [`OR(UPPER(${cell.address})="ABS",AND(ISNUMBER(${cell.address}),${cell.address}>=0,${cell.address}<=${c.weight}))`],
+        };
+      });
+    });
+
+    const buffer = Buffer.from(await wb.xlsx.writeBuffer());
+    const safe = (s: string) => s.replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+    return { buffer, filename: `${safe(sheet.arm.name)}-${safe(sheet.subject.name)}-${safe(sheet.term.name)}.xlsx` };
+  }
+
+  /**
+   * Read a filled template (or any sheet with a name column and score columns) and say what it would change.
+   * Nothing is saved here: the teacher checks the list, then it is saved through saveCells.
+   */
+  async readTemplate(
+    schoolId: string,
+    termId: string,
+    armId: string,
+    subjectId: string,
+    file: { originalname: string; buffer: Buffer } | undefined,
+    user: UserWithContext,
+  ) {
+    if (!file) throw new BadRequestException('Choose a file to upload');
+    const ext = file.originalname.split('.').pop()?.toLowerCase();
+    if (!['xlsx', 'csv'].includes(ext ?? '')) throw new BadRequestException('Upload the Excel file (.xlsx) you downloaded, or a CSV');
+    const [a, ctx] = await Promise.all([this.actor(schoolId, user), this.loadArm(schoolId, termId, armId)]);
+    this.assertCanEnter(a, ctx, subjectId);
+    const sheet = this.buildSheet(a, ctx, subjectId);
+
+    const wb = new Workbook();
+    try {
+      if (ext === 'csv') await wb.csv.read(Readable.from(file.buffer));
+      else await wb.xlsx.load(file.buffer as any);
+    } catch {
+      throw new BadRequestException('That file could not be read. Save it as .xlsx and try again.');
+    }
+    const ws = wb.worksheets[0];
+    if (!ws) throw new BadRequestException('That file has no sheet in it');
+    const text = (v: unknown): string => {
+      if (v == null) return '';
+      if (typeof v === 'object') {
+        const o = v as { result?: unknown; text?: unknown; richText?: { text: string }[] };
+        if (o.result != null) return String(o.result);
+        if (o.richText) return o.richText.map((t) => t.text).join('');
+        if (o.text != null) return String(o.text);
       }
-      return this.sheetRow(a, ctx, subjectId, dto.enrollmentId);
-    }
-    const teacherId = a.teacherId ?? ctx.subjects.find((s) => s.id === subjectId)?.teacherIds.at(0) ?? existing?.teacherId;
-    if (!teacherId) throw new BadRequestException('Give this subject a teacher before entering scores');
-    const subjectName = ctx.subjects.find((s) => s.id === subjectId)!.name;
-    const data = {
-      score: dto.absent ? 0 : dto.score!,
-      maxScore: col.weight,
-      isAbsent: !!dto.absent,
-      gradeType: col.gradeType as any,
-      assessmentName: col.name,
+      return String(v).trim();
     };
-    if (existing) {
-      await this.prisma.grade.update({ where: { id: existing.id }, data });
-      Object.assign(existing, { score: data.score, maxScore: data.maxScore, isAbsent: data.isAbsent });
-    } else {
-      const created = await this.prisma.grade.create({
-        data: {
-          ...data,
-          enrollmentId: dto.enrollmentId,
-          teacherId,
-          termId,
-          subjectId,
-          subject: subjectName,
-          term: ctx.term.name,
-          academicYear: ctx.term.sessionName,
-          isPublished: false,
-        },
-        select: { id: true },
-      });
-      ctx.grades.push({
-        id: created.id, enrollmentId: dto.enrollmentId, subjectId, assessmentName: col.name, gradeType: col.gradeType,
-        score: data.score, maxScore: data.maxScore, isAbsent: data.isAbsent, assessmentId: null, teacherId, columnKey: null,
-      });
+
+    // A template made for another sheet is refused outright
+    const tag = text(ws.getCell('A3').value);
+    if (tag.startsWith(`${TEMPLATE_TAG}:`) && tag !== `${TEMPLATE_TAG}:${termId}:${armId}:${subjectId}`) {
+      throw new BadRequestException('This file was made for a different class, subject or term. Download the template from this sheet.');
     }
-    return this.sheetRow(a, ctx, subjectId, dto.enrollmentId);
+
+    // Find the header row: the first row in the top ten with a name column and at least one score column
+    let headerRow = 0;
+    let nameCol = 0;
+    let idCol = 0;
+    let refCol = 0;
+    const colOf = new Map<number, ResultColumn>();
+    for (let r = 1; r <= Math.min(10, ws.rowCount) && !headerRow; r++) {
+      const found = new Map<number, ResultColumn>();
+      let n = 0, id = 0, ref = 0;
+      ws.getRow(r).eachCell((cell, c) => {
+        const h = norm(text(cell.value).replace(/\(.*\)/, ''));
+        if (!h) return;
+        if (h === 'ref') ref = c;
+        else if (h === 'name' || h === 'student' || h === 'student name' || h === 'full name') n = c;
+        else if (h === 'student id' || h === 'id' || h === 'admission no' || h === 'admission number') id = c;
+        else {
+          const col = sheet.columns.find((x) => norm(x.name) === h);
+          if (col) found.set(c, col);
+        }
+      });
+      if ((n || id || ref) && found.size) {
+        headerRow = r;
+        nameCol = n;
+        idCol = id;
+        refCol = ref;
+        found.forEach((v, k) => colOf.set(k, v));
+      }
+    }
+    if (!headerRow) {
+      throw new BadRequestException(
+        `No score columns found. The first row needs a Name column and columns named ${sheet.columns.map((c) => c.name).join(', ')}.`,
+      );
+    }
+
+    const byEnrollment = new Map(sheet.rows.map((r) => [r.enrollmentId, r]));
+    const byPublicId = new Map(sheet.rows.filter((r) => r.publicId).map((r) => [norm(r.publicId!), r]));
+    const byName = new Map<string, (typeof sheet.rows)[number][]>();
+    for (const r of sheet.rows) byName.set(norm(r.name), [...(byName.get(norm(r.name)) ?? []), r]);
+
+    const changes: { enrollmentId: string; name: string; columnKey: string; column: string; before: string; after: string; score: number | null; absent: boolean }[] = [];
+    const problems: { line: number; message: string }[] = [];
+    const matched = new Set<string>();
+
+    for (let r = headerRow + 1; r <= ws.rowCount; r++) {
+      const row = ws.getRow(r);
+      const ref = refCol ? text(row.getCell(refCol).value) : '';
+      const pid = idCol ? text(row.getCell(idCol).value) : '';
+      const name = nameCol ? text(row.getCell(nameCol).value) : '';
+      const values = [...colOf.keys()].map((c) => text(row.getCell(c).value));
+      if (!ref && !pid && !name && values.every((v) => !v)) continue;
+
+      const sameName = byName.get(norm(name)) ?? [];
+      const student =
+        byEnrollment.get(ref) ?? byPublicId.get(norm(pid)) ?? (sameName.length === 1 ? sameName[0] : undefined);
+      const who = name || pid || `Row ${r}`;
+      if (!student) {
+        problems.push({ line: r, message: sameName.length > 1 ? `${who}: two students have this name. Add their student ID.` : `${who}: not on this sheet` });
+        continue;
+      }
+      if (matched.has(student.enrollmentId)) {
+        problems.push({ line: r, message: `${student.name} appears more than once; the first row is used` });
+        continue;
+      }
+      matched.add(student.enrollmentId);
+
+      for (const [c, col] of colOf) {
+        const cur = student.cells[col.key];
+        if (cur?.source === 'assessment') continue;
+        const raw = text(row.getCell(c).value);
+        const absent = /^abs(ent)?$/i.test(raw);
+        const score = raw === '' || absent ? null : Number(raw.replace(/,/g, ''));
+        if (score != null && !Number.isFinite(score)) {
+          problems.push({ line: r, message: `${student.name}: "${raw}" in ${col.name} isn't a number` });
+          continue;
+        }
+        if (score != null && (score < 0 || score > col.weight)) {
+          problems.push({ line: r, message: `${student.name}: ${col.name} is out of ${col.weight}, not ${raw}` });
+          continue;
+        }
+        const before = cur?.absent ? 'ABS' : cur?.manualScore != null ? String(Math.round(cur.manualScore * 100) / 100) : '';
+        const after = absent ? 'ABS' : score == null ? '' : String(score);
+        if (before === after) continue;
+        // An empty box never wipes a score already saved; clearing is done on the sheet itself
+        if (after === '') continue;
+        changes.push({ enrollmentId: student.enrollmentId, name: student.name, columnKey: col.key, column: col.name, before, after, score, absent });
+      }
+    }
+    const missing = sheet.rows.filter((r) => !matched.has(r.enrollmentId)).length;
+    return { changes, problems, studentsInFile: matched.size, studentsNotInFile: missing };
   }
 
-  /** The refreshed row (and class figures) after a save, worked out from what was just loaded and written. */
-  private sheetRow(a: Actor, ctx: ArmContext, subjectId: string, enrollmentId: string) {
-    const s = this.buildSheet(a, ctx, subjectId);
-    return { row: s.rows.find((r) => r.enrollmentId === enrollmentId) ?? null, stats: s.stats, rows: s.rows.map((r) => ({ enrollmentId: r.enrollmentId, position: r.position })) };
-  }
 
   /** Choose which column an online assessment counts toward (null = doesn't count). */
   async placeAssessment(schoolId: string, assessmentId: string, columnKey: string | null, user: UserWithContext) {
@@ -710,7 +1084,7 @@ export class ResultsService {
 
   async returnSheet(schoolId: string, termId: string, armId: string, subjectId: string, reason: string, user: UserWithContext) {
     const [a, ctx] = await Promise.all([this.actor(schoolId, user), this.loadArm(schoolId, termId, armId)]);
-    if (!a.isAdmin && !this.isFormTeacher(a, ctx)) throw new ForbiddenException('Only the form teacher or the principal can return a sheet');
+    if (!this.isFormTeacher(a, ctx)) throw new ForbiddenException('Only the form teacher returns a sheet to its teacher');
     if (this.released(ctx)) throw new BadRequestException('Reopen the class before returning a sheet');
     if (!reason?.trim()) throw new BadRequestException('Say what needs fixing');
     if (this.sheetStatus(ctx, subjectId) !== ResultSheetStatus.SUBMITTED) throw new BadRequestException('Only a submitted sheet can be returned');
@@ -750,6 +1124,9 @@ export class ResultsService {
     for (const it of items) {
       if (!ids.has(it.enrollmentId)) continue;
       const data: { formTeacherComment?: string | null; principalComment?: string | null } = {};
+      if (it.formTeacherComment !== undefined) {
+        if (!form) throw new ForbiddenException("Only the form teacher writes the form teacher's comment");
+      }
       if (it.formTeacherComment !== undefined) data.formTeacherComment = it.formTeacherComment?.trim().slice(0, 600) || null;
       if (it.principalComment !== undefined) {
         if (!a.isAdmin) throw new ForbiddenException("Only the principal writes the principal's comment");
@@ -795,7 +1172,10 @@ export class ResultsService {
 
   async markChecked(schoolId: string, termId: string, armId: string, user: UserWithContext) {
     const [a, ctx] = await Promise.all([this.actor(schoolId, user), this.loadArm(schoolId, termId, armId)]);
-    if (!a.isAdmin && !this.isFormTeacher(a, ctx)) throw new ForbiddenException('Only the form teacher or the principal can check a class');
+    if (!this.isFormTeacher(a, ctx)) throw new ForbiddenException('Only the form teacher checks a class');
+    if (ctx.grading.releaser === ResultsReleaser.FORM_TEACHER) {
+      throw new BadRequestException('Your school lets form teachers release their own class. Release it instead.');
+    }
     if (this.released(ctx)) throw new BadRequestException('Already released');
     const blockers = this.blockers(ctx, true);
     if (blockers.length) throw new BadRequestException(blockers.join('. '));
@@ -818,12 +1198,18 @@ export class ResultsService {
 
   /** Freeze the class's results into each student's report and show them to students. */
   async release(schoolId: string, termId: string, armId: string, user: UserWithContext) {
-    const a = await this.actor(schoolId, user);
-    this.requireAdmin(a);
-    const ctx = await this.loadArm(schoolId, termId, armId);
+    const [a, ctx] = await Promise.all([this.actor(schoolId, user), this.loadArm(schoolId, termId, armId)]);
+    if (!this.canRelease(a, ctx)) {
+      throw new ForbiddenException(
+        ctx.grading.releaser === ResultsReleaser.FORM_TEACHER
+          ? 'Only the form teacher or the principal can release this class'
+          : 'Only the principal or a results admin can do this',
+      );
+    }
     if (this.released(ctx)) throw new BadRequestException('Already released');
-    // A class with no form teacher can go straight from submitted sheets to release
-    const blockers = this.blockers(ctx, !!ctx.arm.classTeacherId && ctx.classResult?.status !== 'CHECKED');
+    const byFormTeacher = !a.isAdmin;
+    // The form teacher's release needs their comments; a class with no form teacher can go straight from submitted sheets
+    const blockers = this.blockers(ctx, byFormTeacher || (!!ctx.arm.classTeacherId && ctx.classResult?.status !== 'CHECKED'));
     if (blockers.length) throw new BadRequestException(blockers.join('. '));
 
     const result = this.calculate(ctx);
@@ -844,6 +1230,8 @@ export class ResultsService {
       )?.startDate ??
       null;
     const now = new Date();
+    const visibleAt = this.visibleFrom(ctx, now);
+    const live = visibleAt <= now;
     const allPositions = result.students.map((s) => s.position);
     const subjectName = new Map(ctx.subjects.map((s) => [s.id, s.name]));
 
@@ -885,13 +1273,13 @@ export class ResultsService {
         principalComment: rep?.principalComment ?? principalCommentFor(r.average, ctx.grading.principalBands),
         nextTermBegins: nextTerm ? nextTerm.toISOString() : null,
         gradeKey: bandsFor(ctx.grading),
-        releasedAt: now.toISOString(),
+        releasedAt: visibleAt.toISOString(),
       };
       const json = snapshot as unknown as Prisma.InputJsonValue;
       return this.prisma.studentTermReport.upsert({
         where: { termId_enrollmentId: { termId, enrollmentId: r.enrollmentId } },
-        create: { schoolId, termId, enrollmentId: r.enrollmentId, classArmId: armId, snapshot: json, releasedAt: now, principalComment: snapshot.principalComment },
-        update: { snapshot: json, releasedAt: now, principalComment: snapshot.principalComment },
+        create: { schoolId, termId, enrollmentId: r.enrollmentId, classArmId: armId, snapshot: json, releasedAt: visibleAt, principalComment: snapshot.principalComment },
+        update: { snapshot: json, releasedAt: visibleAt, principalComment: snapshot.principalComment },
       });
     });
 
@@ -899,26 +1287,105 @@ export class ResultsService {
       ...ops,
       this.prisma.classResult.upsert({
         where: { termId_classArmId: { termId, classArmId: armId } },
-        create: { schoolId, termId, classArmId: armId, status: 'RELEASED', releasedById: user.id, releasedAt: now },
-        update: { status: 'RELEASED', releasedById: user.id, releasedAt: now },
+        create: { schoolId, termId, classArmId: armId, status: 'RELEASED', releasedById: user.id, releasedAt: visibleAt, studentsNotifiedAt: live ? now : null },
+        update: { status: 'RELEASED', releasedById: user.id, releasedAt: visibleAt, studentsNotifiedAt: live ? now : null },
       }),
     ]);
 
-    await this.notifications
-      .notifyUsers(
-        ctx.students.map((s) => s.userId),
-        {
-          schoolId,
-          role: 'STUDENT',
+    if (live) await this.notifyStudents(schoolId, termId, ctx.term.name, ctx.students.map((s) => s.userId));
+    if (byFormTeacher) {
+      const className = `${ctx.arm.levelName} ${ctx.arm.name}`.trim();
+      await this.notifications
+        .notifySchoolAdmins(schoolId, {
           type: 'RESULTS',
           title: 'Results',
-          subtitle: ctx.term.name,
-          body: `Your ${ctx.term.name} report card is ready.`,
-          link: `/dashboard/student/results?term=${termId}`,
-        },
-      )
+          subtitle: 'Released by the form teacher',
+          body: live
+            ? `${className}'s ${ctx.term.name} results were released by the form teacher.`
+            : `${className}'s ${ctx.term.name} results were released by the form teacher. Students see them on ${lagosDay(visibleAt)}.`,
+          link: `/dashboard/school/results?term=${termId}&arm=${armId}`,
+        })
+        .catch((e) => this.logger.warn(`Form teacher release notice failed: ${e}`));
+    }
+    return { status: 'RELEASED', students: ctx.students.length, visibleAt, scheduled: !live };
+  }
+
+  private async notifyStudents(schoolId: string, termId: string, termName: string, userIds: string[]) {
+    if (!userIds.length) return;
+    await this.notifications
+      .notifyUsers(userIds, {
+        schoolId,
+        role: 'STUDENT',
+        type: 'RESULTS',
+        title: 'Results',
+        subtitle: termName,
+        body: `Your ${termName} report card is ready.`,
+        link: `/dashboard/student/results?term=${termId}`,
+      })
       .catch((e) => this.logger.warn(`Release notice failed: ${e}`));
-    return { status: 'RELEASED', students: ctx.students.length };
+  }
+
+  // ── Release date ───────────────────────────────────────────────────────────
+
+  /**
+   * Set (or clear) the day this term's results reach students: 8am Lagos time on that day.
+   * Classes already released and still waiting move to the new day; clearing it sends them now.
+   */
+  async setReleaseDate(schoolId: string, termId: string, date: string | null, user: UserWithContext) {
+    this.requireAdmin(await this.actor(schoolId, user));
+    const term = await this.prisma.term.findFirst({ where: { id: termId, academicSession: { schoolId } }, select: { id: true } });
+    if (!term) throw new NotFoundException('Term not found');
+    const now = new Date();
+    let at: Date | null = null;
+    if (date) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequestException('Pick a date');
+      at = new Date(`${date}T08:00:00+01:00`);
+      if (Number.isNaN(at.getTime())) throw new BadRequestException('Pick a date');
+      if (date < lagosDate(now)) throw new BadRequestException('Pick today or a later date');
+    }
+    await this.prisma.term.update({ where: { id: termId }, data: { resultsReleaseAt: at } });
+
+    const waiting = await this.prisma.classResult.findMany({
+      where: { schoolId, termId, status: ClassResultStatus.RELEASED, studentsNotifiedAt: null },
+      select: { classArmId: true },
+    });
+    if (waiting.length) {
+      const goesOut = at && at > now ? at : now;
+      const armIds = waiting.map((w) => w.classArmId);
+      await this.prisma.$transaction([
+        this.prisma.classResult.updateMany({ where: { termId, classArmId: { in: armIds }, studentsNotifiedAt: null }, data: { releasedAt: goesOut } }),
+        this.prisma.$executeRaw`
+          UPDATE "StudentTermReport"
+          SET "releasedAt" = ${goesOut},
+              "snapshot" = jsonb_set("snapshot"::jsonb, '{releasedAt}', to_jsonb(${goesOut.toISOString()}::text))
+          WHERE "termId" = ${termId} AND "classArmId" = ANY(${armIds}) AND "snapshot" IS NOT NULL`,
+      ]);
+      if (goesOut <= now) await this.sendDueReleases();
+    }
+    return { releaseAt: at, moved: waiting.length };
+  }
+
+  /** Tell students once a held-back release reaches its day. Claims each class first so it is told once. */
+  @Cron('*/5 * * * *')
+  async sendDueReleases() {
+    const due = await this.prisma.classResult.findMany({
+      where: { status: ClassResultStatus.RELEASED, studentsNotifiedAt: null, releasedAt: { lte: new Date() } },
+      select: { id: true, schoolId: true, termId: true, classArmId: true, term: { select: { name: true } } },
+      take: 100,
+    });
+    for (const cr of due) {
+      try {
+        const claimed = await this.prisma.classResult.updateMany({ where: { id: cr.id, studentsNotifiedAt: null }, data: { studentsNotifiedAt: new Date() } });
+        if (!claimed.count) continue;
+        const rows = await this.prisma.studentTermReport.findMany({
+          where: { termId: cr.termId, classArmId: cr.classArmId, snapshot: { not: Prisma.AnyNull } },
+          select: { enrollment: { select: { student: { select: { userId: true } } } } },
+        });
+        await this.notifyStudents(cr.schoolId, cr.termId, cr.term.name, rows.map((r) => r.enrollment.student.userId).filter(Boolean));
+      } catch (e) {
+        this.logger.warn(`Due release notice failed for ${cr.id}: ${e}`);
+      }
+    }
   }
 
   /** Release every checked class in the term. */
@@ -973,7 +1440,8 @@ export class ResultsService {
     const student = await this.prisma.student.findFirst({ where: { userId }, select: { id: true } });
     if (!student) throw new NotFoundException('Student not found');
     const rows = await this.prisma.studentTermReport.findMany({
-      where: { enrollment: { studentId: student.id }, snapshot: { not: Prisma.AnyNull } },
+      // A card held for the term's release date stays hidden until then
+      where: { enrollment: { studentId: student.id }, snapshot: { not: Prisma.AnyNull }, releasedAt: { lte: new Date() } },
       orderBy: { releasedAt: 'desc' },
       select: { termId: true, snapshot: true, releasedAt: true },
     });
@@ -1003,4 +1471,14 @@ export class ResultsService {
       .notifyUsers([t.userId], { schoolId, role: 'TEACHER', type: 'RESULTS', ...msg })
       .catch((e) => this.logger.warn(`Teacher notice failed: ${e}`));
   }
+}
+
+/** YYYY-MM-DD for the day in Lagos. */
+function lagosDate(d: Date) {
+  return new Date(d.getTime() + 3_600_000).toISOString().slice(0, 10);
+}
+
+/** "Friday 19 December" in Lagos. */
+function lagosDay(d: Date) {
+  return d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Lagos' });
 }

@@ -8,6 +8,7 @@ import { TenantId } from '../common/decorators/tenant.decorator';
 import { OnboardingService } from './onboarding.service';
 import { ImportSummaryDto } from './dto/bulk-import.dto';
 import { ResponseDto } from '../common/dto/response.dto';
+import { LockedUntilVerified, REVIEW_LOCKS } from '../common/review/school-review';
 
 @ApiTags('onboarding')
 @Controller('onboarding')
@@ -16,6 +17,7 @@ import { ResponseDto } from '../common/dto/response.dto';
 export class OnboardingController {
   constructor(private readonly onboardingService: OnboardingService) {}
 
+  @LockedUntilVerified(REVIEW_LOCKS.bulkImport)
   @Post('bulk-import')
   @UseInterceptors(
     FileInterceptor('file', {

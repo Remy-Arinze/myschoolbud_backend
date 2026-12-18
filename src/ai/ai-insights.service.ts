@@ -867,7 +867,7 @@ export class AiInsightsService {
         students: preview,
       },
       studentIds: preview.map((p) => p.studentId),
-      href: '/dashboard/school/students',
+      href: '/dashboard/school/bursary/students',
       askPrompt: 'Who has overdue school fees, and what should we follow up on this week?',
       fingerprint: `FEE_ARREARS:${week}`,
     });

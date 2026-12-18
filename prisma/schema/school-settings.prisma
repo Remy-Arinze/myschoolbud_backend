@@ -80,6 +80,14 @@ model SchoolHolidayPreset {
   @@index([schoolId])
 }
 
+/// Who publishes a class's term results to its students.
+enum ResultsReleaser {
+  /// The form teacher checks; the principal or a results admin releases
+  ADMIN
+  /// The form teacher releases their own class once it is complete
+  FORM_TEACHER
+}
+
 model GradingPolicy {
   /// Report cards show class positions (per subject and overall)
   showPositions                        Boolean               @default(true)
@@ -102,8 +110,10 @@ model GradingPolicy {
   templatesMode                        TemplatesMode         @default(TEACHER_DISCRETION)
   gradeLockDaysAfterTermEnd            Int                   @default(7)
   reportCardReleaseMode                ReportCardReleaseMode @default(MANUAL)
-  gradeApprovalRequired                Boolean               @default(false)
-  gradeApproverRoles                   String[]              @default([])
+  /// Who releases a Primary class's results: an admin, or its form (class) teacher
+  primaryResultsReleaser               ResultsReleaser       @default(ADMIN)
+  /// Who releases a Secondary class's results
+  secondaryResultsReleaser             ResultsReleaser       @default(ADMIN)
   minAttendancePercentForExam          Decimal               @default(75)
   createdAt                            DateTime              @default(now())
   updatedAt                            DateTime              @updatedAt
@@ -245,6 +255,8 @@ model FeeCategory {
   frequency         FeeFrequency @default(PER_TERM)
   clearanceRelevant Boolean      @default(true)
   glCode            String?
+  /// Fees the system owns: "SCHOOLBUD_LINE" = the Schoolbud line (label editable, can't be deleted)
+  systemKey         String?
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
@@ -254,6 +266,7 @@ model FeeCategory {
   invoiceLines   InvoiceLine[]
 
   @@unique([schoolId, name])
+  @@unique([schoolId, systemKey])
   @@index([schoolId])
 }
 
@@ -281,23 +294,35 @@ model FeeSchedule {
 }
 
 model FinancePolicy {
-  id                    String                @id @default(cuid())
-  schoolId              String                @unique
-  paymentMethods        String[]              @default(["BANK_TRANSFER", "PAYSTACK", "CASH"])
-  feeVisibleToStudents  Boolean               @default(false)
+  id                      String                @id @default(cuid())
+  schoolId                String                @unique
+  paymentMethods          String[]              @default(["BANK_TRANSFER", "PAYSTACK", "CASH"])
+  feeVisibleToStudents    Boolean               @default(false)
   /// Bursary (ADR-025): WARN = TAC needs a typed reason when a clearance-relevant balance is owed.
-  transferClearanceMode TransferClearanceMode @default(WARN)
+  transferClearanceMode   TransferClearanceMode @default(WARN)
   /// Who pays Schoolbud's processing fee on online payments (ADR-025: default PAYER).
-  platformFeeBearer     PlatformFeeBearer     @default(PAYER)
-  receiptFooter         String?
+  platformFeeBearer       PlatformFeeBearer     @default(PAYER)
+  receiptFooter           String?
   /// Scheduled fee reminders on/off (the rules live in FeeReminder).
-  remindersEnabled      Boolean               @default(true)
+  remindersEnabled        Boolean               @default(true)
   /// Email fee notices (bills, receipts, reminders) as well as the in-app inbox.
-  emailFeeNotices       Boolean               @default(true)
+  emailFeeNotices         Boolean               @default(true)
   /// Copy those emails to guardians on file (contact records only; no parent login).
-  emailGuardians        Boolean               @default(true)
-  createdAt             DateTime              @default(now())
-  updatedAt             DateTime              @updatedAt
+  emailGuardians          Boolean               @default(true)
+  /// Payment proofs need two different people to confirm them (off by default)
+  proofTwoPersonCheck     Boolean               @default(false)
+  /// Only proofs of at least this amount need the second person; null = every proof
+  proofTwoPersonMinAmount Decimal?              @db.Decimal(14, 2)
+  /// Schoolbud line: families pay the Schoolbud cost inside one fee plan; it comes off the term bill
+  schoolbudLineOn         Boolean               @default(false)
+  schoolbudLinePocketId   String?
+  /// Per student per term; null = Schoolbud's own rate for the school's plan
+  schoolbudLineAmount     Decimal?              @db.Decimal(14, 2)
+  /// Bud for every student: OFF, SCHOOL (on the school's term bill) or FEES (a Bud line in one fee plan)
+  budBundleMode           String                @default("OFF")
+  budLinePocketId         String?
+  createdAt               DateTime              @default(now())
+  updatedAt               DateTime              @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 }

@@ -65,7 +65,7 @@ export class PaymentsController {
   @Get('pricing')
   async getPricing() {
     const plans = await this.plansService.getPublicPlans();
-    const publicTiers = [SubscriptionTier.FREE, SubscriptionTier.PRO, SubscriptionTier.PRO_PLUS];
+    const publicTiers = [SubscriptionTier.FREE, SubscriptionTier.CORE, SubscriptionTier.PRO, SubscriptionTier.PRO_PLUS];
 
     return {
       success: true,

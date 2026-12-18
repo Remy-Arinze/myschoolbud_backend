@@ -1,5 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEmail, IsNotEmpty, IsOptional, IsString, IsDateString } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsOptional, IsString, IsDateString, MaxLength } from 'class-validator';
+import { Transform } from 'class-transformer';
+
+/** Empty form fields arrive as "": treat them as not given, so optional email/date checks don't fail */
+const Blank = () => Transform(({ value }) => (typeof value === 'string' && value.trim() === '' ? undefined : value));
 
 export class SubmitAdmissionApplicationDto {
   @ApiProperty()
@@ -17,10 +21,11 @@ export class SubmitAdmissionApplicationDto {
   @IsString()
   lastName: string;
 
-  @ApiProperty()
-  @IsNotEmpty()
+  @ApiPropertyOptional({ description: "The child's own email. Optional: without it the parent's email is the contact" })
+  @Blank()
+  @IsOptional()
   @IsEmail()
-  email: string;
+  email?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -28,6 +33,7 @@ export class SubmitAdmissionApplicationDto {
   phone?: string;
 
   @ApiPropertyOptional()
+  @Blank()
   @IsOptional()
   @IsDateString()
   dateOfBirth?: string;
@@ -78,6 +84,7 @@ export class SubmitAdmissionApplicationDto {
   parentPhone?: string;
 
   @ApiPropertyOptional()
+  @Blank()
   @IsOptional()
   @IsEmail()
   parentEmail?: string;
@@ -134,15 +141,16 @@ export class ApproveAdmissionApplicationDto {
   @IsString()
   classArmId?: string;
 
-  @ApiProperty()
-  @IsNotEmpty()
+  @ApiPropertyOptional({ description: 'Only used without a class arm; an arm sets its own year' })
+  @IsOptional()
   @IsString()
-  academicYear: string;
+  academicYear?: string;
 }
 
 export class RejectAdmissionApplicationDto {
   @ApiProperty()
   @IsNotEmpty()
   @IsString()
+  @MaxLength(500)
   reason: string;
 }

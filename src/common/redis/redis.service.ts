@@ -52,6 +52,48 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Adds 1 to a counter that expires `ttlSeconds` after its first hit. Null when Redis is unavailable. */
+  async incrWithTtl(key: string, ttlSeconds: number): Promise<number | null> {
+    if (!this.client || this.client.status !== 'ready') return null;
+    try {
+      const n = await this.client.incr(key);
+      if (n === 1) await this.client.expire(key, ttlSeconds);
+      return n;
+    } catch (err: any) {
+      this.logger.warn(`Redis incr failed for ${key}: ${err?.message}`);
+      return null;
+    }
+  }
+
+  /** Seconds left on a key: >0 while it lives, 0 when gone, null when Redis is unavailable. */
+  async ttlSeconds(key: string): Promise<number | null> {
+    if (!this.client || this.client.status !== 'ready') return null;
+    try {
+      return Math.max(0, await this.client.ttl(key));
+    } catch {
+      return null;
+    }
+  }
+
+  async setFlag(key: string, ttlSeconds: number): Promise<boolean> {
+    if (!this.client || this.client.status !== 'ready') return false;
+    try {
+      await this.client.set(key, '1', 'EX', ttlSeconds);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async del(...keys: string[]): Promise<void> {
+    if (!this.client || this.client.status !== 'ready' || !keys.length) return;
+    try {
+      await this.client.del(...keys);
+    } catch {
+      /* non-fatal */
+    }
+  }
+
   @OnEvent(DASHBOARD_CACHE_INVALIDATE)
   async invalidateDashboard(payload: { schoolId?: string }) {
     const schoolId = payload?.schoolId;

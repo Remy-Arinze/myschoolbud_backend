@@ -202,14 +202,9 @@ export class AiStaffPermissionCheckerService {
         return;
       case 'list_fee_debtors':
         if (
-          !(await this.schoolAdminHasAny(id, [
-            { resource: PermissionResource.SETTINGS, type: PermissionType.READ },
-            { resource: PermissionResource.STUDENTS, type: PermissionType.READ },
-          ]))
+          !(await this.schoolAdminHasAny(id, [{ resource: PermissionResource.BURSARY, type: PermissionType.READ }]))
         ) {
-          throw new ForbiddenException(
-            'You need Settings or Students (read) access to view outstanding fees.',
-          );
+          throw new ForbiddenException('You need Bursary (read) access to see who owes fees.');
         }
         return;
       case 'list_admissions':

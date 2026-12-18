@@ -11,7 +11,7 @@ function makeService(sub: any, plan: any = { monthlyPrice: 50000, yearlyPrice: 5
     subscriptionPayment: { findFirst: jest.fn().mockResolvedValue(lastPayment) },
   };
   const config: any = { get: jest.fn().mockReturnValue('sk_test_x') };
-  const service = new PaymentsService(config, prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+  const service = new PaymentsService(config, prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, { priceForSchool: async () => null } as any);
   return { service, prisma };
 }
 

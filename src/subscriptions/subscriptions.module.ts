@@ -8,6 +8,7 @@ import { NotificationModule } from '../notification/notification.module';
 import { SubscriptionBillingService } from './subscription-billing.service';
 import { SubscriptionBillingScheduler } from './subscription-billing.scheduler';
 import { SubscriptionAuditService } from './subscription-audit.service';
+import { PlanPricingService } from './pricing/plan-pricing.service';
 
 @Module({
   imports: [DatabaseModule, NotificationModule],
@@ -18,8 +19,15 @@ import { SubscriptionAuditService } from './subscription-audit.service';
     SubscriptionBillingService,
     SubscriptionBillingScheduler,
     SubscriptionAuditService,
+    PlanPricingService,
   ],
-  exports: [SubscriptionsService, SubscriptionPlansService, SubscriptionBillingService, SubscriptionAuditService],
+  exports: [
+    SubscriptionsService,
+    SubscriptionPlansService,
+    SubscriptionBillingService,
+    SubscriptionAuditService,
+    PlanPricingService,
+  ],
 })
 export class SubscriptionsModule { }
 

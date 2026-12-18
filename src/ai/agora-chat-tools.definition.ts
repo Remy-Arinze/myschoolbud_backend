@@ -246,7 +246,7 @@ export const AGORA_TOOLS: Array<{
     function: {
       name: 'list_fee_debtors',
       description:
-        'Students with outstanding school fees (unpaid fee records and/or enrollment debt balance). Use for who owes fees. Does not record payments. Bursary is not fully built — do not send the owner to a Fees page.',
+        'Students who still owe on Bursary bills: how much each owes, how much of it is overdue, and school totals. Use for who owes fees. Does not record payments; payments are recorded in Bursary (Bursary → Students).',
       parameters: {
         type: 'object',
         properties: {

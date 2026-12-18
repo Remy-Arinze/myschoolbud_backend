@@ -32,6 +32,8 @@ model BudPlan {
   paystackPlanCode String?
   isActive         Boolean         @default(true)
   customSchoolId   String?
+  /// The school bundle: priced per student per term, bought by a school, never sold to a student
+  forSchools       Boolean         @default(false)
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
 

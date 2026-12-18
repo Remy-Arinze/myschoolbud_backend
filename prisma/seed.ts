@@ -10,6 +10,8 @@ import {
   isFastSubscriptionMode,
 } from '../src/subscriptions/subscription-dev.config';
 
+import { seedPricing } from './seed-pricing';
+
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const prisma = new PrismaClient();
@@ -295,6 +297,8 @@ async function main() {
   }
 
 
+
+  await seedPricing(prisma);
 
   console.log('\n🎉 Seeding completed!\n');
   await prisma.budPlan.upsert({

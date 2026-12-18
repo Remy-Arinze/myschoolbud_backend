@@ -36,6 +36,7 @@ import { RoleTemplateService } from '../permissions/role-template.service';
  * Service for managing school administrators
  * Handles creating, updating, and deleting administrators
  */
+import { assertReviewRoom } from '../../../common/review/school-review';
 @Injectable()
 export class AdminService {
   private readonly logger = new Logger(AdminService.name);
@@ -64,8 +65,11 @@ export class AdminService {
       throw new BadRequestException('School not found');
     }
 
-    // Check admin limit based on subscription tier
-    const adminLimit = await this.subscriptionsService.checkAdminLimit(school.id);
+    // Check admin limit based on subscription tier (and the smaller limit while under review)
+    const [adminLimit] = await Promise.all([
+      this.subscriptionsService.checkAdminLimit(school.id),
+      assertReviewRoom(this.prisma, school.id, 'staff'),
+    ]);
     if (!adminLimit.canAdd) {
       throw new ForbiddenException(adminLimit.message);
     }

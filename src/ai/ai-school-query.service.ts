@@ -1172,7 +1172,8 @@ This is a draft only. Lois has not sent this message. Copy it or send it from th
         : {}),
     };
 
-    // What students still owe on Bursary invoices
+    // What students still owe on Bursary bills (the old Fee / enrollment debtBalance records are retired)
+    const today = new Date();
     const invoices = await this.prisma.invoice.findMany({
       where: {
         schoolId,
@@ -1182,9 +1183,7 @@ This is a draft only. Lois has not sent this message. Copy it or send it from th
       },
       select: {
         balance: true,
-        title: true,
         dueDate: true,
-        status: true,
         studentId: true,
         student: {
           select: {
@@ -1195,7 +1194,6 @@ This is a draft only. Lois has not sent this message. Copy it or send it from th
               orderBy: { createdAt: 'desc' },
               take: 1,
               select: {
-                debtBalance: true,
                 class: { select: { name: true } },
                 classLevel: true,
                 classArm: { select: { name: true, classLevel: { select: { name: true } } } },
@@ -1204,109 +1202,56 @@ This is a draft only. Lois has not sent this message. Copy it or send it from th
           },
         },
       },
-      take: 200,
+      take: 500,
     });
-    const unpaidFees = invoices.map((inv) => ({
-      amount: inv.balance,
-      description: inv.title,
-      dueDate: inv.dueDate,
-      status: inv.status,
-      enrollment: {
-        studentId: inv.studentId,
-        debtBalance: inv.student.enrollments[0]?.debtBalance ?? 0,
-        class: inv.student.enrollments[0]?.class ?? null,
-        classLevel: inv.student.enrollments[0]?.classLevel ?? '',
-        classArm: inv.student.enrollments[0]?.classArm ?? null,
-        student: { firstName: inv.student.firstName, lastName: inv.student.lastName },
-      },
-    }));
 
     const byStudent = new Map<
       string,
-      {
-        studentId: string;
-        name: string;
-        className: string;
-        debtBalance: number;
-        unpaidCount: number;
-        unpaidAmount: number;
-      }
+      { studentId: string; name: string; className: string; unpaidBills: number; owed: number; overdue: number }
     >();
-
-    for (const fee of unpaidFees) {
-      const e = fee.enrollment;
-      const id = e.studentId;
-      const amount = this.money(fee.amount);
-      const existing = byStudent.get(id);
-      if (existing) {
-        existing.unpaidCount += 1;
-        existing.unpaidAmount += amount;
+    for (const inv of invoices) {
+      const amount = this.money(inv.balance);
+      const late = inv.dueDate && inv.dueDate < today ? amount : 0;
+      const row = byStudent.get(inv.studentId);
+      if (row) {
+        row.unpaidBills += 1;
+        row.owed += amount;
+        row.overdue += late;
       } else {
-        byStudent.set(id, {
-          studentId: id,
-          name: `${e.student.firstName} ${e.student.lastName}`.trim(),
-          className: this.classLabel(e),
-          debtBalance: this.money(e.debtBalance),
-          unpaidCount: 1,
-          unpaidAmount: amount,
+        const e = inv.student.enrollments[0];
+        byStudent.set(inv.studentId, {
+          studentId: inv.studentId,
+          name: `${inv.student.firstName} ${inv.student.lastName}`.trim(),
+          className: e ? this.classLabel(e) : '',
+          unpaidBills: 1,
+          owed: amount,
+          overdue: late,
         });
       }
     }
 
-    const extraDebt = await this.prisma.enrollment.findMany({
-      where: {
-        schoolId,
-        isActive: true,
-        debtBalance: { gt: 0 },
-        ...classFilter,
-        studentId: { notIn: [...byStudent.keys()] },
-      },
-      take: limit,
-      select: {
-        studentId: true,
-        debtBalance: true,
-        class: { select: { name: true } },
-        classLevel: true,
-        classArm: { select: { name: true, classLevel: { select: { name: true } } } },
-        student: { select: { firstName: true, lastName: true } },
-      },
-    });
-
-    for (const e of extraDebt) {
-      byStudent.set(e.studentId, {
-        studentId: e.studentId,
-        name: `${e.student.firstName} ${e.student.lastName}`.trim(),
-        className: this.classLabel(e),
-        debtBalance: this.money(e.debtBalance),
-        unpaidCount: 0,
-        unpaidAmount: 0,
-      });
-    }
-
-    const debtors = [...byStudent.values()]
-      .sort((a, b) => b.unpaidAmount + b.debtBalance - (a.unpaidAmount + a.debtBalance))
-      .slice(0, limit);
-
-    const outstanding = debtors.reduce((sum, d) => sum + d.unpaidAmount + d.debtBalance, 0);
+    const all = [...byStudent.values()].sort((a, b) => b.owed - a.owed);
+    const debtors = all.slice(0, limit);
+    const round = (n: number) => Math.round(n * 100) / 100;
+    const outstanding = all.reduce((sum, d) => sum + d.owed, 0);
+    const overdue = all.reduce((sum, d) => sum + d.overdue, 0);
 
     return {
       data: {
-        count: debtors.length,
+        count: all.length,
+        shown: debtors.length,
         className: resolved.label ?? null,
-        totalOutstanding: Math.round(outstanding * 100) / 100,
-        debtors: debtors.map((d) => ({
-          ...d,
-          unpaidAmount: Math.round(d.unpaidAmount * 100) / 100,
-        })),
+        totalOutstanding: round(outstanding),
+        totalOverdue: round(overdue),
+        debtors: debtors.map((d) => ({ ...d, owed: round(d.owed), overdue: round(d.overdue) })),
         message:
-          debtors.length === 0
-            ? 'No unpaid fee records on file. Fee collection / bursary is not fully in use yet — this is not a complete fees dashboard, and zeros do not mean a bursar checked every family.'
+          all.length === 0
+            ? 'No unpaid Bursary bills. Either every bill is paid, or the school has not billed fees in Bursary yet.'
             : undefined,
-        note: 'Lois cannot record a payment. Bursary and taking payments are not fully built — do not send the owner to a Fees page as if it were complete.',
-        productStatus: 'barebones',
+        note: 'Lois cannot record or confirm payments. Payments are recorded in Bursary.',
       },
       usage: null,
-      sources: [toolSource('list_fee_debtors', `${debtors.length} with outstanding fees`, '/dashboard/school/students')],
+      sources: [toolSource('list_fee_debtors', `${all.length} with fees owed`, '/dashboard/school/bursary/students')],
     };
   }
 

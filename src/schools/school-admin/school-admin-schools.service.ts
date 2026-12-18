@@ -72,8 +72,9 @@ export class SchoolAdminSchoolsService {
       select: { tier: true, isActive: true },
     });
     const tier = sub?.tier || 'FREE';
-    if (tier !== 'PRO_PLUS' && tier !== 'CUSTOM') {
-      throw new ForbiddenException('Custom domains and hiding the platform mark require Pro Plus or a custom plan.');
+    // Any paid plan: Core and Pro differ only by AI (pricing plan, 2026-12-17)
+    if (tier === 'FREE') {
+      throw new ForbiddenException('Custom domains and hiding the platform mark need a paid plan.');
     }
   }
 

@@ -1,4 +1,7 @@
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { planAllocation, toKobo } from './schoolbud-line/allocation-plan';
+import { SCHOOLBUD_LINE_CREDIT_EVENT, SchoolbudLineService } from './schoolbud-line/schoolbud-line.service';
 import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Cron } from '@nestjs/schedule';
@@ -36,7 +39,7 @@ type PaystackEnvelope<T> = { status: boolean; message: string; data: T };
  * - Each school has a Paystack subaccount; money settles straight to the school's bank.
  *   Schoolbud never holds it.
  * - The payer covers every charge, so the school gets the full amount. One processing fee =
- *   Schoolbud's flat fee (₦50 by default) + Paystack's charge, grossed up (see online-charge.ts).
+ *   Schoolbud's flat fee (₦100 in Nigeria) + Paystack's charge, grossed up (see online-charge.ts).
  *   That fee is the `transaction_charge` and Paystack's charge is taken from it
  *   (`bearer: account`), so the subaccount settles exactly the amount paid toward fees.
  * - A payment is created PENDING at checkout and confirmed only after Paystack says the full
@@ -58,6 +61,8 @@ export class FeeOnlineService {
     private readonly fees: PlatformFeeService,
     private readonly email: EmailService,
     private readonly portals: PortalsService,
+    private readonly schoolbudLine: SchoolbudLineService,
+    private readonly events: EventEmitter2,
   ) {
     this.secret = this.config.get<string>('PAYSTACK_SECRET_KEY')?.trim() || null;
     const n = (key: string, fallback: number) => {
@@ -676,6 +681,11 @@ export class FeeOnlineService {
     ]);
     const charge = onlineCharge(Math.round(amount * 100), platformKobo, this.rate);
     const { totalKobo, feeKobo } = charge;
+    // Schoolbud's share of any Schoolbud line this payment settles rides the same split.
+    // So does the Bud line: all of it is Schoolbud's.
+    const { shareKobo, lateKobo, budKobo } = this.schoolbudLine.splitLive()
+      ? await this.schoolbudShareKobo(schoolId, studentId, Math.round(amount * 100), dto.invoiceId)
+      : { shareKobo: 0, lateKobo: 0, budKobo: 0 };
     const reference = `${REF_PREFIX}${randomBytes(9).toString('hex')}`;
 
     const payment = await this.prisma.payment.create({
@@ -689,6 +699,9 @@ export class FeeOnlineService {
         grossAmount: new D(totalKobo / 100),
         platformFee: new D(platformKobo / 100),
         providerFee: new D(charge.paystackKobo / 100),
+        schoolbudShare: new D(shareKobo / 100),
+        schoolbudLateShare: new D(lateKobo / 100),
+        budShare: new D(budKobo / 100),
         providerRef: reference,
         payerName: student ? `${student.firstName} ${student.lastName}`.trim() : null,
         narration: dto.invoiceId ? `invoice:${dto.invoiceId}` : null,
@@ -706,7 +719,7 @@ export class FeeOnlineService {
         currency: 'NGN',
         reference,
         subaccount: acc!.subaccountCode,
-        transaction_charge: feeKobo,
+        transaction_charge: feeKobo + shareKobo + budKobo,
         bearer: 'account',
         callback_url: `${base}/dashboard/student/fees?paid=${reference}`,
         channels: ['card', 'bank', 'ussd', 'bank_transfer'],
@@ -716,6 +729,8 @@ export class FeeOnlineService {
           studentId,
           paymentId: payment.id,
           invoiceId: dto.invoiceId ?? null,
+          schoolbudShareKobo: shareKobo,
+          budShareKobo: budKobo,
           custom_fields: [
             { display_name: 'School', variable_name: 'school', value: school?.name ?? '' },
             { display_name: 'Student', variable_name: 'student', value: payment.payerName ?? '' },
@@ -728,6 +743,49 @@ export class FeeOnlineService {
       await this.prisma.payment.update({ where: { id: payment.id }, data: { status: 'REJECTED', rejectionReason: 'Could not start the payment' } });
       throw e;
     }
+  }
+
+  /**
+   * How much of a payment would settle Schoolbud's share of Schoolbud lines, using the same plan
+   * confirmation will use (the chosen bill first, then oldest due; the line first in each bill).
+   */
+  private async schoolbudShareKobo(
+    schoolId: string,
+    studentId: string,
+    amountKobo: number,
+    invoiceId?: string,
+  ): Promise<{ shareKobo: number; lateKobo: number; budKobo: number }> {
+    const open = await this.prisma.invoice.findMany({
+      where: { schoolId, studentId, status: { in: ['ISSUED', 'PARTIALLY_PAID'] } },
+      orderBy: [{ dueDate: 'asc' }, { issuedAt: 'asc' }],
+      select: { id: true, balance: true, lines: { orderBy: { sortOrder: 'asc' }, select: { id: true, amount: true, amountPaid: true, accepted: true, isSchoolbudLine: true, isBudLine: true } } },
+    });
+    const sbLineIds = open.flatMap((i) => i.lines.filter((l) => l.isSchoolbudLine).map((l) => l.id));
+    if (!sbLineIds.length && !open.some((i) => i.lines.some((l) => l.isBudLine))) return { shareKobo: 0, lateKobo: 0, budKobo: 0 };
+    const [charges, late] = await Promise.all([
+      this.prisma.schoolbudLineCharge.findMany({ where: { invoiceLineId: { in: sbLineIds } }, select: { invoiceLineId: true, share: true } }),
+      this.schoolbudLine.lateLines(schoolId, studentId, sbLineIds),
+    ]);
+    const share = new Map(charges.map((c) => [c.invoiceLineId, toKobo(c.share)]));
+    open.sort((a, b) => (a.id === invoiceId ? -1 : b.id === invoiceId ? 1 : 0));
+    const plan = planAllocation(
+      open.map((inv) => ({
+        id: inv.id,
+        balanceKobo: toKobo(inv.balance),
+        lines: inv.lines.map((l) => ({
+          id: l.id,
+          amountKobo: toKobo(l.amount),
+          paidKobo: toKobo(l.amountPaid),
+          accepted: l.accepted,
+          isSchoolbudLine: l.isSchoolbudLine,
+          isBudLine: l.isBudLine,
+          shareKobo: share.get(l.id) ?? 0,
+          late: late.has(l.id),
+        })),
+      })),
+      amountKobo,
+    );
+    return { shareKobo: plan.schoolbudShareKobo, lateKobo: plan.schoolbudLateShareKobo, budKobo: plan.budShareKobo };
   }
 
   /** The return page asks after its reference: confirm it if Paystack says it's paid. */
@@ -796,11 +854,14 @@ export class FeeOnlineService {
     if (providerFee > Number(p.providerFee) + 0.01) {
       this.logger.warn(`Paystack ${tx.reference}: charged ₦${providerFee}, priced ₦${Number(p.providerFee)}; Schoolbud absorbs the difference`);
     }
+    const share = Number(p.schoolbudShare ?? 0) + Number(p.budShare ?? 0);
     const confirmed = await this.payments.confirmOnline(p.schoolId, p.id, {
       paidAt: tx.paid_at ? new Date(tx.paid_at) : new Date(),
       providerFee,
-      schoolNet: Number(p.amount),
+      // Schoolbud's share of the line went to Schoolbud in the split; the school nets the rest.
+      schoolNet: Math.round((Number(p.amount) - share) * 100) / 100,
     });
+    if (confirmed && Number(p.schoolbudShare ?? 0) - Number(p.schoolbudLateShare ?? 0) > 0) this.events.emit(SCHOOLBUD_LINE_CREDIT_EVENT, { schoolId: p.schoolId });
     if (confirmed) {
       await this.audit.log({ schoolId: p.schoolId, actorUserId: null, action: 'ONLINE_PAYMENT_CONFIRMED', entityType: 'Payment', entityId: p.id, after: { reference: tx.reference, amount: tx.amount, fees: tx.fees } });
       void this.notifier.paymentConfirmed(p.schoolId, p.id);

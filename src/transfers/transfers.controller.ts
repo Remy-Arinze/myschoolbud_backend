@@ -8,6 +8,7 @@ import {
   Body,
   UseGuards,
   Request,
+  NotFoundException,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -34,6 +35,7 @@ import { RequirePermission } from '../common/decorators/permission.decorator';
 import { PermissionResource, PermissionType } from '../schools/dto/permission.dto';
 import { TransferStatus } from '@prisma/client';
 import { UserWithContext } from '../auth/types/user-with-context.type';
+import { LockedUntilVerified, REVIEW_LOCKS } from '../common/review/school-review';
 
 @ApiTags('schools')
 @Controller('schools/:schoolId/transfers')
@@ -44,6 +46,7 @@ export class TransfersController {
 
   // Outgoing Transfers
 
+  @LockedUntilVerified(REVIEW_LOCKS.transfers)
   @Post('outgoing/generate')
   @RequirePermission(PermissionResource.TRANSFERS, PermissionType.WRITE)
   @ApiOperation({ summary: 'Generate TAC for outgoing transfer' })
@@ -105,17 +108,17 @@ export class TransfersController {
     @Param('schoolId') schoolId: string,
     @Param('transferId') transferId: string
   ): Promise<ResponseDto<any>> {
-    // This would need a separate method in service, but for now we can use the list endpoint
-    const data = await this.transfersService.getOutgoingTransfers(schoolId);
+    const data = await this.transfersService.getOutgoingTransfers(schoolId, undefined, 1, 500);
     const transfer = data.transfers.find((t: any) => t.id === transferId);
     if (!transfer) {
-      throw new Error('Transfer not found');
+      throw new NotFoundException('Transfer not found');
     }
     return ResponseDto.ok(transfer, 'Transfer details retrieved successfully');
   }
 
   @Delete('outgoing/:transferId/revoke')
-  @RequirePermission(PermissionResource.TRANSFERS, PermissionType.ADMIN)
+  // Withdrawing your own code is no riskier than issuing one
+  @RequirePermission(PermissionResource.TRANSFERS, PermissionType.WRITE)
   @ApiOperation({ summary: 'Revoke TAC (if not used)' })
   @ApiParam({ name: 'transferId', description: 'Transfer ID' })
   @ApiResponse({ status: 200, description: 'TAC revoked successfully' })
@@ -150,6 +153,7 @@ export class TransfersController {
 
   // Incoming Transfers
 
+  @LockedUntilVerified(REVIEW_LOCKS.transfers)
   @Post('incoming/initiate')
   @RequirePermission(PermissionResource.TRANSFERS, PermissionType.WRITE)
   @ApiOperation({ summary: 'Initiate transfer with TAC' })
@@ -199,6 +203,17 @@ export class TransfersController {
       schoolType
     );
     return ResponseDto.ok(data, 'Incoming transfers retrieved successfully');
+  }
+
+  @Get('incoming/:transferId')
+  @RequirePermission(PermissionResource.TRANSFERS, PermissionType.READ)
+  @ApiOperation({ summary: 'Preview a transfer this school started but has not completed' })
+  async getIncomingTransfer(
+    @Param('schoolId') schoolId: string,
+    @Param('transferId') transferId: string
+  ): Promise<ResponseDto<any>> {
+    const data = await this.transfersService.getIncomingTransfer(schoolId, transferId);
+    return ResponseDto.ok(data, 'Transfer retrieved');
   }
 
   @Get('recently-accepted')

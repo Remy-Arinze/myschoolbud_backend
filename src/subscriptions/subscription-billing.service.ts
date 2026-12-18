@@ -24,7 +24,12 @@ function calendarDaysAfter(from: Date, to: Date): number {
   return Math.floor((b - a) / 86400000);
 }
 
-const PAID_TIERS: SubscriptionTier[] = [SubscriptionTier.PRO, SubscriptionTier.PRO_PLUS, SubscriptionTier.CUSTOM];
+const PAID_TIERS: SubscriptionTier[] = [
+  SubscriptionTier.CORE,
+  SubscriptionTier.PRO,
+  SubscriptionTier.PRO_PLUS,
+  SubscriptionTier.CUSTOM,
+];
 
 @Injectable()
 export class SubscriptionBillingService implements OnModuleInit {
@@ -80,6 +85,7 @@ export class SubscriptionBillingService implements OnModuleInit {
     schoolId: string,
     subscriptionUpdate?: {
       tier?: SubscriptionTier;
+      planId?: string;
       endDate?: Date;
       isActive?: boolean;
       maxStudents?: number;
@@ -104,6 +110,8 @@ export class SubscriptionBillingService implements OnModuleInit {
       cardExpMonth?: string | null;
       cardExpYear?: string | null;
       cardSavedAt?: Date | null;
+      billingModel?: 'FLAT_PERIOD' | 'PER_STUDENT_TERM';
+      termBillingSince?: Date | null;
     },
     actorUserId?: string,
   ): Promise<void> {
@@ -458,7 +466,15 @@ export class SubscriptionBillingService implements OnModuleInit {
           aiCredits: free.aiCredits,
           aiCreditsUsed: 0,
           lastCreditReset: new Date(),
+          // Free has no term bills: unpaid ones stop counting
+          billingModel: 'FLAT_PERIOD',
+          pendingTier: null,
+          termBillingSince: null,
         },
+      });
+      await tx.schoolTermBill.updateMany({
+        where: { schoolId, status: 'OPEN' },
+        data: { status: 'VOID', note: 'Moved to Free' },
       });
 
       await this.suspendExcessTeachersAdminsTx(tx, schoolId, free.maxTeachers, free.maxAdmins);

@@ -1,4 +1,7 @@
+import { BudBundleService } from '../bud/bud-bundle.service';
+import { isPaidSchool } from './bursary-access.service';
 import { BursaryNotifierService } from './bursary-notifier.service';
+import { planAllocation, toKobo } from './schoolbud-line/allocation-plan';
 import {
   BadRequestException,
   ConflictException,
@@ -39,6 +42,7 @@ export class BursaryPaymentsService {
     private readonly invoices: InvoicesService,
     private readonly storage: CloudinaryService,
     private readonly notifier: BursaryNotifierService,
+    private readonly budBundle: BudBundleService,
   ) {}
 
   // ------------------------------------------------------------------ queries
@@ -87,9 +91,17 @@ export class BursaryPaymentsService {
       this.prisma.payment.count({ where: { schoolId, status: 'PENDING', collectedBy: 'EXTERNAL' } }),
     ]);
 
-    const classes = await this.invoices.classNames(schoolId, rows.map((r) => r.studentId));
+    const [classes, dupes, checks] = await Promise.all([
+      this.invoices.classNames(schoolId, rows.map((r) => r.studentId)),
+      this.possibleDuplicates(schoolId, rows),
+      this.checkState(schoolId, rows),
+    ]);
     return {
-      items: rows.map((p) => this.serialize(p, classes.get(p.studentId) ?? null)),
+      items: rows.map((p) => ({
+        ...this.serialize(p, classes.get(p.studentId) ?? null),
+        possibleDuplicate: dupes.get(p.id) ?? null,
+        ...checks.get(p.id)!,
+      })),
       total,
       page,
       pageSize,
@@ -108,14 +120,20 @@ export class BursaryPaymentsService {
       },
     });
     if (!p) throw new NotFoundException('Payment not found');
-    const classes = await this.invoices.classNames(schoolId, [p.studentId]);
-    const openInvoices = await this.prisma.invoice.findMany({
-      where: { schoolId, studentId: p.studentId, status: { in: ['ISSUED', 'PARTIALLY_PAID'] } },
-      orderBy: { dueDate: 'asc' },
-      select: { id: true, number: true, title: true, balance: true, dueDate: true },
-    });
+    const [classes, openInvoices, dupes] = await Promise.all([
+      this.invoices.classNames(schoolId, [p.studentId]),
+      this.prisma.invoice.findMany({
+        where: { schoolId, studentId: p.studentId, status: { in: ['ISSUED', 'PARTIALLY_PAID'] } },
+        orderBy: { dueDate: 'asc' },
+        select: { id: true, number: true, title: true, balance: true, dueDate: true },
+      }),
+      this.possibleDuplicates(schoolId, [p]),
+    ]);
+    const checks = await this.checkState(schoolId, [p]);
     return {
       ...this.serialize(p, classes.get(p.studentId) ?? null),
+      possibleDuplicate: dupes.get(p.id) ?? null,
+      ...checks.get(p.id)!,
       allocations: p.allocations.map((a) => ({
         id: a.id,
         amount: money(a.amount),
@@ -180,6 +198,27 @@ export class BursaryPaymentsService {
     if (!p) throw new NotFoundException('Payment not found');
     if (p.status !== 'PENDING') throw new ConflictException('Only pending payments can be confirmed.');
     if (p.collectedBy === 'SCHOOLBUD') throw new ConflictException('Online payments confirm themselves when Paystack reports them paid.');
+
+    // Optional two-person check: the first confirmation is a check; a different person confirms
+    if (await this.needsTwoChecks(schoolId, p.amount)) {
+      if (!p.firstCheckedById) {
+        const claimed = await this.prisma.payment.updateMany({
+          where: { id: paymentId, schoolId, status: 'PENDING', firstCheckedById: null },
+          data: { firstCheckedById: userId, firstCheckedAt: new Date() },
+        });
+        if (claimed.count) {
+          await this.audit.log({ schoolId, actorUserId: userId, action: 'PAYMENT_FIRST_CHECK', entityType: 'Payment', entityId: paymentId });
+          void this.notifier.proofNeedsSecondCheck(schoolId, paymentId, userId);
+          return this.get(schoolId, paymentId);
+        }
+        // Someone else did the first check a moment ago: carry on as the second person
+        const now = await this.prisma.payment.findFirst({ where: { id: paymentId, schoolId }, select: { firstCheckedById: true } });
+        if (now?.firstCheckedById === userId) return this.get(schoolId, paymentId);
+      } else if (p.firstCheckedById === userId) {
+        throw new ConflictException('You did the first check on this payment. Someone else has to confirm it.');
+      }
+    }
+
     await this.prisma.$transaction((tx) => this.confirmInTx(tx, schoolId, userId, paymentId, invoiceId));
     await this.audit.log({ schoolId, actorUserId: userId, action: 'PAYMENT_CONFIRMED', entityType: 'Payment', entityId: paymentId });
     void this.notifier.paymentConfirmed(schoolId, paymentId);
@@ -447,23 +486,37 @@ export class BursaryPaymentsService {
     });
     open.sort((a, b) => (a.id === hinted ? -1 : b.id === hinted ? 1 : 0));
 
-    let remaining = dec(payment.amount);
-    for (const inv of open) {
-      if (remaining.lessThanOrEqualTo(0)) break;
-      let invoiceRoom = dec(inv.balance);
-      for (const line of inv.lines) {
-        if (remaining.lessThanOrEqualTo(0) || invoiceRoom.lessThanOrEqualTo(0)) break;
-        if (!line.accepted) continue;
-        const lineRoom = dec(line.amount).minus(dec(line.amountPaid));
-        if (lineRoom.lessThanOrEqualTo(0)) continue;
-        const take = minDec(minDec(remaining, lineRoom), invoiceRoom);
-        await tx.paymentAllocation.create({
-          data: { paymentId, invoiceId: inv.id, invoiceLineId: line.id, amount: take },
-        });
-        remaining = remaining.minus(take);
-        invoiceRoom = invoiceRoom.minus(take);
-      }
-      await this.ledger.recomputeInvoice(tx, inv.id);
+    // Same plan checkout used to price the Schoolbud split: the Schoolbud line first in each bill.
+    const plan = planAllocation(
+      open.map((inv) => ({
+        id: inv.id,
+        balanceKobo: toKobo(inv.balance),
+        lines: inv.lines.map((l) => ({
+          id: l.id,
+          amountKobo: toKobo(l.amount),
+          paidKobo: toKobo(l.amountPaid),
+          accepted: l.accepted,
+          isSchoolbudLine: l.isSchoolbudLine,
+          isBudLine: l.isBudLine,
+        })),
+      })),
+      toKobo(payment.amount),
+    );
+    if (plan.allocations.length) {
+      await tx.paymentAllocation.createMany({
+        data: plan.allocations.map((a) => ({ paymentId, invoiceId: a.invoiceId, invoiceLineId: a.lineId, amount: new D(a.kobo / 100) })),
+      });
+    }
+    for (const invoiceId of plan.touchedInvoiceIds) await this.ledger.recomputeInvoice(tx, invoiceId);
+    // Bud lines: what came online in the split, and Bud switched on for a line now fully paid.
+    await this.budBundle.onAllocated(tx, schoolId, payment.studentId, plan.budTakes, toKobo(payment.budShare));
+
+    // Online: Schoolbud's share of the line went to Schoolbud in the split; the term bill subtracts it.
+    if (dec(payment.schoolbudShare).greaterThan(0)) {
+      const late = dec(payment.schoolbudLateShare);
+      await tx.schoolbudLineCredit.create({
+        data: { schoolId, paymentId, studentId: payment.studentId, amount: dec(payment.schoolbudShare).minus(late), lateAmount: late },
+      });
     }
 
     const number = await nextNumber(tx, schoolId, 'RECEIPT');
@@ -490,6 +543,117 @@ export class BursaryPaymentsService {
   private async assertStudentInSchool(schoolId: string, studentId: string) {
     const ok = await this.prisma.enrollment.count({ where: { schoolId, studentId } });
     if (!ok) throw new NotFoundException('Student not found in this school');
+  }
+
+  /**
+   * For payments waiting for review: another payment that looks like the same money.
+   * Exact references are already refused by the database, so this catches what slips past it:
+   * the same reference typed differently ("TRF-0012" vs "trf 0012"), or the same student,
+   * amount and day with no reference to compare. Advisory only; the bursar decides.
+   */
+  async possibleDuplicates(schoolId: string, payments: { id: string; studentId: string; amount: Prisma.Decimal; paidAt: Date; providerRef: string | null; status: string }[]) {
+    const out = new Map<string, DuplicateHint>();
+    const pending = payments.filter((p) => p.status === 'PENDING');
+    if (!pending.length) return out;
+    const norm = (r: string | null) => (r ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const refs = [...new Set(pending.map((p) => norm(p.providerRef)).filter((r) => r.length >= 4))];
+    const ids = pending.map((p) => p.id);
+    const dayWindow = (d: Date) => ({ gte: new Date(d.getTime() - 86_400_000), lte: new Date(d.getTime() + 86_400_000) });
+    const select = { id: true, studentId: true, amount: true, paidAt: true, providerRef: true, status: true, receipt: { select: { number: true } } } as const;
+
+    const [byRef, byAmount] = await Promise.all([
+      refs.length
+        ? this.prisma.$queryRaw<{ id: string }[]>`
+            SELECT "id" FROM "Payment"
+            WHERE "schoolId" = ${schoolId}
+              AND "status" IN ('PENDING', 'CONFIRMED', 'SETTLED')
+              AND NOT ("id" = ANY(${ids}))
+              AND lower(regexp_replace(coalesce("providerRef", ''), '[^a-zA-Z0-9]', '', 'g')) = ANY(${refs})
+            LIMIT 200`.then((rows) =>
+            rows.length ? this.prisma.payment.findMany({ where: { id: { in: rows.map((r) => r.id) } }, select }) : [],
+          )
+        : Promise.resolve([]),
+      this.prisma.payment.findMany({
+        where: {
+          schoolId,
+          id: { notIn: ids },
+          status: { in: ['PENDING', 'CONFIRMED', 'SETTLED'] },
+          OR: pending.map((p) => ({ studentId: p.studentId, amount: p.amount, paidAt: dayWindow(p.paidAt) })),
+        },
+        select,
+        take: 200,
+      }),
+    ]);
+
+    const hint = (m: (typeof byAmount)[number], reason: DuplicateHint['reason']): DuplicateHint => ({
+      id: m.id,
+      reason,
+      amount: money(m.amount),
+      paidAt: m.paidAt,
+      status: m.status,
+      reference: m.providerRef,
+      receiptNumber: m.receipt?.number ?? null,
+    });
+    for (const p of pending) {
+      const ref = norm(p.providerRef);
+      const sameRef = ref.length >= 4 ? byRef.find((m) => norm(m.providerRef) === ref) : undefined;
+      if (sameRef) {
+        out.set(p.id, hint(sameRef, 'SAME_REFERENCE'));
+        continue;
+      }
+      const sameMoney = byAmount.find(
+        (m) => m.studentId === p.studentId && dec(m.amount).equals(dec(p.amount)) && Math.abs(m.paidAt.getTime() - p.paidAt.getTime()) <= 86_400_000,
+      );
+      if (sameMoney) out.set(p.id, hint(sameMoney, 'SAME_AMOUNT_AND_DAY'));
+    }
+    return out;
+  }
+
+  /** Does this amount need a second person under the school's setting? */
+  private async needsTwoChecks(schoolId: string, amount: Prisma.Decimal) {
+    const [policy, paid] = await Promise.all([
+      this.prisma.financePolicy.findUnique({ where: { schoolId }, select: { proofTwoPersonCheck: true, proofTwoPersonMinAmount: true } }),
+      isPaidSchool(this.prisma, schoolId),
+    ]);
+    // The two-person check is a paid extra: on Free it's off, whatever was saved.
+    if (!policy?.proofTwoPersonCheck || !paid) return false;
+    return !policy.proofTwoPersonMinAmount || dec(amount).greaterThanOrEqualTo(policy.proofTwoPersonMinAmount);
+  }
+
+  /** For proofs waiting for review: whether two people must confirm, and who did the first check. */
+  private async checkState(
+    schoolId: string,
+    payments: { id: string; amount: Prisma.Decimal; status: string; collectedBy: string; firstCheckedById: string | null; firstCheckedAt: Date | null }[],
+  ) {
+    const out = new Map<string, { twoPersonCheck: boolean; firstCheck: { userId: string; name: string; at: Date } | null }>();
+    const pending = payments.filter((p) => p.status === 'PENDING' && p.collectedBy !== 'SCHOOLBUD');
+    const checkerIds = [...new Set(pending.map((p) => p.firstCheckedById).filter((x): x is string => !!x))];
+    const [policyRow, checkers, paid] = await Promise.all([
+      pending.length
+        ? this.prisma.financePolicy.findUnique({ where: { schoolId }, select: { proofTwoPersonCheck: true, proofTwoPersonMinAmount: true } })
+        : null,
+      checkerIds.length
+        ? this.prisma.user.findMany({ where: { id: { in: checkerIds } }, select: { id: true, firstName: true, lastName: true } })
+        : [],
+      pending.length ? isPaidSchool(this.prisma, schoolId) : false,
+    ]);
+    const policy = paid ? policyRow : null;
+    const names = new Map<string, string>(
+      (checkers as Array<{ id: string; firstName: string | null; lastName: string | null }>).map((u) => [u.id, `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || 'A colleague']),
+    );
+    for (const p of payments) {
+      const isPending = pending.includes(p);
+      const twoPersonCheck =
+        isPending && !!policy?.proofTwoPersonCheck && (!policy.proofTwoPersonMinAmount || dec(p.amount).greaterThanOrEqualTo(policy.proofTwoPersonMinAmount));
+      out.set(p.id, {
+        twoPersonCheck,
+        firstCheck:
+          isPending && p.firstCheckedById && p.firstCheckedAt
+            ? { userId: p.firstCheckedById, name: names.get(p.firstCheckedById) ?? 'A colleague', at: p.firstCheckedAt }
+            : null,
+      });
+    }
+    return out;
   }
 
   private serialize(
@@ -527,4 +691,15 @@ export class BursaryPaymentsService {
       receipt: p.receipt ? { id: p.receipt.id, number: p.receipt.number, voided: !!p.receipt.voidedAt } : null,
     };
   }
+}
+
+/** Another payment that looks like the same money (shown on proofs waiting for review). */
+export interface DuplicateHint {
+  id: string;
+  reason: 'SAME_REFERENCE' | 'SAME_AMOUNT_AND_DAY';
+  amount: number;
+  paidAt: Date;
+  status: string;
+  reference: string | null;
+  receiptNumber: string | null;
 }

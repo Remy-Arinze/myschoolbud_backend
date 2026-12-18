@@ -35,6 +35,13 @@ async function bootstrap() {
     bufferLogs: true,
   });
 
+  // Which proxies may report the client's address (X-Forwarded-For). Rate limiting keys on
+  // req.ip, so this must match the real hops in front of the API: in production that is
+  // Coolify's proxy (1 hop); add 1 if Cloudflare or another proxy sits in front. Trusting more
+  // hops than exist lets a client fake its IP; trusting fewer makes every visitor look the same.
+  const trustProxy = process.env.TRUST_PROXY ?? (process.env.NODE_ENV === 'production' ? '1' : 'loopback');
+  app.getHttpAdapter().getInstance().set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy === 'true' ? true : trustProxy === 'false' ? false : trustProxy);
+
   // Removed global prefix - routes are directly accessible
   // Swagger docs will be available at /api
 

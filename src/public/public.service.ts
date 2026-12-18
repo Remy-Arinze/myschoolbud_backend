@@ -120,6 +120,7 @@ export class PublicService {
         hasPrimary: true,
         hasSecondary: true,
         hasTertiary: true,
+        branding: { select: { accentColor: true } },
       },
     });
 
@@ -127,6 +128,7 @@ export class PublicService {
       throw new Error('School not found or inactive');
     }
 
-    return school;
+    const { branding, ...rest } = school;
+    return { ...rest, accentColor: branding?.accentColor ?? null };
   }
 }

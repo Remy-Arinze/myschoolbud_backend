@@ -211,7 +211,7 @@ export class TeacherCurrentSchoolService {
 
     // Secondary form teachers are class charge, not graders of every subject.
     const isPrimaryTeacher =
-      schoolType === 'PRIMARY' && (classTeacherAssignment?.isPrimary || false);
+      schoolType === 'PRIMARY' && (classArm?.classTeacherId === teacher.id || (classTeacherAssignment?.isPrimary ?? false));
 
     // For PRIMARY school class teachers - they can grade ALL subjects for that class level
     if (schoolType === 'PRIMARY' && isPrimaryTeacher && classLevelId) {
@@ -252,6 +252,8 @@ export class TeacherCurrentSchoolService {
         teacherId: teacher.id,
         ...(classArm ? { classArmId: classArm.id } : { classId: classEntity?.id }),
         subjectId: { not: null },
+        // This session's assignments, and older ones saved before sessions were recorded
+        OR: [{ sessionId: null }, { session: { status: 'ACTIVE' } }],
       },
       include: {
         subjectRef: true,

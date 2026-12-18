@@ -9,7 +9,9 @@ import {
 import { FeeTargetScope, Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { BursaryLedgerService } from './bursary-ledger.service';
+import { LineForRun, SchoolbudLineService } from './schoolbud-line/schoolbud-line.service';
 import { FinanceAuditService } from './finance-audit.service';
+import { BudBundleService, BudLineForRun } from '../bud/bud-bundle.service';
 import { DraftAudienceDto, UpsertFeeStructureDto } from './dto/bursary.dto';
 import { D, dec, money, nextNumber, sectionsRun, sumDec } from './bursary.util';
 
@@ -74,6 +76,8 @@ export class FeeStructuresService {
     private readonly ledger: BursaryLedgerService,
     private readonly audit: FinanceAuditService,
     private readonly notifier: BursaryNotifierService,
+    private readonly schoolbudLine: SchoolbudLineService,
+    private readonly budBundle: BudBundleService,
   ) {}
 
   // ------------------------------------------------------------------ queries
@@ -424,8 +428,13 @@ export class FeeStructuresService {
 
     // Price every student first, then write bills in batches: one transaction per batch rather
     // than one per student (each per-student transaction cost ~7 database round trips).
-    type Bill = { st: TargetStudent; lines: typeof s.lines; mandatory: Prisma.Decimal };
+    type Bill = { st: TargetStudent; lines: typeof s.lines; mandatory: Prisma.Decimal; sb: boolean; bud: boolean };
     const bills: Bill[] = [];
+    // The Schoolbud line, when this run is the term run of the plan that carries it (once per student per term).
+    const sbLine = await this.schoolbudLine.lineForRun(schoolId, s, toBill.map((st) => st.studentId));
+    // The Bud line, when the school has families pay for Bud through this plan (once per student per term).
+    const budPeriod = s.pocketId && s.termId ? await this.schoolbudLine.periodForTerm(schoolId, s.termId) : null;
+    const budLine = await this.budBundle.lineForRun(schoolId, s.pocketId, budPeriod, toBill.map((st) => st.studentId));
     for (const st of toBill) {
       // Per-class pricing: only the lines that reach this student's class.
       const lines = s.lines.filter((l) => lineApplies(l.appliesTo, st.classLevelId));
@@ -433,11 +442,18 @@ export class FeeStructuresService {
         notPriced += 1;
         continue;
       }
-      bills.push({ st, lines, mandatory: sumDec(lines.filter((l) => !l.isOptional).map((l) => l.amount)) });
+      const sb = !!sbLine && !sbLine.alreadyHave.has(st.studentId);
+      const bud = !!budLine && !budLine.alreadyHave.has(st.studentId);
+      let mandatory = sumDec(lines.filter((l) => !l.isOptional).map((l) => l.amount));
+      if (sb) mandatory = mandatory.plus(sbLine!.amount);
+      if (bud) mandatory = mandatory.plus(budLine!.amount);
+      bills.push({ st, lines, mandatory, sb, bud });
     }
 
-    const lineRows = (invoiceId: string, lines: typeof s.lines) =>
-      lines.map((l, i) => ({
+    const lineRows = (invoiceId: string, lines: typeof s.lines, sb = false, bud = false): Prisma.InvoiceLineCreateManyInput[] => [
+      ...(sb && sbLine ? [schoolbudRow(invoiceId, sbLine, lines[0]?.dueDate ?? dueDate)] : []),
+      ...(bud && budLine ? [budRow(invoiceId, budLine, lines[0]?.dueDate ?? dueDate)] : []),
+      ...lines.map((l, i) => ({
         invoiceId,
         categoryId: l.categoryId,
         description: l.category.name,
@@ -448,7 +464,8 @@ export class FeeStructuresService {
         accepted: !l.isOptional,
         clearanceRelevant: l.category.clearanceRelevant && !l.isOptional,
         sortOrder: i,
-      }));
+      })),
+    ];
 
     const BATCH = 200;
     for (let at = 0; at < bills.length; at += BATCH) {
@@ -482,7 +499,15 @@ export class FeeStructuresService {
             });
             if (invoices.length !== numbered.length) throw new Error('BATCH_CONFLICT'); // someone billed in parallel: redo one by one
             const byStudent = new Map(numbered.map((b) => [b.st.studentId, b]));
-            await tx.invoiceLine.createMany({ data: invoices.flatMap((inv) => lineRows(inv.id, byStudent.get(inv.studentId)!.lines)) });
+            const made = await tx.invoiceLine.createManyAndReturn({
+              data: invoices.flatMap((inv) => {
+                const b = byStudent.get(inv.studentId)!;
+                return lineRows(inv.id, b.lines, b.sb, b.bud);
+              }),
+              select: { id: true, invoiceId: true, isSchoolbudLine: true, isBudLine: true },
+            });
+            if (sbLine) await recordSchoolbudLines(tx, schoolId, sbLine, made, invoices);
+            if (budLine) await recordBudLines(tx, schoolId, budLine, made, invoices);
             await tx.studentAccountLedger.createMany({
               data: invoices.map((inv) => ({
                 schoolId,
@@ -507,7 +532,7 @@ export class FeeStructuresService {
           this.logger.warn(`Batch billing on structure ${s.id} fell back to one-by-one: ${(err as Error).message}`);
         }
         for (const b of batch) {
-          const r = await this.issueOne(schoolId, s.id, title, dueDate, b.st, b.lines, b.mandatory, lineRows);
+          const r = await this.issueOne(schoolId, s.id, title, dueDate, b.st, b.lines, b.mandatory, lineRows, b.sb ? sbLine : null, b.bud ? budLine : null);
           if (r === 'created') {
             created += 1;
             issued.push({ studentId: b.st.studentId, amount: Number(b.mandatory), dueDate });
@@ -529,15 +554,31 @@ export class FeeStructuresService {
     st: TargetStudent,
     lines: StructureWithRelations['lines'],
     mandatory: Prisma.Decimal,
-    lineRows: (invoiceId: string, lines: StructureWithRelations['lines']) => Prisma.InvoiceLineCreateManyInput[],
+    lineRows: (invoiceId: string, lines: StructureWithRelations['lines'], sb?: boolean, bud?: boolean) => Prisma.InvoiceLineCreateManyInput[],
+    sbLine: LineForRun | null = null,
+    budLine: BudLineForRun | null = null,
   ): Promise<'created' | 'exists' | 'failed'> {
     try {
       await this.prisma.$transaction(async (tx) => {
+        // Another plan's bill may have taken this term's Schoolbud line since the run was priced.
+        if (sbLine && (await tx.schoolbudLineCharge.findUnique({ where: { schoolId_studentId_periodKey: { schoolId, studentId: st.studentId, periodKey: sbLine.periodKey } } }))) {
+          mandatory = mandatory.minus(sbLine.amount);
+          sbLine = null;
+        }
+        if (budLine && (await tx.budLineCharge.findUnique({ where: { schoolId_studentId_periodKey: { schoolId, studentId: st.studentId, periodKey: budLine.periodKey } } }))) {
+          mandatory = mandatory.minus(budLine.amount);
+          budLine = null;
+        }
         const number = await nextNumber(tx, schoolId, 'INVOICE');
         const invoice = await tx.invoice.create({
           data: { schoolId, studentId: st.studentId, enrollmentId: st.enrollmentId, structureId, number, title, totalAmount: mandatory, balance: mandatory, dueDate },
         });
-        await tx.invoiceLine.createMany({ data: lineRows(invoice.id, lines) });
+        const made = await tx.invoiceLine.createManyAndReturn({
+          data: lineRows(invoice.id, lines, !!sbLine, !!budLine),
+          select: { id: true, invoiceId: true, isSchoolbudLine: true, isBudLine: true },
+        });
+        if (sbLine) await recordSchoolbudLines(tx, schoolId, sbLine, made, [{ id: invoice.id, studentId: st.studentId }]);
+        if (budLine) await recordBudLines(tx, schoolId, budLine, made, [{ id: invoice.id, studentId: st.studentId }]);
         await this.ledger.write(tx, { schoolId, studentId: st.studentId, entryType: 'INVOICE', refId: invoice.id, description: `${number} · ${title}`, debit: mandatory });
       });
       return 'created';
@@ -631,7 +672,7 @@ export class FeeStructuresService {
     }
     const named = dto.lines.filter((l) => !l.categoryId && l.itemName);
     if (!named.length) return;
-    const existing = await this.prisma.feeCategory.findMany({ where: { schoolId }, select: { id: true, name: true } });
+    const existing = await this.prisma.feeCategory.findMany({ where: { schoolId, systemKey: null }, select: { id: true, name: true } });
     const byName = new Map(existing.map((c) => [c.name.trim().toLowerCase(), c.id]));
     for (const line of named) {
       const name = line.itemName!.trim();
@@ -667,6 +708,10 @@ export class FeeStructuresService {
     const categoryIds = [...new Set(dto.lines.map((l) => l.categoryId!))];
     const found = await this.prisma.feeCategory.count({ where: { schoolId, id: { in: categoryIds } } });
     if (found !== categoryIds.length) throw new BadRequestException('One or more fee items do not belong to this school.');
+    // The Schoolbud line is added by billing (once per student per term), never typed into a plan.
+    if (await this.prisma.feeCategory.count({ where: { schoolId, id: { in: categoryIds }, systemKey: { not: null } } })) {
+      throw new BadRequestException('The Schoolbud line is added for you. Switch it on in Bursary settings instead of adding it to a plan.');
+    }
 
     if (dto.termId) {
       const term = await this.prisma.term.findFirst({
@@ -780,4 +825,73 @@ export class FeeStructuresService {
       targets: s.targets.map((t) => ({ id: t.id, scope: t.scope, scopeId: t.scopeId, label: label(t.scope, t.scopeId) })),
     };
   }
+}
+
+/** The Schoolbud line as a bill line: first on the bill, never blocks clearance. */
+function schoolbudRow(invoiceId: string, line: LineForRun, dueDate: Date): Prisma.InvoiceLineCreateManyInput {
+  return {
+    invoiceId,
+    categoryId: line.categoryId,
+    description: line.label,
+    amount: new Prisma.Decimal(line.amount),
+    dueDate,
+    isOptional: false,
+    accepted: true,
+    clearanceRelevant: false,
+    sortOrder: -1,
+    isSchoolbudLine: true,
+  };
+}
+
+/** One SchoolbudLineCharge per line written; the unique (student, term) key stops a second one. */
+async function recordSchoolbudLines(
+  tx: Prisma.TransactionClient,
+  schoolId: string,
+  line: LineForRun,
+  made: Array<{ id: string; invoiceId: string; isSchoolbudLine: boolean }>,
+  invoices: Array<{ id: string; studentId: string }>,
+) {
+  const student = new Map(invoices.map((i) => [i.id, i.studentId]));
+  const rows = made
+    .filter((m) => m.isSchoolbudLine)
+    .map((m) => ({
+      schoolId,
+      studentId: student.get(m.invoiceId)!,
+      periodKey: line.periodKey,
+      invoiceLineId: m.id,
+      amount: new Prisma.Decimal(line.amount),
+      share: new Prisma.Decimal(line.share),
+    }));
+  if (rows.length) await tx.schoolbudLineCharge.createMany({ data: rows });
+}
+
+/** The Bud line as a bill line: right after the Schoolbud line, never blocks clearance. */
+function budRow(invoiceId: string, line: BudLineForRun, dueDate: Date): Prisma.InvoiceLineCreateManyInput {
+  return {
+    invoiceId,
+    categoryId: line.categoryId,
+    description: line.label,
+    amount: new Prisma.Decimal(line.amount),
+    dueDate,
+    isOptional: false,
+    accepted: true,
+    clearanceRelevant: false,
+    sortOrder: -1,
+    isBudLine: true,
+  };
+}
+
+/** One BudLineCharge per Bud line written; the unique (student, term) key stops a second one. */
+async function recordBudLines(
+  tx: Prisma.TransactionClient,
+  schoolId: string,
+  line: BudLineForRun,
+  made: Array<{ id: string; invoiceId: string; isBudLine: boolean }>,
+  invoices: Array<{ id: string; studentId: string }>,
+) {
+  const student = new Map(invoices.map((i) => [i.id, i.studentId]));
+  const rows = made
+    .filter((m) => m.isBudLine)
+    .map((m) => ({ schoolId, studentId: student.get(m.invoiceId)!, periodKey: line.periodKey, invoiceLineId: m.id, amount: new Prisma.Decimal(line.amount) }));
+  if (rows.length) await tx.budLineCharge.createMany({ data: rows });
 }

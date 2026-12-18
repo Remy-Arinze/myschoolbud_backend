@@ -1,5 +1,4 @@
 import { BursaryNotifierService } from './bursary-notifier.service';
-import { PAID_SCHOOL } from './bursary-access.service';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { FeePocket, FeePocketStatus, FeeRecurrence, FeeTargetScope, Prisma } from '@prisma/client';
@@ -515,8 +514,8 @@ export class FeePocketsService {
   @Cron('0 7 * * *', { timeZone: 'Africa/Lagos' })
   async autoBill() {
     const pockets = await this.prisma.feePocket.findMany({
-      // On Free, fee plans stop billing: the school only collects what it already billed.
-      where: { status: 'ACTIVE', autoBill: true, recurrence: { not: 'ONE_OFF' }, school: PAID_SCHOOL },
+      // Every plan auto-bills: fee collection is open to Free schools too.
+      where: { status: 'ACTIVE', autoBill: true, recurrence: { not: 'ONE_OFF' } },
       select: { id: true, schoolId: true, createdById: true, name: true },
     });
     const bySchool = new Map<string, Array<{ pocketId: string; name: string; created: number; newCycle: boolean }>>();
@@ -565,6 +564,12 @@ export class FeePocketsService {
     if (dto.recurrence === 'ONE_OFF' && !dto.dueDate) throw new BadRequestException('Set a due date for a one-off fee.');
     const lines = dto.lines.map((l) => ({ ...l }));
     await this.structures.resolveLineItems(schoolId, { lines });
+    const catIds = [...new Set(lines.map((l) => l.categoryId!).filter(Boolean))];
+    const cats = await this.prisma.feeCategory.findMany({ where: { schoolId, id: { in: catIds } }, select: { systemKey: true } });
+    if (cats.length !== catIds.length) throw new BadRequestException('One or more fee items do not belong to this school.');
+    if (cats.some((c) => c.systemKey)) {
+      throw new BadRequestException('The Schoolbud line is added for you. Switch it on in Bursary settings instead of adding it to a plan.');
+    }
     const targets = await this.structures.validateTargets(schoolId, dto.targets);
 
     const levelIds = [...new Set(lines.flatMap((l) => Object.keys(l.rates ?? {})))];

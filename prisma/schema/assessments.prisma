@@ -253,20 +253,23 @@ model ResultSheet {
 
 /// A class arm's term result: checked by the form teacher, released by the principal.
 model ClassResult {
-  id           String            @id @default(cuid())
-  schoolId     String
-  termId       String
-  classArmId   String
-  status       ClassResultStatus @default(OPEN)
-  checkedById  String?
-  checkedAt    DateTime?
-  releasedById String?
-  releasedAt   DateTime?
-  reopenedById String?
-  reopenedAt   DateTime?
-  reopenReason String?
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
+  id                 String            @id @default(cuid())
+  schoolId           String
+  termId             String
+  classArmId         String
+  status             ClassResultStatus @default(OPEN)
+  checkedById        String?
+  checkedAt          DateTime?
+  releasedById       String?
+  /// When students can see it: the release time, or the term's release date if that is later
+  releasedAt         DateTime?
+  /// Students were told their cards are out (set once releasedAt has passed)
+  studentsNotifiedAt DateTime?
+  reopenedById       String?
+  reopenedAt         DateTime?
+  reopenReason       String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
 
   school   School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   term     Term     @relation(fields: [termId], references: [id], onDelete: Cascade)

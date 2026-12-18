@@ -37,11 +37,16 @@ export class TransfersService {
    * The snapshot and reason stay on the Transfer for the SENDING school only — never expose them to
    * the receiving school.
    */
-  private async checkFinanceGate(schoolId: string, studentId: string, overrideReason?: string) {
-    const policy = await this.prisma.financePolicy.findUnique({
-      where: { schoolId },
-      select: { transferClearanceMode: true },
-    });
+  private async checkFinanceGate(
+    schoolId: string,
+    studentId: string,
+    overrideReason?: string,
+    prefetched?: { transferClearanceMode: string } | null,
+  ) {
+    const policy =
+      prefetched !== undefined
+        ? prefetched
+        : await this.prisma.financePolicy.findUnique({ where: { schoolId }, select: { transferClearanceMode: true } });
     const mode = policy?.transferClearanceMode ?? 'WARN';
     if (mode === 'OFF') return { snapshot: null, reason: null };
 
@@ -80,19 +85,12 @@ export class TransfersService {
    * Generate a unique TAC (Transfer Access Code) for outgoing transfer
    */
   async generateTac(schoolId: string, userId: string, dto: GenerateTacDto) {
-    const admissionPolicy = await this.schoolSettingsService.getAdmissionPolicy(schoolId);
-    if (admissionPolicy.transferPolicy === 'DISABLED') {
-      throw new BadRequestException('Transfers are disabled for this school.');
-    }
-
-    // Get school info for email
-    const school = await this.prisma.school.findUnique({
-      where: { id: schoolId },
-      select: { name: true },
-    });
-
-    // Verify student exists and belongs to this school
-    const student = await this.prisma.student.findFirst({
+    const now = new Date();
+    // One round: settings, school name, the student, and any live code already issued
+    const [admissionPolicy, school, student, existingTransfer, financePolicy] = await Promise.all([
+      this.schoolSettingsService.getAdmissionPolicy(schoolId),
+      this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } }),
+      this.prisma.student.findFirst({
       where: {
         id: dto.studentId,
         enrollments: {
@@ -116,56 +114,58 @@ export class TransfersService {
           },
           take: 1,
         },
+        guardians: {
+          orderBy: { isPrimary: 'desc' },
+          select: { relationship: true, parent: { select: { firstName: true, lastName: true, phone: true, email: true } } },
+        },
       },
-    });
-
+      }),
+      // A code still usable: not used, and either never expiring or not yet expired.
+      // (Expired codes used to be handed back again, so a school could never issue a fresh one.)
+      this.prisma.transfer.findFirst({
+        where: {
+          studentId: dto.studentId,
+          fromSchoolId: schoolId,
+          status: { in: ['PENDING', 'APPROVED'] },
+          tac: { not: null },
+          tacUsedAt: null,
+          OR: [{ tacExpiresAt: null }, { tacExpiresAt: { gt: now } }],
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.financePolicy.findUnique({ where: { schoolId }, select: { transferClearanceMode: true } }),
+    ]);
+    if (admissionPolicy.transferPolicy === 'DISABLED') {
+      throw new BadRequestException('Transfers are disabled for this school.');
+    }
     if (!student) {
       throw new NotFoundException('Student not found or not enrolled in this school');
     }
 
-    // Check if there's already an active TAC for this student
-    const existingTransfer = await this.prisma.transfer.findFirst({
-      where: {
-        studentId: dto.studentId,
-        fromSchoolId: schoolId,
-        status: { in: ['PENDING', 'APPROVED'] },
-        tac: { not: null },
-        OR: [{ tacExpiresAt: { gt: new Date() } }, { tacUsedAt: null }],
-      },
-    });
-
-    if (existingTransfer && existingTransfer.tac && !existingTransfer.tacUsedAt) {
-      const expiresAt = existingTransfer.tacExpiresAt;
-
-      // Send email if student has email
-      const studentEmail = student.user?.email;
-      if (studentEmail && school) {
-        try {
-          await this.emailService.sendTransferInitiationEmail(
-            studentEmail,
-            `${student.firstName} ${student.lastName}`,
-            existingTransfer.tac,
-            student.id,
-            school.name,
-            expiresAt
-          );
-        } catch (error) {
-          // Log error but don't fail the request
-          this.logger.error(
-            'Failed to send transfer initiation email:',
-            error instanceof Error ? error.stack : error
-          );
-        }
-      } else if (!studentEmail) {
-        console.warn(
-          `Student ${student.id} does not have an email address. Cannot send transfer notification.`
-        );
+    // Parents get the code too (many pupils have no email), and the screen offers WhatsApp to them
+    const guardians = student.guardians.map((g) => ({
+      name: `${g.parent.firstName} ${g.parent.lastName}`.trim(),
+      relationship: g.relationship,
+      phone: g.parent.phone,
+      email: g.parent.email,
+    }));
+    const sendCodeTo = (code: string, until: Date | null) => {
+      if (!school) return;
+      const recipients = new Set([student.user?.email, ...guardians.map((g) => g.email)].filter((e): e is string => !!e).map((e) => e.toLowerCase()));
+      for (const email of recipients) {
+        this.sendTacEmail(email, `${student.firstName} ${student.lastName}`, code, student.uid, school.name, until);
       }
+    };
+
+    if (existingTransfer?.tac) {
+      const expiresAt = existingTransfer.tacExpiresAt;
+      sendCodeTo(existingTransfer.tac, expiresAt);
 
       return {
         transferId: existingTransfer.id,
         tac: existingTransfer.tac,
-        studentId: student.id,
+        guardians,
+        studentId: student.uid,
         studentName: `${student.firstName} ${student.lastName}`,
         expiresAt: expiresAt ? expiresAt.toISOString() : null,
         message: existingTransfer.kind === 'SCHOOL_CLOSURE'
@@ -175,17 +175,15 @@ export class TransfersService {
     }
 
     // Bursary gate — only when issuing a new code (an existing code already passed it).
-    const financeGate = await this.checkFinanceGate(schoolId, dto.studentId, dto.financeOverrideReason);
+    const financeGate = await this.checkFinanceGate(schoolId, dto.studentId, dto.financeOverrideReason, financePolicy);
 
-    // Generate unique TAC
-    const tac = await this.generateUniqueTac();
     const expiryDays = admissionPolicy.tacExpiryDays ?? 30;
-
-    // Create transfer record
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + expiryDays);
 
-    const transfer = await this.prisma.transfer.create({
+    // A fresh random code; the unique index catches the (astronomically rare) clash and we retry
+    let tac = this.randomTac();
+    const create = () => this.prisma.transfer.create({
       data: {
         studentId: dto.studentId,
         fromSchoolId: schoolId,
@@ -199,32 +197,27 @@ export class TransfersService {
         financeSnapshot: financeGate.snapshot ? { ...financeGate.snapshot } : undefined,
         financeOverrideReason: financeGate.reason,
       },
-      include: {
-        student: true,
-      },
     });
-
-    // Send email to student if email exists
-    const studentEmail = student.user?.email;
-    if (studentEmail && school) {
+    let transfer;
+    for (let attempt = 0; ; attempt++) {
       try {
-        await this.emailService.sendTransferInitiationEmail(
-          studentEmail,
-          `${student.firstName} ${student.lastName}`,
-          tac,
-          student.id,
-          school.name,
-          expiresAt
-        );
-      } catch (error) {
-        // Log error but don't fail the request
-        console.error('Failed to send transfer initiation email:', error);
+        transfer = await create();
+        break;
+      } catch (e: any) {
+        if (e?.code !== 'P2002' || attempt >= 4) throw e;
+        tac = this.randomTac();
       }
-    } else if (!studentEmail) {
-      console.warn(
-        `Student ${student.id} does not have an email address. Cannot send transfer notification.`
-      );
     }
+
+    // Older codes for this student that expired unused: close them so the list stays honest
+    void this.prisma.transfer
+      .updateMany({
+        where: { studentId: dto.studentId, fromSchoolId: schoolId, status: 'PENDING', tacUsedAt: null, tacExpiresAt: { lte: now }, id: { not: transfer.id } },
+        data: { status: TransferStatus.CANCELLED },
+      })
+      .catch(() => undefined);
+
+    sendCodeTo(tac, expiresAt);
 
     try {
       const studentUserId = student.user?.id;
@@ -247,17 +240,35 @@ export class TransfersService {
     return {
       transferId: transfer.id,
       tac: transfer.tac!,
-      studentId: student.id,
+      guardians,
+      studentId: student.uid,
       studentName: `${student.firstName} ${student.lastName}`,
       expiresAt: expiresAt.toISOString(),
       message: 'Share this TAC with the receiving school',
     };
   }
 
+  /** The code email goes out after we answer: the admin never waits on the mail provider. */
+  private sendTacEmail(email: string, name: string, tac: string, studentNumber: string, schoolName: string, expiresAt: Date | null) {
+    void this.emailService
+      .sendTransferInitiationEmail(email, name, tac, studentNumber, schoolName, expiresAt)
+      .catch((error) => this.logger.error(`Transfer code email failed: ${error instanceof Error ? error.message : error}`));
+  }
+
+  /** The student a receiving school typed in: their student number, Schoolbud ID or internal id. */
+  private matchesStudent(student: { id: string; uid: string; publicId: string | null }, typed: string) {
+    const t = typed.trim().toLowerCase();
+    return [student.id, student.uid, student.publicId].some((v) => !!v && v.toLowerCase() === t);
+  }
+
   /**
    * Generate a unique TAC code
    * Format: TAC-{8 chars}-{4 chars}
    */
+  private randomTac() {
+    return `TAC-${randomBytes(4).toString('hex').toUpperCase()}-${randomBytes(2).toString('hex').toUpperCase()}`;
+  }
+
   private async generateUniqueTac(): Promise<string> {
     let tac: string;
     let isUnique = false;
@@ -338,7 +349,7 @@ export class TransfersService {
     schoolId: string,
     enrollment: {
       id: string;
-      student: { user: { email: string | null; firstName: string | null } | null } | null;
+      student: { uid?: string; user: { email: string | null; firstName: string | null } | null } | null;
     },
   ) {
     const existing = await this.prisma.transfer.findFirst({
@@ -385,7 +396,7 @@ export class TransfersService {
           email,
           enrollment.student?.user?.firstName || 'Student',
           tac,
-          studentId,
+          enrollment.student?.uid ?? studentId,
           school.name,
           null,
         );
@@ -407,24 +418,19 @@ export class TransfersService {
    * Validate TAC and initiate transfer
    */
   async initiateTransfer(schoolId: string, dto: InitiateTransferDto) {
-    const destPolicy = await this.schoolSettingsService.getAdmissionPolicy(schoolId);
+    const [destPolicy, transfer] = await Promise.all([
+      this.schoolSettingsService.getAdmissionPolicy(schoolId),
+      this.prisma.transfer.findUnique({
+        where: { tac: dto.tac.trim().toUpperCase() },
+        include: {
+          student: { select: { id: true, uid: true, publicId: true } },
+          fromSchool: { select: { id: true, name: true } },
+        },
+      }),
+    ]);
     if (destPolicy.transferPolicy === 'DISABLED') {
       throw new BadRequestException('This school is not accepting incoming transfers.');
     }
-
-    // Find transfer by TAC
-    const transfer = await this.prisma.transfer.findUnique({
-      where: { tac: dto.tac },
-      include: {
-        student: true,
-        fromSchool: {
-          select: {
-            id: true,
-            name: true,
-          },
-        },
-      },
-    });
 
     if (!transfer) {
       throw new NotFoundException('Invalid TAC. Please verify the code and try again.');
@@ -453,12 +459,22 @@ export class TransfersService {
       );
     }
 
-    if (transfer.studentId !== dto.studentId) {
+    if (!this.matchesStudent(transfer.student, dto.studentId)) {
       throw new BadRequestException('Student ID does not match the TAC.');
     }
 
     if (transfer.fromSchoolId === schoolId) {
       throw new BadRequestException('Cannot transfer within the same school.');
+    }
+    if (transfer.status === TransferStatus.CANCELLED) {
+      throw new BadRequestException('This code was withdrawn by the school that issued it.');
+    }
+    const alreadyHere = await this.prisma.enrollment.findFirst({
+      where: { studentId: transfer.studentId, schoolId, isActive: true },
+      select: { id: true },
+    });
+    if (alreadyHere) {
+      throw new ConflictException('This student is already enrolled in your school.');
     }
 
     // Validate TAC and studentId exist
@@ -477,18 +493,18 @@ export class TransfersService {
         toSchoolId: schoolId,
         status: TransferStatus.APPROVED, // Auto-approve
         approvedAt: new Date(),
+        // A fresh attempt: clear any earlier school's decline
+        rejectedAt: null,
+        rejectionReason: null,
         // Note: tacUsedAt and tacUsedBy are NOT set here - only set after successful completion
       },
     });
 
     if (destPolicy.transferPolicy === 'AUTO_ACCEPT') {
+      // Same level name as at the old school, in this school's running year
       const classLevel = studentData.enrollment?.classLevel;
-      const academicYear = studentData.enrollment?.academicYear;
-      if (classLevel && academicYear) {
-        await this.completeTransfer(schoolId, updatedTransfer.id, {
-          targetClassLevel: classLevel,
-          academicYear,
-        });
+      if (classLevel) {
+        await this.completeTransfer(schoolId, updatedTransfer.id, { targetClassLevel: classLevel });
         return {
           transferId: updatedTransfer.id,
           studentData,
@@ -507,6 +523,17 @@ export class TransfersService {
       studentData,
       message: 'Review student data and complete transfer',
     };
+  }
+
+  /** A transfer this school started but hasn't finished: the same preview as when the code was entered. */
+  async getIncomingTransfer(schoolId: string, transferId: string) {
+    const transfer = await this.prisma.transfer.findUnique({ where: { id: transferId } });
+    if (!transfer || transfer.toSchoolId !== schoolId) throw new NotFoundException('Transfer not found');
+    if (transfer.status !== TransferStatus.APPROVED || !transfer.tac) {
+      throw new BadRequestException('This transfer is no longer waiting for you.');
+    }
+    const studentData = await this.getStudentDataByTac(transfer.tac, transfer.studentId);
+    return { transferId: transfer.id, studentData, message: 'Review student data and complete transfer' };
   }
 
   /**
@@ -686,44 +713,60 @@ export class TransfersService {
       throw new ConflictException('Transfer has already been completed');
     }
 
-    if (transfer.status === TransferStatus.REJECTED) {
-      throw new BadRequestException('Cannot complete a rejected transfer');
+    if (transfer.status !== TransferStatus.APPROVED) {
+      throw new BadRequestException('This transfer is no longer waiting to be completed.');
+    }
+    if (transfer.tacExpiresAt && transfer.tacExpiresAt < new Date()) {
+      throw new BadRequestException('This transfer code has expired. Ask the previous school for a new one.');
     }
 
     // Get student data
     if (!transfer.tac || !transfer.studentId) {
       throw new BadRequestException('Transfer TAC or student ID is missing');
     }
-    const studentData = await this.getStudentDataByTac(transfer.tac, transfer.studentId);
-
-    // Find or create student in destination school
-    const student = await this.prisma.student.findUnique({
-      where: { id: transfer.studentId },
-    });
-
-    if (!student) {
-      throw new NotFoundException('Student not found');
+    // One round: the student's record from the old school, the arm chosen, running terms, a teacher, and a duplicate check
+    const [studentData, classArm, activeTerms, alreadyHere] = await Promise.all([
+      this.getStudentDataByTac(transfer.tac, transfer.studentId),
+      dto.classArmId
+        ? this.prisma.classArm.findUnique({
+            where: { id: dto.classArmId },
+            select: {
+              id: true,
+              name: true,
+              capacity: true,
+              academicYear: true,
+              classLevel: { select: { name: true, schoolId: true, type: true } },
+            },
+          })
+        : null,
+      this.prisma.term.findMany({
+        where: { status: TermStatus.ACTIVE, academicSession: { schoolId, status: SessionStatus.ACTIVE } },
+        orderBy: { number: 'desc' },
+        select: { id: true, academicSession: { select: { schoolType: true, name: true } } },
+      }),
+      this.prisma.enrollment.findFirst({ where: { studentId: transfer.studentId, schoolId, isActive: true }, select: { id: true } }),
+    ]);
+    if (alreadyHere) {
+      throw new ConflictException('This student is already enrolled in your school.');
     }
+    const student = transfer.student;
 
     // Handle ClassArm enrollment (for PRIMARY/SECONDARY schools using ClassArms)
     let enrollmentClassLevel = dto.targetClassLevel;
     let enrollmentClassArmId: string | null = null;
     let enrollmentClassId: string | null = null;
+    let section: string | null = null;
+    // The year: the arm's own, else what the admin gave, else the school's running session
+    let academicYear =
+      classArm?.academicYear || dto.academicYear || activeTerms[0]?.academicSession.name || '';
 
     if (dto.classArmId) {
-      // Validate ClassArm exists and belongs to destination school
-      const classArm = await this.prisma.classArm.findUnique({
-        where: { id: dto.classArmId },
-        include: {
-          classLevel: true,
-        },
-      });
-
       if (!classArm || classArm.classLevel.schoolId !== schoolId) {
         throw new BadRequestException(
           'ClassArm not found or does not belong to destination school'
         );
       }
+      section = classArm.classLevel.type ?? null;
 
       // Validate capacity if set
       if (classArm.capacity !== null) {
@@ -731,7 +774,7 @@ export class TransfersService {
           where: {
             classArmId: classArm.id,
             isActive: true,
-            academicYear: dto.academicYear,
+            academicYear,
           },
         });
 
@@ -752,37 +795,23 @@ export class TransfersService {
           OR: [{ name: dto.targetClassLevel }, { classLevel: dto.targetClassLevel }],
           isActive: true,
         },
+        select: { id: true, type: true },
       });
 
       if (targetClass) {
         enrollmentClassId = targetClass.id;
+        section = targetClass.type ?? null;
       }
       // If no matching class found, enrollment will be created with just classLevel (backward compatibility)
     }
-
-    // Find active term to link enrollment to
-    const activeTerm = await this.prisma.term.findFirst({
-      where: {
-        status: TermStatus.ACTIVE,
-        academicSession: {
-          schoolId: schoolId,
-          status: SessionStatus.ACTIVE,
-        },
-      },
-      orderBy: {
-        number: 'desc',
-      },
-    });
-
-    const defaultTeacher = await this.prisma.teacher.findFirst({
-      where: { schoolId },
-      select: { id: true },
-    });
-
-    if (!defaultTeacher) {
-      throw new BadRequestException(
-        'No teacher found in destination school. Cannot transfer grades.'
-      );
+    if (!enrollmentClassLevel) {
+      throw new BadRequestException('Choose the class this student joins.');
+    }
+    // The running term of the student's own section (a mixed school runs one per section)
+    const activeTerm = section ? activeTerms.find((t) => t.academicSession.schoolType === section) : activeTerms[0];
+    if (!dto.classArmId && !dto.academicYear && activeTerm) academicYear = activeTerm.academicSession.name;
+    if (!academicYear) {
+      throw new BadRequestException('Your school has no running academic year. Start one in School year first.');
     }
 
     const newEnrollment = await this.prisma.$transaction(async (tx) => {
@@ -793,33 +822,16 @@ export class TransfersService {
           classArmId: enrollmentClassArmId,
           classId: enrollmentClassId || dto.classId || null,
           classLevel: enrollmentClassLevel,
-          academicYear: dto.academicYear,
+          academicYear,
           enrollmentDate: new Date(),
           isActive: true,
           termId: activeTerm?.id || null,
         },
       });
 
-      for (const grade of studentData.grades) {
-        await tx.grade.create({
-          data: {
-            enrollmentId: enrollment.id,
-            teacherId: defaultTeacher.id,
-            subject: grade.subject,
-            gradeType: grade.gradeType || 'CA',
-            assessmentName: grade.assessmentName,
-            sequence: grade.sequence,
-            assessmentDate: grade.assessmentDate ? new Date(grade.assessmentDate) : null,
-            score: grade.score,
-            maxScore: grade.maxScore,
-            term: grade.term,
-            academicYear: grade.academicYear,
-            remarks: grade.remarks,
-            signedAt: grade.signedAt ? new Date(grade.signedAt) : undefined,
-            createdAt: new Date(grade.createdAt),
-          },
-        });
-      }
+      // Old scores are NOT copied: they stay on the old enrollment as read-only history (the new
+      // school reads them through the transfer; the student's transcript already spans schools).
+      // Copying them credited another school's marks to a random teacher here and doubled transcripts.
 
       const hasHealthInfo =
         studentData.student.bloodGroup ||
@@ -846,21 +858,15 @@ export class TransfersService {
         });
       }
 
-      await tx.enrollment.update({
-        where: { id: studentData.enrollment.id },
+      // Leave the old school: every place they still held there
+      await tx.enrollment.updateMany({
+        where: { studentId: student.id, schoolId: transfer.fromSchoolId, isActive: true },
         data: { isActive: false },
       });
 
-      const completed = await tx.enrollment.findUnique({
-        where: { id: enrollment.id },
-        select: { id: true, isActive: true },
-      });
-      if (!completed?.isActive) {
-        throw new BadRequestException('Transfer could not create an active enrollment.');
-      }
-
-      await tx.transfer.update({
-        where: { id: transferId },
+      // Only the waiting transfer can finish (stops two admins completing it twice)
+      const finished = await tx.transfer.updateMany({
+        where: { id: transferId, status: TransferStatus.APPROVED },
         data: {
           status: TransferStatus.COMPLETED,
           completedAt: new Date(),
@@ -868,9 +874,22 @@ export class TransfersService {
           tacUsedBy: schoolId,
         },
       });
+      if (!finished.count) throw new ConflictException('Transfer has already been completed');
 
       return enrollment;
     });
+
+    // Let the old school know where the student went
+    void this.notificationService
+      .notifySchoolAdmins(transfer.fromSchoolId, {
+        type: 'TRANSFER_COMPLETED',
+        title: 'Transfer completed',
+        subtitle: `${student.firstName} ${student.lastName}`,
+        body: `${student.firstName} ${student.lastName} has joined ${transfer.toSchool?.name ?? 'their new school'}.`,
+        link: '/dashboard/school/applications?tab=outgoing',
+        metadata: { transferId },
+      })
+      .catch(() => undefined);
 
     return {
       transferId,
@@ -899,33 +918,21 @@ export class TransfersService {
       throw new ConflictException('Cannot reject a completed transfer');
     }
 
-    if (transfer.kind === 'SCHOOL_CLOSURE') {
-      await this.prisma.transfer.update({
-        where: { id: transferId },
-        data: {
-          status: TransferStatus.PENDING,
-          toSchoolId: null,
-          approvedAt: null,
-          rejectedAt: null,
-          rejectionReason: null,
-        },
-      });
-      return {
-        message: 'Incoming transfer released. The student can use this code at another school.',
-      };
-    }
-
+    // Declining is this school's choice only: the code goes back to the student, who can take it
+    // to another school. The reason stays on record for the school that issued the code.
     await this.prisma.transfer.update({
       where: { id: transferId },
       data: {
-        status: TransferStatus.REJECTED,
-        rejectedAt: new Date(),
-        rejectionReason: dto.reason,
+        status: TransferStatus.PENDING,
+        toSchoolId: null,
+        approvedAt: null,
+        rejectedAt: transfer.kind === 'SCHOOL_CLOSURE' ? null : new Date(),
+        rejectionReason: transfer.kind === 'SCHOOL_CLOSURE' ? null : dto.reason,
       },
     });
 
     return {
-      message: 'Transfer rejected successfully',
+      message: 'Transfer declined. The student can still use this code at another school.',
     };
   }
 
@@ -952,11 +959,9 @@ export class TransfersService {
       throw new NotFoundException('Transfer not found');
     }
 
-    // Verify this is an outgoing transfer from this school
-    if (transfer.fromSchoolId !== schoolId) {
-      throw new ForbiddenException(
-        'You can only view historical grades for transfers from your school'
-      );
+    // The school the student left, or the school they joined, may read the old records
+    if (transfer.fromSchoolId !== schoolId && transfer.toSchoolId !== schoolId) {
+      throw new ForbiddenException('You can only view records for transfers to or from your school');
     }
 
     // Only allow viewing grades for completed transfers
@@ -968,7 +973,7 @@ export class TransfersService {
     const enrollments = await this.prisma.enrollment.findMany({
       where: {
         studentId: transfer.studentId,
-        schoolId: schoolId,
+        schoolId: transfer.fromSchoolId,
       },
       include: {
         grades: {
@@ -1042,33 +1047,8 @@ export class TransfersService {
     schoolType?: string
   ) {
     const skip = (page - 1) * limit;
-
-    // If schoolType is provided, get classes of that type to filter enrollments
-    let classIds: string[] | undefined;
-    let classLevels: string[] | undefined;
-    if (schoolType) {
-      const classes = await this.prisma.class.findMany({
-        where: {
-          schoolId,
-          type: schoolType as any,
-          isActive: true,
-        },
-        select: {
-          id: true,
-          name: true,
-        },
-      });
-      classIds = classes.map((c) => c.id);
-      classLevels = classes.map((c) => c.name);
-    }
-
-    const where: any = {
-      fromSchoolId: schoolId,
-    };
-
-    if (status) {
-      where.status = status;
-    }
+    void schoolType; // students who left have no active class here, so a section filter would hide them
+    const where: any = { fromSchoolId: schoolId, ...(status ? { status } : {}) };
 
     const [transfers, total] = await Promise.all([
       this.prisma.transfer.findMany({
@@ -1083,43 +1063,20 @@ export class TransfersService {
               uid: true,
               firstName: true,
               lastName: true,
+              profileImage: true,
               enrollments: {
-                where: {
-                  schoolId,
-                  isActive: true,
-                  ...(schoolType &&
-                  classIds &&
-                  classLevels &&
-                  (classIds.length > 0 || classLevels.length > 0)
-                    ? {
-                        OR: [
-                          ...(classIds.length > 0 ? [{ classId: { in: classIds } }] : []),
-                          ...(classLevels.length > 0 ? [{ classLevel: { in: classLevels } }] : []),
-                        ],
-                      }
-                    : {}),
-                },
+                where: { schoolId },
+                orderBy: { enrollmentDate: 'desc' },
+                take: 1,
+                select: { classLevel: true, classArm: { select: { name: true } } },
               },
             },
           },
-          toSchool: {
-            select: {
-              id: true,
-              name: true,
-            },
-          },
+          toSchool: { select: { id: true, name: true } },
         },
       }),
       this.prisma.transfer.count({ where }),
     ]);
-
-    // Filter transfers by schoolType if provided (only include transfers where student has enrollment in that schoolType)
-    let filteredTransfers = transfers;
-    if (schoolType && (classIds || classLevels)) {
-      filteredTransfers = transfers.filter((transfer) => {
-        return transfer.student.enrollments && transfer.student.enrollments.length > 0;
-      });
-    }
 
     return {
       transfers,
@@ -1145,25 +1102,7 @@ export class TransfersService {
     schoolType?: string
   ) {
     const skip = (page - 1) * limit;
-
-    // If schoolType is provided, get classes of that type to filter enrollments
-    let classIds: string[] | undefined;
-    let classLevels: string[] | undefined;
-    if (schoolType) {
-      const classes = await this.prisma.class.findMany({
-        where: {
-          schoolId,
-          type: schoolType as any,
-          isActive: true,
-        },
-        select: {
-          id: true,
-          name: true,
-        },
-      });
-      classIds = classes.map((c) => c.id);
-      classLevels = classes.map((c) => c.name);
-    }
+    void schoolType; // a waiting student has no class here yet, so there is no section to filter by
 
     const where: any = {
       toSchoolId: schoolId,
@@ -1177,33 +1116,11 @@ export class TransfersService {
       this.prisma.transfer.findMany({
         where,
         skip,
-        take: limit * 2, // Get more to account for filtering
-        orderBy: { createdAt: 'desc' },
+        take: limit,
+        orderBy: { updatedAt: 'desc' },
         include: {
           student: {
-            select: {
-              id: true,
-              uid: true,
-              firstName: true,
-              lastName: true,
-              enrollments: {
-                where: {
-                  schoolId,
-                  isActive: true,
-                  ...(schoolType &&
-                  classIds &&
-                  classLevels &&
-                  (classIds.length > 0 || classLevels.length > 0)
-                    ? {
-                        OR: [
-                          ...(classIds.length > 0 ? [{ classId: { in: classIds } }] : []),
-                          ...(classLevels.length > 0 ? [{ classLevel: { in: classLevels } }] : []),
-                        ],
-                      }
-                    : {}),
-                },
-              },
-            },
+            select: { id: true, uid: true, firstName: true, lastName: true, profileImage: true },
           },
           fromSchool: {
             select: {
@@ -1216,28 +1133,17 @@ export class TransfersService {
       this.prisma.transfer.count({ where }),
     ]);
 
-    // Filter transfers by schoolType if provided (only include transfers where student has enrollment in that schoolType)
-    let filteredTransfers = transfers;
-    if (schoolType && (classIds || classLevels)) {
-      filteredTransfers = transfers.filter((transfer) => {
-        return transfer.student.enrollments && transfer.student.enrollments.length > 0;
-      });
-    }
-
-    // Apply pagination to filtered results
     // ADR-025: the receiving school never sees the sending school's finance gate data.
-    const paginatedTransfers = filteredTransfers
-      .slice(skip, skip + limit)
-      .map(({ financeSnapshot: _fs, financeOverrideReason: _fr, ...rest }) => rest);
+    const paginatedTransfers = transfers.map(({ financeSnapshot: _fs, financeOverrideReason: _fr, ...rest }) => rest);
 
     return {
       transfers: paginatedTransfers,
       meta: {
-        total: filteredTransfers.length,
+        total,
         page,
         limit,
-        totalPages: Math.ceil(filteredTransfers.length / limit),
-        hasNextPage: page * limit < filteredTransfers.length,
+        totalPages: Math.ceil(total / limit),
+        hasNextPage: page * limit < total,
         hasPrevPage: page > 1,
       },
     };
@@ -1313,8 +1219,9 @@ export class TransfersService {
     const studentIds = [...new Set(transfers.map((t) => t.studentId))];
     const fromSchoolIds = [...new Set(transfers.map((t) => t.fromSchoolId))];
 
-    // Target enrollments (current school, active) with grades
-    const targetEnrollments = await this.prisma.enrollment.findMany({
+    // Both sides at once: where they are now (with scores), and the class they left
+    const [targetEnrollments, sourceEnrollments] = await Promise.all([
+      this.prisma.enrollment.findMany({
       where: {
         studentId: { in: studentIds },
         schoolId,
@@ -1331,20 +1238,21 @@ export class TransfersService {
           select: { name: true },
         },
       },
-    });
+      }),
+      this.prisma.enrollment.findMany({
+        where: {
+          studentId: { in: studentIds },
+          schoolId: { in: fromSchoolIds },
+          isActive: false,
+        },
+        orderBy: { updatedAt: 'desc' },
+        include: { grades: { select: { score: true, maxScore: true } } },
+      }),
+    ]);
     const targetByStudent = new Map<string, (typeof targetEnrollments)[0]>(
       targetEnrollments.map((e) => [e.studentId, e])
     );
 
-    // Source enrollments (from school, inactive) - most recently updated is the one we deactivated
-    const sourceEnrollments = await this.prisma.enrollment.findMany({
-      where: {
-        studentId: { in: studentIds },
-        schoolId: { in: fromSchoolIds },
-        isActive: false,
-      },
-      orderBy: { updatedAt: 'desc' },
-    });
     const sourceByStudentAndSchool = new Map<string, (typeof sourceEnrollments)[0]>();
     for (const e of sourceEnrollments) {
       const key = `${e.studentId}:${e.schoolId}`;
@@ -1362,9 +1270,11 @@ export class TransfersService {
       let gradeCount = 0;
       let totalScore = 0;
       let totalMax = 0;
-      if (target?.grades?.length) {
-        gradeCount = target.grades.length;
-        for (const g of target.grades) {
+      // Performance at the previous school (scores are no longer copied over)
+      const history = source?.grades?.length ? source.grades : target?.grades ?? [];
+      if (history.length) {
+        gradeCount = history.length;
+        for (const g of history) {
           totalScore += g.score.toNumber();
           totalMax += g.maxScore.toNumber();
         }

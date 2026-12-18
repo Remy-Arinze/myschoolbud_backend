@@ -11,6 +11,8 @@ import {
   Request,
   UseGuards,
 } from '@nestjs/common';
+import { SchoolbudLineService } from './schoolbud-line/schoolbud-line.service';
+import { BudBundleService } from '../bud/bud-bundle.service';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -51,11 +53,14 @@ import {
   ReasonDto,
   RecordPaymentDto,
   UpdateBursarySettingsDto,
+  UpdateSchoolbudLineDto,
+  UpdateBudBundleDto,
   UpdateFeeItemDto,
   UpsertFeeStructureDto,
 } from './dto/bursary.dto';
 import { schoolIdFrom, userIdFrom } from './bursary.util';
 import { BursaryAccessService, BursaryNeeds, BursaryPlanGuard } from './bursary-access.service';
+import { REVIEW_LOCKS, RequiresVerifiedSchool, VerifiedSchoolGuard } from '../common/review/school-review';
 
 type Req = { user: { id: string; currentSchoolId?: string | null; schoolId?: string | null }; schoolId?: string };
 
@@ -63,7 +68,8 @@ const R = PermissionResource.BURSARY;
 
 @ApiTags('bursary')
 @Controller('school-admin/bursary')
-@UseGuards(JwtAuthGuard, SchoolDataAccessGuard, PermissionGuard, BursaryPlanGuard)
+@UseGuards(JwtAuthGuard, SchoolDataAccessGuard, PermissionGuard, VerifiedSchoolGuard, BursaryPlanGuard)
+@RequiresVerifiedSchool(REVIEW_LOCKS.bursary, { writesOnly: true })
 @ApiBearerAuth()
 @Throttle({ standard: {} })
 export class BursaryAdminController {
@@ -79,6 +85,8 @@ export class BursaryAdminController {
     private readonly payments: BursaryPaymentsService,
     private readonly clearance: FinancialClearanceService,
     private readonly plan: BursaryAccessService,
+    private readonly schoolbudLine: SchoolbudLineService,
+    private readonly budBundle: BudBundleService,
   ) {}
 
   // ---------- overview & lookups
@@ -86,7 +94,7 @@ export class BursaryAdminController {
   @Get('access')
   @BursaryNeeds('OPEN')
   @RequirePermission(R, PermissionType.READ)
-  @ApiOperation({ summary: 'Plan access: FULL (paid), COLLECTING (Free after a downgrade) or LOCKED (Free)' })
+  @ApiOperation({ summary: 'Plan access: FULL (Core and up) or BASIC (Free: no paid extras)' })
   async planAccess(@Request() req: Req) {
     return ResponseDto.ok(await this.plan.state(schoolIdFrom(req)), 'Bursary access');
   }
@@ -168,6 +176,7 @@ export class BursaryAdminController {
 
   // Static paths before `pockets/:id`.
   @Get('pockets/price-review')
+  @BursaryNeeds('FULL')
   @RequirePermission(R, PermissionType.ADMIN)
   @ApiOperation({ summary: 'Yearly price review: every recurring fee plan with its prices by class' })
   async priceReview(@Request() req: Req) {
@@ -175,12 +184,14 @@ export class BursaryAdminController {
   }
 
   @Get('pockets/price-review/status')
+  @BursaryNeeds('FULL')
   @RequirePermission(R, PermissionType.READ)
   async priceReviewStatus(@Request() req: Req) {
     return ResponseDto.ok(await this.prices.reviewStatus(schoolIdFrom(req)), 'Price review');
   }
 
   @Post('pockets/price-review')
+  @BursaryNeeds('FULL')
   @RequirePermission(R, PermissionType.ADMIN)
   @ApiOperation({ summary: 'Schedule new prices for many fee plans, from next session' })
   async savePriceReview(@Request() req: Req, @Body() dto: PriceReviewDto) {
@@ -188,18 +199,21 @@ export class BursaryAdminController {
   }
 
   @Post('pockets/price-changes/:changeId/approve')
+  @BursaryNeeds('FULL')
   @RequirePermission(R, PermissionType.ADMIN)
   async approvePriceChange(@Request() req: Req, @Param('changeId') changeId: string) {
     return ResponseDto.ok(await this.prices.decide(schoolIdFrom(req), userIdFrom(req), changeId, true), 'Price change applied');
   }
 
   @Post('pockets/price-changes/:changeId/reject')
+  @BursaryNeeds('FULL')
   @RequirePermission(R, PermissionType.ADMIN)
   async rejectPriceChange(@Request() req: Req, @Param('changeId') changeId: string) {
     return ResponseDto.ok(await this.prices.decide(schoolIdFrom(req), userIdFrom(req), changeId, false), 'Price change rejected');
   }
 
   @Post('pockets/price-changes/:changeId/cancel')
+  @BursaryNeeds('FULL')
   @RequirePermission(R, PermissionType.ADMIN)
   async cancelPriceChange(@Request() req: Req, @Param('changeId') changeId: string) {
     return ResponseDto.ok(await this.prices.cancel(schoolIdFrom(req), userIdFrom(req), changeId), 'Price change cancelled');
@@ -254,7 +268,6 @@ export class BursaryAdminController {
   }
 
   @Patch('pockets/:id/status')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   async pocketStatus(@Request() req: Req, @Param('id') id: string, @Body() dto: PocketStatusDto) {
     return ResponseDto.ok(await this.pockets.setStatus(schoolIdFrom(req), userIdFrom(req), id, dto.status), 'Fee plan updated');
@@ -282,7 +295,6 @@ export class BursaryAdminController {
   }
 
   @Post('online/resolve')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   @Throttle({ standard: { limit: 20, ttl: 60_000 } })
   @ApiOperation({ summary: 'Look up the account name for a bank + account number' })
@@ -291,7 +303,6 @@ export class BursaryAdminController {
   }
 
   @Post('online/account/request')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   @Throttle({ standard: { limit: 5, ttl: 60_000 } })
   @ApiOperation({ summary: 'Owner/principal: ask to connect or change the payout account; emails a code to confirm' })
@@ -300,7 +311,6 @@ export class BursaryAdminController {
   }
 
   @Post('online/account/confirm')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   @Throttle({ standard: { limit: 10, ttl: 60_000 } })
   @ApiOperation({ summary: 'Confirm with the emailed code: connects now, or schedules a change for 24 hours later' })
@@ -309,7 +319,6 @@ export class BursaryAdminController {
   }
 
   @Delete('online/account/pending')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   @ApiOperation({ summary: 'Stop a payout account change that is still waiting' })
   async cancelAccountChange(@Request() req: Req) {
@@ -317,7 +326,6 @@ export class BursaryAdminController {
   }
 
   @Post('online/pause')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   async pauseOnline(@Request() req: Req, @Body() dto: PauseOnlineDto) {
     return ResponseDto.ok(await this.online.setPaused(schoolIdFrom(req), userIdFrom(req), dto.paused), dto.paused ? 'Online payments paused' : 'Online payments on');
@@ -345,6 +353,7 @@ export class BursaryAdminController {
   }
 
   @Post('reminders')
+  @BursaryNeeds('FULL')
   @RequirePermission(R, PermissionType.ADMIN)
   async createReminder(@Request() req: Req, @Body() dto: UpsertFeeReminderDto) {
     return ResponseDto.ok(await this.reminders.create(schoolIdFrom(req), userIdFrom(req), dto), 'Reminder added');
@@ -352,6 +361,7 @@ export class BursaryAdminController {
 
   // Static path before `reminders/:id`.
   @Post('reminders/preview')
+  @BursaryNeeds('FULL')
   @RequirePermission(R, PermissionType.READ)
   @ApiOperation({ summary: 'Email yourself a sample of a reminder' })
   async previewReminder(@Request() req: Req, @Body() dto: PreviewReminderDto) {
@@ -359,12 +369,14 @@ export class BursaryAdminController {
   }
 
   @Patch('reminders/:id')
+  @BursaryNeeds('FULL')
   @RequirePermission(R, PermissionType.ADMIN)
   async updateReminder(@Request() req: Req, @Param('id') id: string, @Body() dto: UpdateFeeReminderDto) {
     return ResponseDto.ok(await this.reminders.update(schoolIdFrom(req), userIdFrom(req), id, dto), 'Reminder updated');
   }
 
   @Delete('reminders/:id')
+  @BursaryNeeds('FULL')
   @RequirePermission(R, PermissionType.ADMIN)
   async deleteReminder(@Request() req: Req, @Param('id') id: string) {
     return ResponseDto.ok(await this.reminders.remove(schoolIdFrom(req), userIdFrom(req), id), 'Reminder removed');
@@ -467,14 +479,12 @@ export class BursaryAdminController {
   }
 
   @Post('invoices/:id/void')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   async voidInvoice(@Request() req: Req, @Param('id') id: string, @Body() dto: ReasonDto) {
     return ResponseDto.ok(await this.invoices.voidInvoice(schoolIdFrom(req), userIdFrom(req), id, dto.reason), 'Invoice voided');
   }
 
   @Post('invoices/:id/lines/:lineId/accept')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.WRITE)
   async acceptLine(@Request() req: Req, @Param('id') id: string, @Param('lineId') lineId: string) {
     return ResponseDto.ok(
@@ -484,7 +494,6 @@ export class BursaryAdminController {
   }
 
   @Post('invoices/:id/lines/:lineId/decline')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.WRITE)
   async declineLine(@Request() req: Req, @Param('id') id: string, @Param('lineId') lineId: string) {
     return ResponseDto.ok(
@@ -494,7 +503,6 @@ export class BursaryAdminController {
   }
 
   @Post('invoices/:id/adjustments')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.WRITE)
   @ApiOperation({ summary: 'Request a discount, waiver, scholarship, penalty or write-off (needs approval)' })
   async requestAdjustment(@Request() req: Req, @Param('id') id: string, @Body() dto: CreateAdjustmentDto) {
@@ -511,7 +519,6 @@ export class BursaryAdminController {
   }
 
   @Post('adjustments/:id/approve')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   async approveAdjustment(@Request() req: Req, @Param('id') id: string) {
     const schoolId = schoolIdFrom(req);
@@ -523,7 +530,6 @@ export class BursaryAdminController {
   }
 
   @Post('adjustments/:id/reject')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   async rejectAdjustment(@Request() req: Req, @Param('id') id: string) {
     const schoolId = schoolIdFrom(req);
@@ -549,7 +555,6 @@ export class BursaryAdminController {
   }
 
   @Post('payments')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.WRITE)
   @ApiOperation({ summary: 'Record money already received (cash, transfer, teller, Remita) and issue a receipt' })
   async recordPayment(@Request() req: Req, @Body() dto: RecordPaymentDto) {
@@ -557,7 +562,6 @@ export class BursaryAdminController {
   }
 
   @Post('payments/:id/confirm')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.WRITE)
   async confirmPayment(@Request() req: Req, @Param('id') id: string, @Body() body: { invoiceId?: string }) {
     return ResponseDto.ok(
@@ -567,14 +571,12 @@ export class BursaryAdminController {
   }
 
   @Post('payments/:id/reject')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.WRITE)
   async rejectPayment(@Request() req: Req, @Param('id') id: string, @Body() dto: ReasonDto) {
     return ResponseDto.ok(await this.payments.reject(schoolIdFrom(req), userIdFrom(req), id, dto.reason), 'Payment rejected');
   }
 
   @Post('payments/:id/reverse')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   async reversePayment(@Request() req: Req, @Param('id') id: string, @Body() dto: ReasonDto) {
     return ResponseDto.ok(await this.payments.reverse(schoolIdFrom(req), userIdFrom(req), id, dto.reason), 'Payment reversed');
@@ -595,10 +597,37 @@ export class BursaryAdminController {
   }
 
   @Patch('settings')
-  @BursaryNeeds('COLLECTING')
   @RequirePermission(R, PermissionType.ADMIN)
   async updateSettings(@Request() req: Req, @Body() dto: UpdateBursarySettingsDto) {
     return ResponseDto.ok(await this.bursary.updateSettings(schoolIdFrom(req), userIdFrom(req), dto), 'Settings saved');
+  }
+
+  // ---------- Schoolbud line (families cover the Schoolbud cost inside a fee plan)
+
+  @Get('schoolbud-line')
+  @RequirePermission(R, PermissionType.READ)
+  async getSchoolbudLine(@Request() req: Req) {
+    return ResponseDto.ok(await this.schoolbudLine.settings(schoolIdFrom(req)), 'Schoolbud line');
+  }
+
+  @Patch('schoolbud-line')
+  @RequirePermission(R, PermissionType.ADMIN)
+  async updateSchoolbudLine(@Request() req: Req, @Body() dto: UpdateSchoolbudLineDto) {
+    return ResponseDto.ok(await this.schoolbudLine.update(schoolIdFrom(req), userIdFrom(req), dto), 'Schoolbud line saved');
+  }
+
+  // ---------- Bud for the whole school (the school pays, or families pay through a fee plan)
+
+  @Get('bud-bundle')
+  @RequirePermission(R, PermissionType.READ)
+  async getBudBundle(@Request() req: Req) {
+    return ResponseDto.ok(await this.budBundle.settings(schoolIdFrom(req)), 'Bud for your school');
+  }
+
+  @Patch('bud-bundle')
+  @RequirePermission(R, PermissionType.ADMIN)
+  async updateBudBundle(@Request() req: Req, @Body() dto: UpdateBudBundleDto) {
+    return ResponseDto.ok(await this.budBundle.update(schoolIdFrom(req), userIdFrom(req), dto), 'Bud for your school saved');
   }
 
   private async isPrincipal(userId: string, schoolId: string) {

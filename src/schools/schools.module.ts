@@ -31,6 +31,7 @@ import { StaffImportService } from './staff/staff-import.service';
 // Classes
 import { ClassController } from './classes/class.controller';
 import { ClassService } from './classes/class.service';
+import { ClassTeachingService } from './classes/class-teaching.service';
 import { ClassResourceController } from './classes/class-resource.controller';
 import { ClassResourceService } from './classes/class-resource.service';
 
@@ -106,6 +107,7 @@ import { SchoolLifecycleModule } from './lifecycle/school-lifecycle.module';
     RoleTemplateService,
     StaffImportService,
     ClassService,
+    ClassTeachingService,
     ClassResourceService,
     FacultyService,
     // Repositories
@@ -127,6 +129,7 @@ import { SchoolLifecycleModule } from './lifecycle/school-lifecycle.module';
     TeacherService,
     TeacherSubjectsService,
     ClassService,
+    ClassTeachingService,
     ClassResourceService,
     FacultyService,
     SchoolRepository,
