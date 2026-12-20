@@ -841,19 +841,22 @@ export class FeeOnlineService {
       return;
     }
     if (p.status === 'REVERSED') return;
-    const refunds = await this.call<Array<{ amount: number; status: string; currency?: string }>>('GET', `/refund?transaction=${encodeURIComponent(reference)}`).catch((e) => {
+    // Paystack lists refunds by transaction id, not reference (a reference returns an empty list).
+    const tx = await this.call<PaystackTx & { id?: number }>('GET', `/transaction/verify/${encodeURIComponent(reference)}`).catch((e) => {
+      this.logger.error(`Paystack verify for refunded ${reference} failed: ${(e as Error).message}`);
+      return null;
+    });
+    if (!tx?.id) throw new Error('Could not confirm the refund with Paystack'); // Paystack retries the webhook
+    const refunds = await this.call<Array<{ amount: number; status: string; currency?: string }>>('GET', `/refund?transaction=${tx.id}`).catch((e) => {
       this.logger.error(`Paystack refund check for ${reference} failed: ${(e as Error).message}`);
       return null;
     });
-    if (!refunds) throw new Error('Could not confirm the refund with Paystack'); // Paystack retries the webhook
+    if (!refunds) throw new Error('Could not confirm the refund with Paystack');
     let refundedKobo = (Array.isArray(refunds) ? refunds : [])
       .filter((r) => r.status === 'processed')
       .reduce((t, r) => t + Number(r.amount || 0), 0);
-    if (refundedKobo <= 0) {
-      // Second opinion: a fully refunded transaction reads as "reversed" on verify.
-      const tx = await this.call<PaystackTx>('GET', `/transaction/verify/${encodeURIComponent(reference)}`).catch(() => null);
-      if (tx?.status === 'reversed') refundedKobo = Number(tx.amount || 0);
-    }
+    // Second opinion: a fully refunded transaction reads as "reversed" on verify.
+    if (refundedKobo <= 0 && tx.status === 'reversed') refundedKobo = Number(tx.amount || 0);
     if (refundedKobo <= 0) {
       this.logger.warn(`Paystack refund for ${reference}: Paystack shows no processed refund yet`);
       return;
