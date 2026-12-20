@@ -1,3 +1,5 @@
+import { ConfigService } from '@nestjs/config';
+import { BudBundleService } from '../../bud/bud-bundle.service';
 import { BadRequestException, Body, Controller, Get, Param, Post, Request, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsIn, IsNumber, IsOptional, IsString, Length, Min } from 'class-validator';
 import { UserRole } from '@prisma/client';
@@ -32,6 +34,8 @@ export class TermBillingController {
   constructor(
     private readonly termBilling: TermBillingService,
     private readonly subscriptions: SubscriptionsService,
+    private readonly budBundle: BudBundleService,
+    private readonly config: ConfigService,
   ) {}
 
   private async school(req: { user: UserWithContext }) {
@@ -67,6 +71,15 @@ export class TermBillingController {
   }
 
   // ── Super admin ──
+
+  /** Bud money against AI cost, by month and school (pricing plan phase 6b). */
+  @Get('admin/bud-report')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.SUPER_ADMIN)
+  async budReport() {
+    const rate = Number(this.config.get<string>('BUD_NGN_PER_USD')) || 1550;
+    return { success: true, data: await this.budBundle.report(6, rate) };
+  }
 
   @Get('admin/schools/:schoolId/bills')
   @UseGuards(RolesGuard)

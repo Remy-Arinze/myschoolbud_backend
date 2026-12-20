@@ -1,13 +1,11 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { BudPlan, Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
-import { buildBillingPeriods, BillingPeriod, runningPeriod, SectionType } from '../payments/term-billing/term-periods';
+import { buildBillingPeriods, BillingPeriod, SectionType } from '../payments/term-billing/term-periods';
 import { countDelayMs } from '../payments/term-billing/term-billing.config';
 
 export const BUD_LINE_KEY = 'BUD_LINE';
-export const BUD_LINE_DEFAULT_LABEL = 'Bud study companion';
-export type BudBundleMode = 'OFF' | 'SCHOOL' | 'FEES';
-const MODES: BudBundleMode[] = ['OFF', 'SCHOOL', 'FEES'];
+export const BUD_LINE_DEFAULT_LABEL = 'Bud AI study plan';
 
 /** What a fee-plan bill run adds for Bud, worked out once per run. */
 export interface BudLineForRun {
@@ -20,12 +18,9 @@ export interface BudLineForRun {
   alreadyHave: Set<string>;
 }
 
-/** What Bud adds to one term bill. */
+/** What Bud adds to one term bill: Bud lines the school collected itself (bank, cash), passed on to Schoolbud. */
 export interface BudOnBill {
   amount: number;
-  /** SCHOOL mode: students × rate for the term */
-  school: { students: number; rate: number; amount: number } | null;
-  /** FEES mode: Bud lines the school collected itself (bank, cash), passed on at our rate */
   collected: { lines: number; amount: number; ids: string[] } | null;
 }
 
@@ -33,13 +28,12 @@ type Db = PrismaService | Prisma.TransactionClient;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
- * Bud for a whole school (pricing plan phase 6). The school chooses one way to pay:
- * - SCHOOL: every student gets Bud; the school's term bill carries students × the Bud rate.
- * - FEES: a Bud line goes on one per-term fee plan; a student's Bud switches on once their line
- *   is paid. Paid online, the line reaches Schoolbud in the Paystack split; paid to the school
- *   (bank, cash), it goes on the school's next term bill.
- * Either way the school needs a plan billed per student per term, since the term bill is where
- * Bud is charged. Students at other schools keep the individual Bud plans.
+ * The Bud AI plan in school fees (pricing plan phases 6 and 6b). A per-term fee plan with
+ * "Include Bud AI plan for students" on carries a Bud line on every bill; a student's Bud switches
+ * on once their line is paid, until the term ends. All Bud money is Schoolbud's: paid online it
+ * reaches us in the Paystack split; paid to the school (bank, cash), it goes on the school's next
+ * term bill, so the school needs a plan billed per student per term. Students can always buy Bud
+ * themselves instead.
  */
 @Injectable()
 export class BudBundleService {
@@ -73,71 +67,23 @@ export class BudBundleService {
 
   // ── Settings ───────────────────────────────────────────────────────────────
 
+  /** The fee-plan price and who has Bud through fees, for the fee plan screens and the Bud list. */
   async settings(schoolId: string) {
-    const [policy, category, pockets, rate, canBuy, students, active] = await Promise.all([
-      this.prisma.financePolicy.findUnique({ where: { schoolId }, select: { budBundleMode: true, budLinePocketId: true } }),
-      this.prisma.feeCategory.findUnique({ where: { schoolId_systemKey: { schoolId, systemKey: BUD_LINE_KEY } }, select: { name: true } }),
-      this.prisma.feePocket.findMany({ where: { schoolId, status: 'ACTIVE', recurrence: 'PER_TERM' }, select: { id: true, name: true }, orderBy: { createdAt: 'asc' } }),
+    const [rate, canBuy, pockets, active, individual] = await Promise.all([
       this.rate(schoolId),
       this.canBuy(schoolId),
-      this.prisma.enrollment.findMany({ where: { schoolId, isActive: true, billingLocked: false }, select: { studentId: true }, distinct: ['studentId'] }),
+      this.prisma.feePocket.findMany({ where: { schoolId, includesBud: true, status: 'ACTIVE' }, select: { id: true, name: true } }),
       this.prisma.budSubscription.count({ where: { schoolId, status: 'ACTIVE', endDate: { gt: new Date() }, plan: { forSchools: true } } }),
+      this.prisma.budPlan.findFirst({ where: { slug: 'bud-termly', isActive: true }, select: { priceKobo: true } }),
     ]);
-    const individual = await this.prisma.budPlan.findFirst({ where: { slug: 'bud-termly', isActive: true }, select: { priceKobo: true } });
     return {
-      mode: (policy?.budBundleMode as BudBundleMode) ?? 'OFF',
-      pocketId: policy?.budLinePocketId ?? null,
-      label: category?.name ?? BUD_LINE_DEFAULT_LABEL,
-      pockets,
       rate,
-      /** One student's own termly plan, for comparison */
+      /** What a student pays alone for a term, for comparison */
       individualRate: individual ? individual.priceKobo / 100 : null,
-      students: students.length,
-      studentsWithBud: active,
       canBuy,
+      feePlans: pockets,
+      studentsWithBud: active,
     };
-  }
-
-  async update(schoolId: string, userId: string, dto: { mode?: string; pocketId?: string | null; label?: string }) {
-    const before = await this.prisma.financePolicy.upsert({ where: { schoolId }, create: { schoolId }, update: {} });
-    const mode = (dto.mode ?? before.budBundleMode) as BudBundleMode;
-    if (!MODES.includes(mode)) throw new BadRequestException('Choose off, the school pays, or families pay in fees.');
-    const pocketId = dto.pocketId !== undefined ? dto.pocketId : before.budLinePocketId;
-
-    if (mode !== 'OFF') {
-      if (!(await this.canBuy(schoolId))) {
-        throw new BadRequestException('Bud for the whole school comes with a Core or Pro plan billed per term. Choose one in Plan & billing first.');
-      }
-      if ((await this.rate(schoolId)) == null) throw new BadRequestException('Bud for schools isn’t priced for your country yet.');
-    }
-    if (mode === 'FEES') {
-      if (!pocketId) throw new BadRequestException('Pick the fee plan that carries the Bud line.');
-      const pocket = await this.prisma.feePocket.findFirst({ where: { id: pocketId, schoolId }, select: { recurrence: true } });
-      if (!pocket) throw new NotFoundException('Fee plan not found');
-      if (pocket.recurrence !== 'PER_TERM') throw new BadRequestException('The Bud line goes on a plan billed every term.');
-    }
-    const label = dto.label?.trim();
-    if (label !== undefined && (label.length < 2 || label.length > 60)) throw new BadRequestException('Give the line a name of 2 to 60 characters.');
-    if (mode === 'FEES' || label !== undefined) await this.ensureCategory(schoolId, label);
-
-    await this.prisma.financePolicy.update({ where: { schoolId }, data: { budBundleMode: mode, budLinePocketId: pocketId ?? null } });
-    await this.prisma.financeAuditLog
-      .create({
-        data: {
-          schoolId,
-          actorUserId: userId,
-          action: 'BUD_BUNDLE_UPDATED',
-          entityType: 'FinancePolicy',
-          entityId: before.id,
-          before: { mode: before.budBundleMode, pocketId: before.budLinePocketId } as Prisma.InputJsonValue,
-          after: { mode, pocketId, label } as Prisma.InputJsonValue,
-        },
-      })
-      .catch(() => undefined);
-
-    if (before.budBundleMode === 'SCHOOL' && mode !== 'SCHOOL') await this.endSchoolWide(schoolId);
-    if (mode === 'SCHOOL') await this.syncSchool(schoolId);
-    return this.settings(schoolId);
   }
 
   /** The school's Bud fee item: made on first use, renamed when the label changes. */
@@ -157,7 +103,7 @@ export class BudBundleService {
       data: {
         schoolId,
         name,
-        description: 'Bud, the study companion, per student per term. Paying it switches Bud on for the student.',
+        description: 'The Bud AI study plan, per student per term. Paying it switches Bud on for the student.',
         kind: 'MANDATORY',
         frequency: 'PER_TERM',
         clearanceRelevant: false,
@@ -227,39 +173,6 @@ export class BudBundleService {
     return n;
   }
 
-  /** SCHOOL mode: every active student has Bud until the running term ends (new joiners too). */
-  async syncSchool(schoolId: string, now = new Date()): Promise<number> {
-    const policy = await this.prisma.financePolicy.findUnique({ where: { schoolId }, select: { budBundleMode: true } });
-    if (policy?.budBundleMode !== 'SCHOOL') return 0;
-    const sub = await this.prisma.subscription.findUnique({ where: { schoolId }, select: { isActive: true, billingPhase: true } });
-    // A school locked for an unpaid bill loses school-wide Bud with everything else.
-    if (!sub?.isActive || sub.billingPhase === 'ADMIN_ACTION_REQUIRED') return 0;
-    const running = runningPeriod(await this.periods(schoolId), now);
-    if (!running) return 0;
-    const rows = await this.prisma.enrollment.findMany({ where: { schoolId, isActive: true, billingLocked: false }, select: { studentId: true }, distinct: ['studentId'] });
-    return this.activate(this.prisma, schoolId, rows.map((r) => r.studentId), running.end);
-  }
-
-  /**
-   * Leaving SCHOOL mode: Bud the school was billed for stays until the term ends; Bud it wasn't
-   * billed for yet (before count day) ends now. Lines families paid are never touched.
-   */
-  async endSchoolWide(schoolId: string, now = new Date()) {
-    const running = runningPeriod(await this.periods(schoolId), now);
-    if (running) {
-      const billed = await this.prisma.schoolTermBill.findFirst({
-        where: { schoolId, periodKey: running.periodKey, kind: 'TERM', status: { not: 'VOID' }, budAmount: { gt: 0 } },
-        select: { id: true },
-      });
-      if (billed) return;
-    }
-    const paidLines = await this.prisma.budLineCharge.findMany({ where: { schoolId, paidAt: { not: null }, periodKey: running?.periodKey ?? '' }, select: { studentId: true } });
-    await this.prisma.budSubscription.updateMany({
-      where: { schoolId, endDate: { gt: now }, plan: { forSchools: true }, studentId: { notIn: paidLines.map((p) => p.studentId) } },
-      data: { endDate: now, status: 'EXPIRED' },
-    });
-  }
-
   /** Students who left the school lose school Bud; called from the daily run. */
   async endLeavers(schoolId: string, now = new Date()) {
     await this.prisma.budSubscription.updateMany({
@@ -275,25 +188,15 @@ export class BudBundleService {
 
   // ── The term bill ──────────────────────────────────────────────────────────
 
-  /**
-   * What Bud adds to a term bill: SCHOOL mode bills the counted students at the Bud rate (part
-   * terms pro rata, like the plan); FEES mode bills the lines the school collected itself and
-   * hasn't passed on yet.
-   */
-  async forBill(schoolId: string, period: Pick<BillingPeriod, 'multiplier'>, students: number, fraction = 1): Promise<BudOnBill | null> {
-    const policy = await this.prisma.financePolicy.findUnique({ where: { schoolId }, select: { budBundleMode: true } });
-    let school: BudOnBill['school'] = null;
-    if (policy?.budBundleMode === 'SCHOOL' && students > 0) {
-      const rate = await this.rate(schoolId, period.multiplier);
-      if (rate) school = { students, rate, amount: round2(rate * students * fraction) };
-    }
+  /** What Bud adds to a term bill: the Bud lines the school collected itself and hasn't passed on yet. */
+  async forBill(schoolId: string): Promise<BudOnBill | null> {
     const owed = await this.prisma.budLineCharge.findMany({
       where: { schoolId, paidAt: { not: null }, owed: { gt: 0 }, billId: null },
       select: { id: true, owed: true },
     });
-    const collected = owed.length ? { lines: owed.length, amount: round2(owed.reduce((s, o) => s + Number(o.owed), 0)), ids: owed.map((o) => o.id) } : null;
-    const amount = round2((school?.amount ?? 0) + (collected?.amount ?? 0));
-    return amount > 0 ? { amount, school, collected } : null;
+    if (!owed.length) return null;
+    const amount = round2(owed.reduce((s, o) => s + Number(o.owed), 0));
+    return amount > 0 ? { amount, collected: { lines: owed.length, amount, ids: owed.map((o) => o.id) } } : null;
   }
 
   /** The collected lines a bill charged; a voided or waived bill hands them back. */
@@ -307,19 +210,33 @@ export class BudBundleService {
 
   // ── The fee-plan line ──────────────────────────────────────────────────────
 
-  /** What a fee-plan bill run adds: null unless FEES mode is on for this plan's term run. */
+  /** What a fee-plan bill run adds: null unless the plan includes the Bud AI plan. */
   async lineForRun(schoolId: string, pocketId: string | null, period: BillingPeriod | null, studentIds: string[]): Promise<BudLineForRun | null> {
     if (!pocketId || !period) return null;
-    const policy = await this.prisma.financePolicy.findUnique({ where: { schoolId }, select: { budBundleMode: true, budLinePocketId: true } });
-    if (policy?.budBundleMode !== 'FEES' || policy.budLinePocketId !== pocketId) return null;
+    const pocket = await this.prisma.feePocket.findFirst({ where: { id: pocketId, schoolId }, select: { includesBud: true } });
+    if (!pocket?.includesBud) return null;
     if (!(await this.canBuy(schoolId))) return null;
     const rate = await this.rate(schoolId, period.multiplier);
     if (rate == null) return null;
     const category = await this.ensureCategory(schoolId);
-    const have = studentIds.length
-      ? await this.prisma.budLineCharge.findMany({ where: { schoolId, periodKey: period.periodKey, studentId: { in: studentIds } }, select: { studentId: true } })
-      : [];
-    return { categoryId: category.id, label: category.name, periodKey: period.periodKey, amount: rate, until: period.end, alreadyHave: new Set(have.map((h) => h.studentId)) };
+    // Billed already this term, or covered all term by a plan the student bought themselves: no line.
+    const [have, own] = studentIds.length
+      ? await Promise.all([
+          this.prisma.budLineCharge.findMany({ where: { schoolId, periodKey: period.periodKey, studentId: { in: studentIds } }, select: { studentId: true } }),
+          this.prisma.budSubscription.findMany({
+            where: { studentId: { in: studentIds }, status: 'ACTIVE', endDate: { gte: period.end }, plan: { forSchools: false } },
+            select: { studentId: true },
+          }),
+        ])
+      : [[], []];
+    return {
+      categoryId: category.id,
+      label: category.name,
+      periodKey: period.periodKey,
+      amount: rate,
+      until: period.end,
+      alreadyHave: new Set([...have, ...own].map((h) => h.studentId)),
+    };
   }
 
   /**
@@ -361,6 +278,41 @@ export class BudBundleService {
     }
   }
 
+  /**
+   * A payment was reversed or refunded: Bud lines on these bills that are no longer fully paid
+   * switch Bud off again, unless the school's term bill already charged it for that line (then
+   * Schoolbud has been paid and Bud stays on). `onlineKobo` is what the payment had sent Schoolbud
+   * for Bud lines in the split, now refunded.
+   */
+  async onReversed(tx: Prisma.TransactionClient, schoolId: string, studentId: string, invoiceIds: string[], onlineKobo = 0) {
+    if (!invoiceIds.length) return;
+    const lines = await tx.invoiceLine.findMany({ where: { invoiceId: { in: invoiceIds }, isBudLine: true }, select: { id: true, amount: true, amountPaid: true } });
+    if (!lines.length) return;
+    const charges = await tx.budLineCharge.findMany({ where: { invoiceLineId: { in: lines.map((l) => l.id) } } });
+    const lineOf = new Map(lines.map((l) => [l.id, l]));
+    let online = onlineKobo;
+    let switchOff = false;
+    for (const c of charges) {
+      const back = Math.min(online, Math.round(Number(c.paidOnline) * 100));
+      online -= back;
+      const paidOnline = round2(Number(c.paidOnline) - back / 100);
+      const line = lineOf.get(c.invoiceLineId)!;
+      const stillPaid = Number(line.amountPaid) + 0.001 >= Number(line.amount);
+      if (stillPaid || !c.paidAt || c.billId) {
+        if (back) await tx.budLineCharge.update({ where: { id: c.id }, data: { paidOnline } });
+        continue;
+      }
+      await tx.budLineCharge.update({ where: { id: c.id }, data: { paidOnline, paidAt: null, owed: 0 } });
+      switchOff = true;
+    }
+    if (!switchOff) return;
+    const now = new Date();
+    await tx.budSubscription.updateMany({
+      where: { studentId, schoolId, endDate: { gt: now }, plan: { forSchools: true } },
+      data: { endDate: now, status: 'EXPIRED' },
+    });
+  }
+
   /** A voided bill gives its Bud line back, so a new bill this term can carry it. Paid lines stay. */
   async releaseForInvoice(tx: Prisma.TransactionClient, invoiceId: string) {
     const lines = await tx.invoiceLine.findMany({ where: { invoiceId, isBudLine: true }, select: { id: true } });
@@ -369,17 +321,143 @@ export class BudBundleService {
 
   // ── Daily ──────────────────────────────────────────────────────────────────
 
-  async runDaily(now = new Date()) {
-    const schools = await this.prisma.financePolicy.findMany({ where: { budBundleMode: 'SCHOOL' }, select: { schoolId: true } });
-    let on = 0;
-    for (const s of schools) {
-      try {
-        on += await this.syncSchool(s.schoolId, now);
-        await this.endLeavers(s.schoolId, now);
-      } catch (e) {
-        this.logger.error(`Bud school sync failed for ${s.schoolId}: ${(e as Error).message}`);
-      }
+  // ── Tracking ───────────────────────────────────────────────────────────────
+
+  /** Who has been billed the Bud AI plan in fees this term, who paid, and whether Bud is on. */
+  async studentList(schoolId: string, periodKey?: string) {
+    const [periods, keys] = await Promise.all([
+      this.periods(schoolId),
+      this.prisma.budLineCharge.findMany({ where: { schoolId }, select: { periodKey: true }, distinct: ['periodKey'] }),
+    ]);
+    const billed = periods.filter((p) => keys.some((k) => k.periodKey === p.periodKey)).sort((a, b) => b.start.getTime() - a.start.getTime());
+    const key = periodKey && billed.some((p) => p.periodKey === periodKey) ? periodKey : billed[0]?.periodKey;
+    const empty = { periods: billed.map((p) => ({ key: p.periodKey, label: p.label })), periodKey: key ?? null, totals: null, rows: [] as unknown[] };
+    if (!key) return empty;
+    const lines = await this.prisma.budLineCharge.findMany({ where: { schoolId, periodKey: key }, orderBy: { createdAt: 'asc' } });
+    const ids = lines.map((l) => l.studentId);
+    const now = new Date();
+    const [students, subs] = await Promise.all([
+      this.prisma.student.findMany({ where: { id: { in: ids } }, select: { id: true, firstName: true, lastName: true } }),
+      this.prisma.budSubscription.findMany({
+        where: { studentId: { in: ids } },
+        select: { studentId: true, status: true, endDate: true, aiCredits: true, aiCreditsUsed: true, schoolId: true },
+      }),
+    ]);
+    const nameOf = new Map(students.map((st) => [st.id, `${st.firstName} ${st.lastName}`.trim()]));
+    const subOf = new Map(subs.map((x) => [x.studentId, x]));
+    const rows = lines
+      .map((l) => {
+        const sub = subOf.get(l.studentId);
+        const on = !!sub && sub.status === 'ACTIVE' && !!sub.endDate && sub.endDate > now;
+        const online = Number(l.paidOnline);
+        const owed = Number(l.owed);
+        return {
+          studentId: l.studentId,
+          name: nameOf.get(l.studentId) ?? 'Student',
+          amount: Number(l.amount),
+          paid: !!l.paidAt,
+          paidAt: l.paidAt,
+          /** Where the money went: straight to Schoolbud online, or to the school (passed on in its term bill) */
+          paidTo: !l.paidAt ? null : online > 0 && owed > 0 ? 'BOTH' : online > 0 ? 'SCHOOLBUD' : 'SCHOOL',
+          passedOn: !!l.billId,
+          budOn: on,
+          usagePercent: on && sub!.aiCredits > 0 ? Math.min(100, Math.round((sub!.aiCreditsUsed / sub!.aiCredits) * 100)) : null,
+        };
+      })
+      .sort((a, b) => Number(a.paid) - Number(b.paid) || a.name.localeCompare(b.name));
+    const paid = lines.filter((l) => l.paidAt);
+    return {
+      ...empty,
+      periodKey: key,
+      totals: {
+        lines: lines.length,
+        paid: paid.length,
+        billedAmount: round2(lines.reduce((t, l) => t + Number(l.amount), 0)),
+        paidOnline: round2(paid.reduce((t, l) => t + Number(l.paidOnline), 0)),
+        /** Collected by the school: on its next term bill, or already passed on */
+        owedBySchool: round2(paid.filter((l) => !l.billId).reduce((t, l) => t + Number(l.owed), 0)),
+        passedOn: round2(paid.filter((l) => l.billId).reduce((t, l) => t + Number(l.owed), 0)),
+      },
+      rows,
+    };
+  }
+
+  /**
+   * Super admin: Bud money against what Bud cost us in AI, by month and by school. Revenue counts
+   * students' own payments and boosts, and fee-plan Bud lines once paid. Costs are approximate.
+   */
+  async report(months = 6, ngnPerUsd = 1550) {
+    const from = new Date();
+    from.setUTCDate(1);
+    from.setUTCHours(0, 0, 0, 0);
+    from.setUTCMonth(from.getUTCMonth() - (months - 1));
+    const [payments, lines, usage] = await Promise.all([
+      this.prisma.budPayment.findMany({ where: { status: 'SUCCESS', updatedAt: { gte: from } }, select: { amountKobo: true, updatedAt: true, metadata: true } }),
+      this.prisma.budLineCharge.findMany({ where: { paidAt: { gte: from } }, select: { schoolId: true, amount: true, paidAt: true } }),
+      this.prisma.budUsage.groupBy({ by: ['schoolId'], where: { createdAt: { gte: from } }, _sum: { costMicroUsd: true, budTokens: true }, _count: { _all: true } }),
+    ]);
+    const monthKey = (d: Date) => d.toISOString().slice(0, 7);
+    const byMonth = new Map<string, { month: string; students: number; boosts: number; fees: number; cost: number }>();
+    for (let i = 0; i < months; i++) {
+      const d = new Date(from);
+      d.setUTCMonth(from.getUTCMonth() + i);
+      byMonth.set(monthKey(d), { month: monthKey(d), students: 0, boosts: 0, fees: 0, cost: 0 });
     }
-    return on;
+    for (const p of payments) {
+      const m = byMonth.get(monthKey(p.updatedAt));
+      if (!m) continue;
+      if ((p.metadata as { kind?: string } | null)?.kind === 'BOOST') m.boosts += p.amountKobo / 100;
+      else m.students += p.amountKobo / 100;
+    }
+    for (const l of lines) {
+      const m = byMonth.get(monthKey(l.paidAt!));
+      if (m) m.fees += Number(l.amount);
+    }
+    // AI cost per month in one round trip.
+    const costRows = await this.prisma.$queryRaw<Array<{ month: string; cost: bigint }>>`
+      SELECT to_char(date_trunc('month', "createdAt"), 'YYYY-MM') AS month, SUM("costMicroUsd")::bigint AS cost
+      FROM "BudUsage" WHERE "createdAt" >= ${from} GROUP BY 1`;
+    for (const r of costRows) {
+      const m = byMonth.get(r.month);
+      if (m) m.cost = round2((Number(r.cost) / 1_000_000) * ngnPerUsd);
+    }
+    const monthsOut = [...byMonth.values()].map((m) => {
+      const revenue = round2(m.students + m.boosts + m.fees);
+      return { ...m, revenue, margin: revenue > 0 ? Math.round(((revenue - m.cost) / revenue) * 100) : null };
+    });
+    const feeBySchool = new Map<string, number>();
+    for (const l of lines) feeBySchool.set(l.schoolId, (feeBySchool.get(l.schoolId) ?? 0) + Number(l.amount));
+    const schoolIds = [...new Set([...feeBySchool.keys(), ...usage.map((u) => u.schoolId).filter((x): x is string => !!x)])];
+    const names = await this.prisma.school.findMany({ where: { id: { in: schoolIds } }, select: { id: true, name: true } });
+    const nameOf = new Map(names.map((n) => [n.id, n.name]));
+    const schools = schoolIds
+      .map((id) => {
+        const u = usage.find((x) => x.schoolId === id);
+        const cost = round2(((u?._sum.costMicroUsd ?? 0) / 1_000_000) * ngnPerUsd);
+        return { schoolId: id, name: nameOf.get(id) ?? 'School', feeRevenue: round2(feeBySchool.get(id) ?? 0), replies: u?._count._all ?? 0, cost };
+      })
+      .sort((a, b) => b.feeRevenue - a.feeRevenue || b.cost - a.cost)
+      .slice(0, 50);
+    const total = monthsOut.reduce((t, m) => ({ revenue: t.revenue + m.revenue, cost: t.cost + m.cost }), { revenue: 0, cost: 0 });
+    return {
+      from,
+      ngnPerUsd,
+      months: monthsOut,
+      schools,
+      total: { revenue: round2(total.revenue), cost: round2(total.cost), margin: total.revenue > 0 ? Math.round(((total.revenue - total.cost) / total.revenue) * 100) : null },
+    };
+  }
+
+  /** Students who left a school lose the Bud it sold them through fees. */
+  async runDaily(now = new Date()) {
+    const schools = await this.prisma.budSubscription.findMany({
+      where: { endDate: { gt: now }, schoolId: { not: null }, plan: { forSchools: true } },
+      select: { schoolId: true },
+      distinct: ['schoolId'],
+    });
+    for (const s of schools) {
+      await this.endLeavers(s.schoolId!, now).catch((e) => this.logger.error(`Bud leavers for ${s.schoolId} failed: ${(e as Error).message}`));
+    }
+    return schools.length;
   }
 }

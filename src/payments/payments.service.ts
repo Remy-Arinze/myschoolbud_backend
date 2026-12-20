@@ -866,6 +866,14 @@ export class PaymentsService {
       await this.events.emitAsync('paystack.school-fee', { event, data });
       return;
     }
+    // Refunds of school-fee payments: the bursary re-checks with Paystack and undoes the payment.
+    if (event.startsWith('refund.')) {
+      const ref = String(data?.transaction_reference ?? data?.transaction?.reference ?? data?.reference ?? '');
+      if (ref.startsWith('msb_fee_')) {
+        await this.events.emitAsync('paystack.school-fee', { event, data: { ...data, reference: ref } });
+        return;
+      }
+    }
 
     if (
       (event === 'charge.success' || event === 'charge.failed') &&
@@ -958,11 +966,21 @@ export class PaymentsService {
     if (!this.secretKey) throw new BadRequestException('Payment service is not configured');
     const plan = await this.prisma.budPlan.findUnique({ where: { id: options.planId } });
     if (!plan || !plan.isActive || plan.forSchools) throw new BadRequestException('Bud plan not found');
+    // The school already pays for this student's Bud: nothing to buy, so nothing to refund later.
+    const covered = await this.prisma.budSubscription.findFirst({
+      where: { studentId: options.studentId, status: 'ACTIVE', endDate: { gt: new Date() }, plan: { forSchools: true } },
+      select: { endDate: true },
+    });
+    if (covered) {
+      throw new BadRequestException(
+        `Your school already covers Bud for you until ${covered.endDate!.toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' })}.`,
+      );
+    }
     const reference = `agora_bud_${options.studentId.slice(-6)}_${Date.now()}`;
     const payload = {
       email: options.email,
       amount: plan.priceKobo,
-      plan: plan.paystackPlanCode || undefined,
+      // One-off payment per period: students' cards are never charged again automatically.
       reference,
       currency: 'NGN',
       callback_url:
@@ -997,6 +1015,45 @@ export class PaymentsService {
     return { authorizationUrl: data.data.authorization_url, reference };
   }
 
+  /**
+   * A Bud boost (pricing plan phase 6b): extra Bud usage, spent only once a daily, weekly or plan
+   * limit is reached, kept until the student's plan period ends. A one-off payment.
+   */
+  budBoost() {
+    const n = (k: string, d: number) => {
+      const v = Number(this.configService.get<string>(k));
+      return Number.isFinite(v) && v > 0 ? v : d;
+    };
+    return { priceKobo: n('BUD_BOOST_PRICE_KOBO', 100_000), tokens: n('BUD_BOOST_TOKENS', 1_200_000) };
+  }
+
+  async initializeBudBoost(options: { email: string; userId: string; studentId: string; callbackUrl?: string }) {
+    if (!this.secretKey) throw new BadRequestException('Payment service is not configured');
+    const sub = await this.prisma.budSubscription.findUnique({ where: { studentId: options.studentId }, select: { status: true, endDate: true } });
+    if (!sub || sub.status !== 'ACTIVE' || !sub.endDate || sub.endDate <= new Date()) {
+      throw new BadRequestException('A Bud boost adds to a paid Bud plan. Get a plan first.');
+    }
+    const boost = this.budBoost();
+    const reference = `agora_bud_boost_${options.studentId.slice(-6)}_${Date.now()}`;
+    const metadata = { product: 'BUD', kind: 'BOOST', userId: options.userId, studentId: options.studentId, tokens: boost.tokens };
+    const response = await fetch(`${this.baseUrl}/transaction/initialize`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.secretKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: options.email,
+        amount: boost.priceKobo,
+        reference,
+        currency: 'NGN',
+        callback_url: options.callbackUrl || `${this.configService.get('APP_URL')}/dashboard/student/bud/subscribe/callback`,
+        metadata,
+      }),
+    });
+    const data = await response.json();
+    if (!data.status) throw new BadRequestException(data.message || 'Failed to start the Bud boost payment');
+    await this.prisma.budPayment.create({ data: { userId: options.userId, reference, amountKobo: boost.priceKobo, status: 'PENDING', metadata } });
+    return { authorizationUrl: data.data.authorization_url, reference };
+  }
+
   async verifyBudReference(reference: string): Promise<{ success: boolean; data?: any }> {
     if (!this.secretKey) throw new BadRequestException('Payment service is not configured');
     const response = await fetch(`${this.baseUrl}/transaction/verify/${reference}`, {
@@ -1014,7 +1071,29 @@ export class PaymentsService {
       return;
     }
     if (payment.status === 'SUCCESS') return;
+    // Paid less than asked (a tampered checkout): never switch anything on.
+    if (paystackData?.amount != null && Number(paystackData.amount) < payment.amountKobo) {
+      this.logger.warn(`Bud payment ${reference} paid ${paystackData.amount} of ${payment.amountKobo} kobo`);
+      return;
+    }
     const meta = (payment.metadata || paystackData?.metadata || {}) as any;
+    if (meta.kind === 'BOOST') {
+      await this.prisma.$transaction(async (tx) => {
+        const claimed = await tx.budPayment.updateMany({ where: { id: payment.id, status: 'PENDING' }, data: { status: 'SUCCESS', paystackResponse: paystackData || {} } });
+        if (!claimed.count) return;
+        const sub = await tx.budSubscription.findUnique({ where: { studentId: meta.studentId }, select: { id: true, endDate: true, boostTokens: true, boostUntil: true } });
+        if (!sub) return;
+        const now = new Date();
+        const left = sub.boostUntil && sub.boostUntil > now ? sub.boostTokens : 0;
+        const until = sub.endDate && sub.endDate > now ? sub.endDate : new Date(now.getTime() + 30 * 86_400_000);
+        await tx.budSubscription.update({
+          where: { id: sub.id },
+          data: { boostTokens: left + Number(meta.tokens || this.budBoost().tokens), boostUntil: until },
+        });
+        await tx.budPayment.update({ where: { id: payment.id }, data: { subscriptionId: sub.id } });
+      });
+      return;
+    }
     const plan = await this.prisma.budPlan.findUnique({ where: { id: meta.planId } });
     if (!plan) return;
     const end = new Date();

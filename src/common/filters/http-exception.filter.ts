@@ -41,6 +41,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'An unexpected error occurred';
     let details: any = null;
+    /** A machine-readable reason a client can act on (e.g. BUD_LIMIT), when the exception sets one. */
+    let code: string | undefined;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -51,6 +53,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       } else if (typeof exceptionResponse === 'object' && exceptionResponse !== null) {
         const responseObj = exceptionResponse as any;
         message = responseObj.message || message;
+        if (typeof responseObj.code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(responseObj.code)) code = responseObj.code;
 
         // Handle validation errors
         if (Array.isArray(responseObj.message)) {
@@ -148,6 +151,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     response.status(status).json({
       success: false,
       message,
+      ...(code ? { code } : {}),
       error: details || (status >= 500 ? 'Internal Error' : 'Validation Error'),
       statusCode: status,
       timestamp: new Date().toISOString(),

@@ -1,3 +1,4 @@
+import { BudBundleService } from '../bud/bud-bundle.service';
 import { BursaryNotifierService } from './bursary-notifier.service';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
@@ -61,6 +62,7 @@ export class FeePocketsService {
     private readonly structures: FeeStructuresService,
     private readonly audit: FinanceAuditService,
     private readonly notifier: BursaryNotifierService,
+    private readonly budBundle: BudBundleService,
   ) {}
 
   // ------------------------------------------------------------------ queries
@@ -304,6 +306,7 @@ export class FeePocketsService {
         template: dto.template ?? null,
         recurrence: dto.recurrence,
         autoBill: dto.autoBill ?? dto.recurrence !== 'ONE_OFF',
+        includesBud: !!dto.includesBud,
         dueOffsetDays: dto.dueOffsetDays ?? 14,
         setup: setup as unknown as Prisma.InputJsonValue,
         createdById: userId,
@@ -553,6 +556,7 @@ export class FeePocketsService {
       recurrence: p.recurrence,
       status: p.status,
       autoBill: p.autoBill,
+      includesBud: p.includesBud,
       dueOffsetDays: p.dueOffsetDays,
       createdAt: p.createdAt,
       updatedAt: p.updatedAt,
@@ -562,6 +566,12 @@ export class FeePocketsService {
   /** Validate and normalise the setup: items resolved (created from names), targets and class rates checked. */
   async buildSetup(schoolId: string, dto: UpsertPocketDto): Promise<PocketSetup> {
     if (dto.recurrence === 'ONE_OFF' && !dto.dueDate) throw new BadRequestException('Set a due date for a one-off fee.');
+    if (dto.includesBud) {
+      if (dto.recurrence !== 'PER_TERM') throw new BadRequestException('The Bud AI plan goes on a fee plan billed every term.');
+      if (!(await this.budBundle.canBuy(schoolId))) {
+        throw new BadRequestException('Adding the Bud AI plan to fees comes with a Core or Pro plan. Choose one in Plan & billing first.');
+      }
+    }
     const lines = dto.lines.map((l) => ({ ...l }));
     await this.structures.resolveLineItems(schoolId, { lines });
     const catIds = [...new Set(lines.map((l) => l.categoryId!).filter(Boolean))];

@@ -7,6 +7,7 @@ import {
 import { BudSubscriptionStatus, StudySessionType } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { AiService } from '../ai/ai.service';
+import { BudUsageService } from './bud-usage.service';
 
 const RENAME_RE =
   /(?:call you|name you|rename you(?: to)?|your name is|i(?:'| a)?ll call you)\s+["']?([A-Za-z][A-Za-z0-9 _-]{1,30})/i;
@@ -16,6 +17,7 @@ export class BudService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ai: AiService,
+    private readonly usage: BudUsageService,
   ) {}
 
   async getOrCreateProfile(userId: string) {
@@ -34,7 +36,8 @@ export class BudService {
     const dueCards = await this.countDueCards(student.id);
     const todayPlan = await this.getOrBuildTodayPlan(student.id);
     const topics = await this.resolveTopicLabels(student.id, todayPlan?.stableKeys || []);
-    return { profile, subscription, dueCards, todayPlan, topics };
+    const usage = await this.usage.summary(student.id);
+    return { profile, subscription, dueCards, todayPlan, topics, usage };
   }
 
   async chat(userId: string, message: string) {
@@ -56,15 +59,16 @@ export class BudService {
       };
     }
     await this.assertCanStudy(student.id, { requirePaidChat: true });
-    await this.deductBudCredits(student.id, 1);
+    const { fromBoost } = await this.usage.check(student.id);
     const plan = await this.getOrBuildTodayPlan(student.id);
     const topics = await this.resolveTopicLabels(student.id, plan.stableKeys || []);
-    const reply = await this.ai.generateBudReply({
+    const { reply, usage, model } = await this.ai.generateBudReply({
       companionName: profile.companionName || 'Bud',
       message,
       topics: topics.length ? topics.map((topic) => topic.label) : plan.stableKeys,
       studentName: student.firstName,
     });
+    await this.usage.record(student.id, 'CHAT', usage, model, fromBoost);
     await this.recordSession(userId, StudySessionType.CHAT, plan.stableKeys, 30);
     return { type: 'chat', companionName: profile.companionName, reply };
   }
@@ -140,12 +144,9 @@ export class BudService {
     const student = await this.requireStudent(userId);
     await this.assertCanStudy(student.id, { requirePaidChat: false });
     const paid = await this.prisma.budSubscription.findUnique({ where: { studentId: student.id } });
-    if (
-      paid &&
-      (paid.status === BudSubscriptionStatus.ACTIVE || paid.status === BudSubscriptionStatus.TRIAL)
-    ) {
-      await this.deductBudCredits(student.id, 1);
-    }
+    const metered =
+      !!paid && (paid.status === BudSubscriptionStatus.ACTIVE || paid.status === BudSubscriptionStatus.TRIAL);
+    const { fromBoost } = metered ? await this.usage.check(student.id) : { fromBoost: false };
     const week = await this.prisma.schemeOfWorkWeek.findUnique({
       where: { id: weekId },
       include: { topics: true, schemeOfWork: true },
@@ -155,12 +156,13 @@ export class BudService {
       ? week.studentFriendlyOutcomes
       : week.learningOutcomes;
     const topic = `${week.topic}. Outcomes: ${outcomes.join('; ')}`;
-    const { data } = await this.ai.generateFlashcards({
+    const { data, usage } = await this.ai.generateFlashcards({
       topic,
       subject: 'Scheme of work',
       gradeLevel: 'student',
       count: 12,
     });
+    if (metered) await this.usage.record(student.id, 'DECK', usage, usage?.model ?? 'unknown', fromBoost);
     const raw: any = data;
     const cards = Array.isArray(raw) ? raw : raw?.cards || raw?.flashcards || [];
     const deck = await this.prisma.studyDeck.create({
@@ -196,19 +198,6 @@ export class BudService {
     });
   }
 
-  async deductBudCredits(studentId: string, credits: number) {
-    const sub = await this.prisma.budSubscription.findUnique({ where: { studentId } });
-    if (!sub || (sub.status !== BudSubscriptionStatus.ACTIVE && sub.status !== BudSubscriptionStatus.TRIAL)) {
-      throw new ForbiddenException('Bud subscription required');
-    }
-    if (sub.aiCredits >= 0 && sub.aiCreditsUsed + credits > sub.aiCredits) {
-      throw new ForbiddenException('Bud credits exhausted');
-    }
-    return this.prisma.budSubscription.update({
-      where: { id: sub.id },
-      data: { aiCreditsUsed: { increment: credits } },
-    });
-  }
 
   private fsrs(prev: { stability: number; difficulty: number; reps: number; lapses: number } | undefined, rating: number) {
     const reps = (prev?.reps || 0) + 1;

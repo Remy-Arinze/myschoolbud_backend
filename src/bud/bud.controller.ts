@@ -74,8 +74,15 @@ export class BudController {
   @Get('plans')
   async plans() {
     // The school bundle is bought by schools, never by a student
-    const data = await this.prisma.budPlan.findMany({ where: { isActive: true, forSchools: false, customSchoolId: null }, orderBy: { priceKobo: 'asc' } });
-    return ResponseDto.ok(data);
+    const since = new Date(Date.now() - 30 * 86_400_000);
+    const [data, typical] = await Promise.all([
+      this.prisma.budPlan.findMany({ where: { isActive: true, forSchools: false, customSchoolId: null }, orderBy: { priceKobo: 'asc' } }),
+      this.prisma.budUsage.aggregate({ where: { kind: 'CHAT', createdAt: { gte: since } }, _avg: { budTokens: true }, _count: { _all: true } }),
+    ]);
+    // "About N replies" from what replies really used lately; a cautious estimate until there's enough to go on.
+    const perReply = typical._count._all >= 50 && typical._avg.budTokens ? typical._avg.budTokens : 3700;
+    const about = (tokens: number | null) => (tokens && tokens > 0 ? Math.max(10, Math.round(tokens / perReply / 10) * 10) : null);
+    return ResponseDto.ok(data.map((p) => ({ ...p, approxReplies: p.aiCredits < 0 ? null : about(p.aiCredits), approxWeeklyReplies: about(p.weeklyTokens) })));
   }
 
   @Post('subscribe')
@@ -104,6 +111,28 @@ export class BudController {
       callbackUrl: body.callbackUrl,
     });
     return ResponseDto.ok(result);
+  }
+
+  /** Price and size of a Bud boost, for the plans page. */
+  @Get('boost')
+  async boostInfo() {
+    const b = this.payments.budBoost();
+    return ResponseDto.ok({ price: b.priceKobo / 100 });
+  }
+
+  @Post('boost')
+  async boost(@CurrentUser() user: UserWithContext, @Body() body: { callbackUrl?: string }) {
+    const student = await this.prisma.student.findUnique({
+      where: { userId: user.id },
+      include: { guardians: { include: { parent: true } } },
+    });
+    if (!student) throw new Error('Student not found');
+    const email =
+      user.email ||
+      student.guardians.find((g) => g.isPrimary)?.parent?.email ||
+      student.guardians.find((g) => g.parent?.email)?.parent?.email;
+    if (!email) throw new Error('A student or guardian email is required for Paystack');
+    return ResponseDto.ok(await this.payments.initializeBudBoost({ email, userId: user.id, studentId: student.id, callbackUrl: body.callbackUrl }));
   }
 
   @Get('payments/verify/:reference')

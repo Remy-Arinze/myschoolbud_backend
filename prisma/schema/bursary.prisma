@@ -143,6 +143,8 @@ model FeePocket {
   status        FeePocketStatus @default(ACTIVE)
   /// Bill each new term/session automatically, and bill students who enrol late.
   autoBill      Boolean         @default(true)
+  /// Per-term plans: each bill also carries the Bud AI plan line (paid to Schoolbud).
+  includesBud   Boolean         @default(false)
   /// Recurring pockets: due this many days after the term/session starts.
   dueOffsetDays Int             @default(14)
   /// { targets: [{scope, scopeId}], lines: [{categoryId, amount, isOptional, rates?: {classLevelId: amount}}], dueDate? }
@@ -369,42 +371,42 @@ model InvoiceAdjustment {
 }
 
 model Payment {
-  id               String           @id @default(cuid())
-  schoolId         String
-  studentId        String
+  id                 String           @id @default(cuid())
+  schoolId           String
+  studentId          String
   /// Amount credited to the student's account at the school (excludes Schoolbud's processing fee).
-  amount           Decimal          @db.Decimal(14, 2)
-  channel          PaymentChannel
-  status           PaymentStatus    @default(PENDING)
-  collectedBy      PaymentCollector @default(EXTERNAL)
+  amount             Decimal          @db.Decimal(14, 2)
+  channel            PaymentChannel
+  status             PaymentStatus    @default(PENDING)
+  collectedBy        PaymentCollector @default(EXTERNAL)
   /// Online payments only: what the payer was charged, Schoolbud's fee, the provider's fee, and what the school nets.
-  grossAmount      Decimal?         @db.Decimal(14, 2)
-  platformFee      Decimal          @default(0) @db.Decimal(14, 2)
-  providerFee      Decimal          @default(0) @db.Decimal(14, 2)
-  schoolNet        Decimal?         @db.Decimal(14, 2)
+  grossAmount        Decimal?         @db.Decimal(14, 2)
+  platformFee        Decimal          @default(0) @db.Decimal(14, 2)
+  providerFee        Decimal          @default(0) @db.Decimal(14, 2)
+  schoolNet          Decimal?         @db.Decimal(14, 2)
   /// Online only: the part of `amount` paying Schoolbud's share of the Schoolbud line, sent to Schoolbud in the split
-  schoolbudShare   Decimal          @default(0) @db.Decimal(14, 2)
+  schoolbudShare     Decimal          @default(0) @db.Decimal(14, 2)
   /// Of that share, the part for students who joined after the school's count (not on its term bill)
-  schoolbudLateShare Decimal        @default(0) @db.Decimal(14, 2)
+  schoolbudLateShare Decimal          @default(0) @db.Decimal(14, 2)
   /// Online: the Bud line part of this payment, sent to Schoolbud in the Paystack split
-  budShare         Decimal          @default(0) @db.Decimal(14, 2)
-  providerRef      String? // Paystack reference, Remita RRR, bank/teller reference
-  payerName        String?
-  narration        String?
-  proofUrl         String?
-  paidAt           DateTime
-  recordedById     String? // userId
-  recordedByRole   String? // SCHOOL_ADMIN | STUDENT | SYSTEM
-  confirmedById    String?
-  confirmedAt      DateTime?
+  budShare           Decimal          @default(0) @db.Decimal(14, 2)
+  providerRef        String? // Paystack reference, Remita RRR, bank/teller reference
+  payerName          String?
+  narration          String?
+  proofUrl           String?
+  paidAt             DateTime
+  recordedById       String? // userId
+  recordedByRole     String? // SCHOOL_ADMIN | STUDENT | SYSTEM
+  confirmedById      String?
+  confirmedAt        DateTime?
   /// Two-person check: who did the first check (the payment stays PENDING until someone else confirms)
-  firstCheckedById String?
-  firstCheckedAt   DateTime?
-  rejectionReason  String?
-  reversedAt       DateTime?
-  reversalReason   String?
-  createdAt        DateTime         @default(now())
-  updatedAt        DateTime         @updatedAt
+  firstCheckedById   String?
+  firstCheckedAt     DateTime?
+  rejectionReason    String?
+  reversedAt         DateTime?
+  reversalReason     String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
 
   school      School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   student     Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)

@@ -26,7 +26,11 @@ model BudPlan {
   name             String
   interval         BudPlanInterval
   priceKobo        Int             @default(0)
+  /// Bud tokens for the plan period (input + 4× output tokens); -1 = unlimited
   aiCredits        Int             @default(0) // -1 = unlimited
+  /// Bud tokens a day (Lagos midnight) and a week (Monday); null = no limit
+  dailyTokens      Int?
+  weeklyTokens     Int?
   dailyCardLimit   Int? // null = unlimited
   chatEnabled      Boolean         @default(true)
   paystackPlanCode String?
@@ -71,6 +75,9 @@ model BudSubscription {
   endDate            DateTime?
   aiCredits          Int                   @default(0)
   aiCreditsUsed      Int                   @default(0)
+  /// Bought Bud boost tokens left, spent only once a limit is reached, until boostUntil
+  boostTokens        Int                   @default(0)
+  boostUntil         DateTime?
   paystackCustomerId String?
   paystackCode       String?
   isRecurring        Boolean               @default(false)
@@ -189,4 +196,28 @@ model DailyReviewPlan {
   @@unique([studentId, date])
   @@index([studentId])
   @@index([date])
+}
+
+/// One Bud AI call: what it used and roughly what it cost us (pricing plan phase 6b).
+model BudUsage {
+  id             String   @id @default(cuid())
+  studentId      String
+  subscriptionId String?
+  schoolId       String?
+  /// CHAT | DECK
+  kind           String
+  model          String
+  inputTokens    Int
+  outputTokens   Int
+  /// inputTokens + 4 × outputTokens
+  budTokens      Int
+  /// Approximate model cost in millionths of a US dollar
+  costMicroUsd   Int
+  /// Spent from a boost after a limit was reached; not counted toward the limits
+  fromBoost      Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  @@index([studentId, createdAt])
+  @@index([schoolId, createdAt])
+  @@index([createdAt])
 }

@@ -264,40 +264,61 @@ export class BursaryPaymentsService {
 
   /** Undo a confirmed payment (wrong student, bounced transfer…). Voids its receipt; history is kept. */
   async reverse(schoolId: string, userId: string, paymentId: string, reason: string) {
-    const p = await this.prisma.payment.findFirst({
-      where: { id: paymentId, schoolId },
-      include: { allocations: { select: { invoiceId: true } }, receipt: true },
-    });
+    const p = await this.prisma.payment.findFirst({ where: { id: paymentId, schoolId }, select: { status: true, collectedBy: true } });
     if (!p) throw new NotFoundException('Payment not found');
     if (p.status !== 'CONFIRMED') throw new ConflictException('Only confirmed offline payments can be reversed here.');
     if (p.collectedBy === 'SCHOOLBUD') throw new ConflictException('Online payments are refunded through Paystack, not reversed.');
-
-    await this.prisma.$transaction(async (tx) => {
-      await tx.payment.update({
-        where: { id: paymentId },
-        data: { status: 'REVERSED', reversedAt: new Date(), reversalReason: reason },
-      });
-      if (p.receipt && !p.receipt.voidedAt) {
-        await tx.receipt.update({ where: { id: p.receipt.id }, data: { voidedAt: new Date(), voidReason: reason } });
-      }
-      await this.ledger.write(tx, {
-        schoolId,
-        studentId: p.studentId,
-        entryType: 'PAYMENT_REVERSAL',
-        refId: p.id,
-        description: `Payment reversed${p.receipt ? ` (${p.receipt.number})` : ''}: ${reason}`,
-        debit: p.amount,
-      });
-      for (const invoiceId of new Set(p.allocations.map((a) => a.invoiceId))) {
-        await this.ledger.recomputeInvoice(tx, invoiceId);
-      }
-      await this.audit.log(
-        { schoolId, actorUserId: userId, action: 'PAYMENT_REVERSED', entityType: 'Payment', entityId: p.id, after: { reason } },
-        tx,
-      );
-    });
+    await this.prisma.$transaction((tx) => this.reverseInTx(tx, schoolId, userId, paymentId, reason));
     void this.notifier.paymentReversed(schoolId, paymentId, reason);
     return this.get(schoolId, paymentId);
+  }
+
+  /**
+   * An online payment Paystack refunded in full: undone like a reversal, and what it sent
+   * Schoolbud through the split (the Schoolbud line credit, the Bud line) is taken back.
+   * Returns false when there is nothing to undo (not confirmed, or already reversed).
+   */
+  async reverseRefunded(schoolId: string, paymentId: string, reason: string): Promise<boolean> {
+    const done = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.payment.count({ where: { id: paymentId, schoolId, collectedBy: 'SCHOOLBUD', status: { in: ['CONFIRMED', 'SETTLED'] } } });
+      if (!claimed) return false;
+      await this.reverseInTx(tx, schoolId, null, paymentId, reason);
+      return true;
+    });
+    if (done) void this.notifier.paymentReversed(schoolId, paymentId, reason);
+    return done;
+  }
+
+  private async reverseInTx(tx: Prisma.TransactionClient, schoolId: string, userId: string | null, paymentId: string, reason: string) {
+    const p = await tx.payment.findUniqueOrThrow({
+      where: { id: paymentId },
+      include: { allocations: { select: { invoiceId: true } }, receipt: true },
+    });
+    await tx.payment.update({
+      where: { id: paymentId },
+      data: { status: 'REVERSED', reversedAt: new Date(), reversalReason: reason },
+    });
+    if (p.receipt && !p.receipt.voidedAt) {
+      await tx.receipt.update({ where: { id: p.receipt.id }, data: { voidedAt: new Date(), voidReason: reason } });
+    }
+    await this.ledger.write(tx, {
+      schoolId,
+      studentId: p.studentId,
+      entryType: 'PAYMENT_REVERSAL',
+      refId: p.id,
+      description: `Payment reversed${p.receipt ? ` (${p.receipt.number})` : ''}: ${reason}`,
+      debit: p.amount,
+    });
+    const invoiceIds = [...new Set(p.allocations.map((a) => a.invoiceId))];
+    for (const invoiceId of invoiceIds) await this.ledger.recomputeInvoice(tx, invoiceId);
+    // What the payment sent Schoolbud online no longer comes off the school's term bill.
+    await tx.schoolbudLineCredit.updateMany({ where: { paymentId, reversedAt: null }, data: { reversedAt: new Date() } });
+    // A Bud line no longer fully paid switches Bud off (unless the school already paid us for it).
+    await this.budBundle.onReversed(tx, schoolId, p.studentId, invoiceIds, toKobo(p.budShare));
+    await this.audit.log(
+      { schoolId, actorUserId: userId, action: 'PAYMENT_REVERSED', entityType: 'Payment', entityId: p.id, after: { reason } },
+      tx,
+    );
   }
 
   // ------------------------------------------------------------------ student actions

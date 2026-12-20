@@ -179,6 +179,7 @@ export class FeePricesService {
         template: dto.template ?? pocket.template,
         recurrence: dto.recurrence,
         autoBill: dto.autoBill ?? pocket.autoBill,
+        includesBud: dto.recurrence === 'PER_TERM' ? (dto.includesBud ?? pocket.includesBud) : false,
         dueOffsetDays: dto.dueOffsetDays ?? pocket.dueOffsetDays,
       },
     });
@@ -416,6 +417,7 @@ export class FeePricesService {
         template: p.template ?? undefined,
         recurrence: p.recurrence,
         autoBill: p.autoBill,
+        includesBud: p.includesBud,
         dueOffsetDays: p.dueOffsetDays,
         dueDate: setup.dueDate ?? undefined,
         targets: setup.targets as UpsertPocketDto['targets'],

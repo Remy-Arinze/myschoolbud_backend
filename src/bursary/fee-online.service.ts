@@ -819,10 +819,61 @@ export class FeeOnlineService {
           where: { providerRef: payload.data.reference, collectedBy: 'SCHOOLBUD', status: 'PENDING' },
           data: { status: 'REJECTED', rejectionReason: payload.data.gateway_response || 'Payment failed' },
         });
+      } else if (payload.event === 'refund.processed') {
+        await this.onRefunded(payload.data.reference);
       }
     } catch (e) {
       this.logger.error(`School-fee webhook ${payload.event} ${payload.data?.reference} failed: ${(e as Error).message}`);
       throw e; // let Paystack retry
+    }
+  }
+
+  /**
+   * Paystack refunded a school-fee payment. Never trusts the webhook alone: asks Paystack for the
+   * transaction's processed refunds. Refunded in full (at least what went toward fees): the payment
+   * is undone in the app, with the Schoolbud and Bud line money taken back. A partial refund is
+   * only recorded for the bursar to settle by hand, since which fee it came off isn't known.
+   */
+  async onRefunded(reference: string) {
+    const p = await this.prisma.payment.findFirst({ where: { providerRef: reference, collectedBy: 'SCHOOLBUD' } });
+    if (!p) {
+      this.logger.warn(`Paystack refund for ${reference}: no school-fee payment`);
+      return;
+    }
+    if (p.status === 'REVERSED') return;
+    const refunds = await this.call<Array<{ amount: number; status: string; currency?: string }>>('GET', `/refund?transaction=${encodeURIComponent(reference)}`).catch((e) => {
+      this.logger.error(`Paystack refund check for ${reference} failed: ${(e as Error).message}`);
+      return null;
+    });
+    if (!refunds) throw new Error('Could not confirm the refund with Paystack'); // Paystack retries the webhook
+    let refundedKobo = (Array.isArray(refunds) ? refunds : [])
+      .filter((r) => r.status === 'processed')
+      .reduce((t, r) => t + Number(r.amount || 0), 0);
+    if (refundedKobo <= 0) {
+      // Second opinion: a fully refunded transaction reads as "reversed" on verify.
+      const tx = await this.call<PaystackTx>('GET', `/transaction/verify/${encodeURIComponent(reference)}`).catch(() => null);
+      if (tx?.status === 'reversed') refundedKobo = Number(tx.amount || 0);
+    }
+    if (refundedKobo <= 0) {
+      this.logger.warn(`Paystack refund for ${reference}: Paystack shows no processed refund yet`);
+      return;
+    }
+    const towardFeesKobo = Math.round(Number(p.amount) * 100);
+    if (refundedKobo + 1 < towardFeesKobo) {
+      await this.audit.log({
+        schoolId: p.schoolId,
+        actorUserId: null,
+        action: 'ONLINE_PAYMENT_PART_REFUNDED',
+        entityType: 'Payment',
+        entityId: p.id,
+        after: { reference, refunded: refundedKobo / 100, amount: Number(p.amount) },
+      });
+      this.logger.warn(`Paystack ${reference}: part refund of ${refundedKobo / 100} on ${Number(p.amount)}; left for the bursar`);
+      return;
+    }
+    const undone = await this.payments.reverseRefunded(p.schoolId, p.id, `Refunded through Paystack (₦${(refundedKobo / 100).toLocaleString('en-NG')})`);
+    if (undone) {
+      await this.audit.log({ schoolId: p.schoolId, actorUserId: null, action: 'ONLINE_PAYMENT_REFUNDED', entityType: 'Payment', entityId: p.id, after: { reference, refunded: refundedKobo / 100 } });
     }
   }
 

@@ -316,11 +316,11 @@ export class TermBillingService {
       money = billMoney({ termTotal: q.quote.total, multiplier, fraction, cap: o.cap });
       if (o.cap != null) breakdown.cap = o.cap;
     }
-    // Bud for the school's students (phase 6): a whole-year payment doesn't cover it, so it is
-    // billed every term, with Bud lines the school collected itself since the last bill.
+    // Bud lines the school collected itself (cash, transfer) since the last bill are passed on to
+    // Schoolbud here; a whole-year payment doesn't cover them.
     let bud: BudOnBill | null = null;
     if (kind === TermBillKind.TERM && period) {
-      bud = await this.budBundle.forBill(sub.schoolId, period, count.total, fraction).catch((e) => {
+      bud = await this.budBundle.forBill(sub.schoolId).catch((e) => {
         this.logger.error(`Bud on the bill for ${sub.schoolId} failed: ${(e as Error).message}`);
         return null;
       });
@@ -332,7 +332,6 @@ export class TermBillingService {
         };
         breakdown.bud = {
           amount: bud.amount,
-          school: bud.school,
           collected: bud.collected ? { lines: bud.collected.lines, amount: bud.collected.amount } : null,
         };
         if (status === 'COVERED') status = 'OPEN';
@@ -804,7 +803,7 @@ export class TermBillingService {
     const open = await this.prisma.schoolTermBill.findMany({ where: { schoolId, status: 'OPEN' }, select: { id: true } });
     await this.prisma.schoolTermBill.updateMany({ where: { schoolId, status: 'OPEN' }, data: { status: 'VOID', note } });
     for (const b of open) await this.budBundle.releaseCollected(b.id);
-    await this.prisma.financePolicy.updateMany({ where: { schoolId, budBundleMode: { not: 'OFF' } }, data: { budBundleMode: 'OFF' } });
+    await this.prisma.feePocket.updateMany({ where: { schoolId, includesBud: true }, data: { includesBud: false } });
     await this.prisma.subscription.updateMany({
       where: { schoolId },
       data: { billingModel: 'FLAT_PERIOD', pendingTier: null, termBillingSince: null },
@@ -932,7 +931,7 @@ export class TermBillingService {
 
     const r = await this.remindAndCharge(now);
     Object.assign(result, r);
-    await this.budBundle.runDaily(now).catch((e) => this.logger.error(`Bud school sync failed: ${(e as Error).message}`));
+    await this.budBundle.runDaily(now).catch((e) => this.logger.error(`Bud daily run failed: ${(e as Error).message}`));
     if (Object.values(result).some(Boolean)) this.logger.log(`Term billing: ${JSON.stringify(result)}`);
     return result;
   }

@@ -29,7 +29,7 @@ export class AiContentGeneratorsService {
     message: string;
     topics: string[];
     studentName?: string;
-  }): Promise<string> {
+  }): Promise<{ reply: string; usage: { prompt_tokens?: number; completion_tokens?: number } | null; model: string }> {
     this.llm.ensureConfigured();
     const openai = this.llm.getOpenai();
     const model = this.llm.getModel();
@@ -51,7 +51,11 @@ export class AiContentGeneratorsService {
       temperature: 0.7,
       max_tokens: 400,
     });
-    return response.choices[0]?.message?.content?.trim() || 'Want to try a flashcard on that?';
+    return {
+      reply: response.choices[0]?.message?.content?.trim() || 'Want to try a flashcard on that?',
+      usage: response.usage ?? null,
+      model,
+    };
   }
 
   async generateFlashcards(options: GenerateFlashcardsOptions): Promise<{ data: Flashcard[]; usage: any }> {

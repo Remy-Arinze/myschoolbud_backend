@@ -109,6 +109,8 @@ export class UpsertPocketDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(40) template?: string;
   @ApiProperty({ enum: FeeRecurrence }) @IsEnum(FeeRecurrence) recurrence: FeeRecurrence;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() autoBill?: boolean;
+  /** Per-term plans: add the Bud AI plan line to every bill. */
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() includesBud?: boolean;
   @ApiPropertyOptional() @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(180) dueOffsetDays?: number;
   /** One-off pockets: the due date. */
   @ApiPropertyOptional() @IsOptional() @IsDateString() dueDate?: string;
@@ -260,7 +262,7 @@ export class UpdateBursarySettingsDto {
   transferClearanceMode?: TransferClearanceMode;
   @ApiPropertyOptional({ enum: PlatformFeeBearer }) @IsOptional() @IsEnum(PlatformFeeBearer) platformFeeBearer?: PlatformFeeBearer;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(300) receiptFooter?: string;
-  @ApiPropertyOptional({ type: [String] }) @IsOptional() @IsArray() @IsString({ each: true }) paymentMethods?: string[];
+  @ApiPropertyOptional({ type: [String] }) @IsOptional() @IsArray() @ArrayMinSize(1, { message: 'Keep at least one way to pay' }) @IsIn(['PAYSTACK', 'BANK_TRANSFER', 'CASH', 'POS', 'REMITA', 'OTHER'], { each: true, message: 'Payment methods must be chosen from the list' }) paymentMethods?: string[];
   @ApiPropertyOptional() @IsOptional() @IsBoolean() remindersEnabled?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() emailFeeNotices?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() emailGuardians?: boolean;
@@ -386,10 +388,3 @@ export class UpdateSchoolbudLineDto {
 
 // ---------- Bud for the whole school ----------
 
-export class UpdateBudBundleDto {
-  /** OFF | SCHOOL (on the school's term bill) | FEES (a Bud line in one fee plan) */
-  @ApiPropertyOptional({ enum: ['OFF', 'SCHOOL', 'FEES'] }) @IsOptional() @IsIn(['OFF', 'SCHOOL', 'FEES']) mode?: 'OFF' | 'SCHOOL' | 'FEES';
-  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(60) label?: string;
-  /** null clears it */
-  @ApiPropertyOptional({ nullable: true }) @IsOptional() @ValidateIf((_, v) => v !== null) @IsString() pocketId?: string | null;
-}

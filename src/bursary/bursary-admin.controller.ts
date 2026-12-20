@@ -54,7 +54,6 @@ import {
   RecordPaymentDto,
   UpdateBursarySettingsDto,
   UpdateSchoolbudLineDto,
-  UpdateBudBundleDto,
   UpdateFeeItemDto,
   UpsertFeeStructureDto,
 } from './dto/bursary.dto';
@@ -616,7 +615,7 @@ export class BursaryAdminController {
     return ResponseDto.ok(await this.schoolbudLine.update(schoolIdFrom(req), userIdFrom(req), dto), 'Schoolbud line saved');
   }
 
-  // ---------- Bud for the whole school (the school pays, or families pay through a fee plan)
+  // ---------- Bud AI plan in fees: price and who has it (switched on per fee plan)
 
   @Get('bud-bundle')
   @RequirePermission(R, PermissionType.READ)
@@ -624,10 +623,10 @@ export class BursaryAdminController {
     return ResponseDto.ok(await this.budBundle.settings(schoolIdFrom(req)), 'Bud for your school');
   }
 
-  @Patch('bud-bundle')
-  @RequirePermission(R, PermissionType.ADMIN)
-  async updateBudBundle(@Request() req: Req, @Body() dto: UpdateBudBundleDto) {
-    return ResponseDto.ok(await this.budBundle.update(schoolIdFrom(req), userIdFrom(req), dto), 'Bud for your school saved');
+  @Get('bud-students')
+  @RequirePermission(R, PermissionType.READ)
+  async budStudents(@Request() req: Req, @Query('periodKey') periodKey?: string) {
+    return ResponseDto.ok(await this.budBundle.studentList(schoolIdFrom(req), periodKey), 'Bud AI plan in fees');
   }
 
   private async isPrincipal(userId: string, schoolId: string) {
