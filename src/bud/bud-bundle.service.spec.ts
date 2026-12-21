@@ -57,3 +57,36 @@ describe('BudBundleService.onReversed', () => {
     expect(subUpdates).toHaveLength(0);
   });
 });
+
+describe('BudBundleService.forBill', () => {
+  const make = (linked: Array<{ billId: string }>, voided: string[], owed: Array<{ id: string; owed: number }>) => {
+    const prisma = {
+      budLineCharge: {
+        findMany: jest.fn((args: any) => Promise.resolve(args.distinct ? linked : owed)),
+        updateMany: jest.fn().mockResolvedValue({ count: owed.length }),
+      },
+      schoolTermBill: { findMany: jest.fn().mockResolvedValue(voided.map((id) => ({ id }))) },
+    };
+    return { svc: new BudBundleService(prisma as any), prisma };
+  };
+
+  it('takes collected lines that are unbilled or on a voided bill, never on a live one', async () => {
+    const { svc, prisma } = make([{ billId: 'void1' }, { billId: 'live1' }], ['void1'], [{ id: 'c1', owed: 2900 }, { id: 'c2', owed: 2900 }]);
+    const res = await svc.forBill('s1');
+    expect(res?.amount).toBe(5800);
+    const where = prisma.budLineCharge.findMany.mock.calls.at(-1)![0].where;
+    expect(where.OR).toEqual([{ billId: null }, { billId: { in: ['void1'] } }]);
+  });
+
+  it('only unbilled lines when no bill was voided', async () => {
+    const { svc, prisma } = make([{ billId: 'live1' }], [], []);
+    expect(await svc.forBill('s1')).toBeNull();
+    expect(prisma.budLineCharge.findMany.mock.calls.at(-1)![0].where.billId).toBeNull();
+  });
+
+  it('moves lines from a voided bill onto the new bill', async () => {
+    const { svc, prisma } = make([{ billId: 'void1' }], ['void1'], [{ id: 'c1', owed: 2900 }]);
+    await svc.markCollectedBilled(['c1'], 'new1');
+    expect(prisma.budLineCharge.updateMany).toHaveBeenCalledWith({ where: { id: { in: ['c1'] }, OR: [{ billId: null }, { billId: { in: ['void1'] } }] }, data: { billId: 'new1' } });
+  });
+});

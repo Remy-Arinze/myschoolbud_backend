@@ -874,9 +874,8 @@ export class TermBillingService {
 
   /** Moving to Free (or a monthly plan) ends term billing; unpaid bills no longer count. */
   async endTermBilling(schoolId: string, note: string) {
-    const open = await this.prisma.schoolTermBill.findMany({ where: { schoolId, status: 'OPEN' }, select: { id: true } });
+    // Bud lines on these bills stay linked: a late payment can restore the bill, and the next bill takes them over otherwise
     await this.prisma.schoolTermBill.updateMany({ where: { schoolId, status: 'OPEN' }, data: { status: 'VOID', note } });
-    for (const b of open) await this.budBundle.releaseCollected(b.id);
     await this.prisma.feePocket.updateMany({ where: { schoolId, includesBud: true }, data: { includesBud: false } });
     await this.prisma.subscription.updateMany({
       where: { schoolId },

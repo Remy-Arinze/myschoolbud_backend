@@ -190,8 +190,9 @@ export class BudBundleService {
 
   /** What Bud adds to a term bill: the Bud lines the school collected itself and hasn't passed on yet. */
   async forBill(schoolId: string): Promise<BudOnBill | null> {
+    const free = await this.unbilledWhere(schoolId);
     const owed = await this.prisma.budLineCharge.findMany({
-      where: { schoolId, paidAt: { not: null }, owed: { gt: 0 }, billId: null },
+      where: { schoolId, paidAt: { not: null }, owed: { gt: 0 }, ...free },
       select: { id: true, owed: true },
     });
     if (!owed.length) return null;
@@ -199,9 +200,27 @@ export class BudBundleService {
     return amount > 0 ? { amount, collected: { lines: owed.length, amount, ids: owed.map((o) => o.id) } } : null;
   }
 
-  /** The collected lines a bill charged; a voided or waived bill hands them back. */
+  /** The collected lines a bill charged. */
   async markCollectedBilled(ids: string[], billId: string) {
-    if (ids.length) await this.prisma.budLineCharge.updateMany({ where: { id: { in: ids }, billId: null }, data: { billId } });
+    if (ids.length) await this.prisma.budLineCharge.updateMany({ where: { id: { in: ids }, ...(await this.unbilledWhere(undefined, ids)) }, data: { billId } });
+  }
+
+  /**
+   * Collected lines not on a live bill: never billed, or on a bill that was voided (for example by
+   * the move to Free). A voided bill keeps its link so a late payment that restores it still covers
+   * them; the next bill takes them over, and once a newer bill exists the old one can't be restored.
+   */
+  private async unbilledWhere(schoolId?: string, ids?: string[]): Promise<Prisma.BudLineChargeWhereInput> {
+    const linked = await this.prisma.budLineCharge.findMany({
+      where: { ...(schoolId ? { schoolId } : {}), ...(ids ? { id: { in: ids } } : {}), billId: { not: null } },
+      select: { billId: true },
+      distinct: ['billId'],
+    });
+    const billIds = linked.map((l) => l.billId!);
+    const voided = billIds.length
+      ? (await this.prisma.schoolTermBill.findMany({ where: { id: { in: billIds }, status: 'VOID' }, select: { id: true } })).map((b) => b.id)
+      : [];
+    return voided.length ? { OR: [{ billId: null }, { billId: { in: voided } }] } : { billId: null };
   }
 
   async releaseCollected(billId: string) {
