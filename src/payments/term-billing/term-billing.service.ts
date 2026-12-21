@@ -616,15 +616,25 @@ export class TermBillingService {
     const now = new Date();
     await this.prisma.subscriptionPayment.update({ where: { reference }, data: { status: 'SUCCESS', paidAt: now } });
 
-    const bill = await this.prisma.schoolTermBill.findUnique({ where: { id: String(meta.billId) } });
+    let bill = await this.prisma.schoolTermBill.findUnique({ where: { id: String(meta.billId) } });
     if (!bill) {
       this.logger.error(`Term bill payment ${reference} has no bill`);
       return;
     }
+    let restored = false;
+    if (bill.status === 'VOID' && (await this.canRestoreAfterFree(bill, now))) {
+      // Paid after the school was moved to Free for not paying it: the payment puts the plan back.
+      bill = await this.prisma.schoolTermBill.update({
+        where: { id: bill.id },
+        data: { status: 'OPEN', note: `${bill.note ? `${bill.note}. ` : ''}Reopened: paid after the move to Free` },
+      });
+      restored = true;
+    }
     if (bill.status !== 'OPEN') {
-      // Settled another way meanwhile (bank transfer, waiver): keep the money on record for a refund or credit
-      await this.audit.logChange({ schoolId: bill.schoolId, action: 'TERM_BILL_PAID_TWICE', payload: { reference, billId: bill.id } });
+      // Settled another way meanwhile (bank transfer, waiver, a later plan): keep the money on record for a refund or credit
+      await this.audit.logChange({ schoolId: bill.schoolId, action: 'TERM_BILL_PAID_TWICE', payload: { reference, billId: bill.id, billStatus: bill.status } });
       await this.audit.recordIdempotency(reference, 'PROCESSED', { billId: bill.id, duplicate: true });
+      void this.noticePaidTwice(bill, Number(payment.amount), reference, tx?.customer?.email);
       return;
     }
     const wholeYear = !!meta.wholeYear && Number(meta.terms) > 1;
@@ -641,8 +651,72 @@ export class TermBillingService {
     });
     await this.applyPaid(paid, { via: paid.paidVia!, now, paystackData: tx, autoRenewChosen: meta.autoRenew !== false });
     await this.audit.recordIdempotency(reference, 'PROCESSED', { billId: bill.id, schoolId: bill.schoolId });
-    await this.audit.logChange({ schoolId: bill.schoolId, action: 'TERM_BILL_PAID', payload: { billId: bill.id, reference, amount: Number(payment.amount), wholeYear } });
+    await this.audit.logChange({ schoolId: bill.schoolId, action: 'TERM_BILL_PAID', payload: { billId: bill.id, reference, amount: Number(payment.amount), wholeYear, restoredFromFree: restored } });
     void this.noticePaid(paid, Number(payment.amount), tx?.customer?.email, wholeYear);
+    if (restored) void this.alertSuperAdmins(bill.schoolId, 'Plan restored after a late payment', `paid ${naira(Number(payment.amount))} for ${bill.label} after being moved to Free; ${tierName(bill.tier)} is back on.`, 'TERM_BILL_RESTORED');
+  }
+
+  /**
+   * A bill voided by the move to Free can be paid back to life while it still means something:
+   * the school is still on Free, it was a term (or holding) bill whose period hasn't ended,
+   * and no newer bill has been started since.
+   */
+  private async canRestoreAfterFree(bill: SchoolTermBill, now: Date) {
+    if (!bill.note?.includes('Moved to Free')) return false;
+    if (bill.kind === TermBillKind.UPGRADE || bill.periodEnd <= now) return false;
+    const [sub, newer] = await Promise.all([
+      this.prisma.subscription.findUnique({ where: { id: bill.subscriptionId }, select: { tier: true, pendingTier: true } }),
+      this.prisma.schoolTermBill.count({ where: { schoolId: bill.schoolId, id: { not: bill.id }, status: { not: 'VOID' }, createdAt: { gt: bill.createdAt } } }),
+    ]);
+    return sub?.tier === 'FREE' && !sub.pendingTier && newer === 0;
+  }
+
+  /** Money arrived for a bill that no longer needs it: tell the school's payers and Schoolbud staff. */
+  private async noticePaidTwice(bill: SchoolTermBill, amount: number, reference: string, payerEmail: string | null | undefined) {
+    try {
+      const sub = await this.prisma.subscription.findUnique({ where: { id: bill.subscriptionId } });
+      const { schoolName, to } = await this.recipients(bill.schoolId, sub);
+      const recipients = [...new Set([payerEmail, ...to].filter((x): x is string => !!x))];
+      for (const email of recipients) {
+        await this.email.sendBillingEmail({
+          schoolId: bill.schoolId,
+          schoolName,
+          to: email,
+          subject: `We received ${naira(amount)} for a bill that was already closed`,
+          heading: 'Payment received for a closed bill',
+          message:
+            `Thank you. ${bill.label} was already settled or closed when this payment arrived, so it hasn't changed your plan. ` +
+            'Our team will refund it or credit it to your next bill and will be in touch.',
+          rows: [
+            ['Amount', naira(amount)],
+            ['Reference', reference],
+          ],
+          tone: 'info',
+        });
+      }
+    } catch (e) {
+      this.logger.warn(`Paid-twice notice failed: ${e}`);
+    }
+    await this.alertSuperAdmins(bill.schoolId, 'Payment on a closed bill', `paid ${naira(amount)} (${reference}) for ${bill.label}, which was ${bill.status.toLowerCase()}. Refund or credit it.`, 'TERM_BILL_PAID_TWICE');
+  }
+
+  private async alertSuperAdmins(schoolId: string, subtitle: string, what: string, kind: string, extra: Record<string, unknown> = {}) {
+    try {
+      const [school, admins] = await Promise.all([
+        this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } }),
+        this.prisma.user.findMany({ where: { role: 'SUPER_ADMIN' }, select: { id: true } }),
+      ]);
+      await this.notifications.notifyUsers(admins.map((a) => a.id), {
+        type: 'SUBSCRIPTION_BILLING_REMINDER',
+        title: 'Term billing',
+        subtitle,
+        body: `${school?.name ?? 'A school'}${what.startsWith(':') ? '' : ' '}${what}`,
+        link: `/dashboard/super-admin/schools/${schoolId}`,
+        metadata: { kind, schoolId, ...extra },
+      });
+    } catch (e) {
+      this.logger.warn(`Super admin alert failed: ${e}`);
+    }
   }
 
   /** What a successful payment does to the saved card (same rules as plan checkout). */
@@ -843,25 +917,7 @@ export class TermBillingService {
   }
 
   private async alertCountDrop(schoolId: string, label: string, left: number, before: number) {
-    try {
-      const [school, admins] = await Promise.all([
-        this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } }),
-        this.prisma.user.findMany({ where: { role: 'SUPER_ADMIN' }, select: { id: true } }),
-      ]);
-      await this.notifications.notifyUsers(
-        admins.map((a) => a.id),
-        {
-          type: 'SUBSCRIPTION_BILLING_REMINDER',
-          title: 'Term billing',
-          subtitle: 'Student count dropped before count day',
-          body: `${school?.name ?? 'A school'}: ${left} of ${before} students left in the week before counting for ${label}.`,
-          link: `/dashboard/super-admin/schools/${schoolId}`,
-          metadata: { kind: 'TERM_COUNT_DROP', schoolId, left, before },
-        },
-      );
-    } catch (e) {
-      this.logger.warn(`Count-drop alert failed: ${e}`);
-    }
+    await this.alertSuperAdmins(schoolId, 'Student count dropped before count day', `: ${left} of ${before} students left in the week before counting for ${label}.`, 'TERM_COUNT_DROP', { left, before });
   }
 
   // ── The daily run ──────────────────────────────────────────────────────────
