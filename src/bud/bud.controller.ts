@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -42,6 +42,26 @@ export class BudController {
   @Post('chat')
   async chat(@CurrentUser() user: UserWithContext, @Body() body: { message: string }) {
     return ResponseDto.ok(await this.bud.chat(user.id, body.message || ''));
+  }
+
+  @Get('messages')
+  async messages(@CurrentUser() user: UserWithContext) {
+    return ResponseDto.ok(await this.bud.getMessages(user.id));
+  }
+
+  @Delete('messages')
+  async clearMessages(@CurrentUser() user: UserWithContext) {
+    return ResponseDto.ok(await this.bud.clearMessages(user.id));
+  }
+
+  @Get('memory')
+  async memory(@CurrentUser() user: UserWithContext) {
+    return ResponseDto.ok(await this.bud.getMemory(user.id));
+  }
+
+  @Patch('memory')
+  async updateMemory(@CurrentUser() user: UserWithContext, @Body() body: { enabled?: boolean; lines?: string[] }) {
+    return ResponseDto.ok(await this.bud.updateMemory(user.id, body ?? {}));
   }
 
   @Get('today')

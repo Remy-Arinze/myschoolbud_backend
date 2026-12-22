@@ -47,6 +47,14 @@ export class AiService {
     return this.generators.generateBudReply(...args);
   }
 
+  generateBudTutorReply(...args: Parameters<AiContentGeneratorsService['generateBudTutorReply']>) {
+    return this.generators.generateBudTutorReply(...args);
+  }
+
+  updateBudMemory(...args: Parameters<AiContentGeneratorsService['updateBudMemory']>) {
+    return this.generators.updateBudMemory(...args);
+  }
+
   generateSummary(...args: Parameters<AiContentGeneratorsService['generateSummary']>) {
     return this.generators.generateSummary(...args);
   }

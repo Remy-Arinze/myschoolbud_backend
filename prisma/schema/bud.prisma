@@ -49,17 +49,21 @@ model BudPlan {
 }
 
 model BudProfile {
-  id            String    @id @default(cuid())
-  studentId     String    @unique
-  companionName String    @default("Bud")
-  streakCount   Int       @default(0)
-  lastStudyDate DateTime?
-  reminderHour  Int       @default(16)
-  timezone      String    @default("Africa/Lagos")
-  onboardedAt   DateTime?
-  pendingRename String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  id              String    @id @default(cuid())
+  studentId       String    @unique
+  companionName   String    @default("Bud")
+  streakCount     Int       @default(0)
+  lastStudyDate   DateTime?
+  reminderHour    Int       @default(16)
+  timezone        String    @default("Africa/Lagos")
+  onboardedAt     DateTime?
+  pendingRename   String?
+  /// Bud's short running memory of this student (goals, strengths, struggles, preferences); the student can read, edit or clear it
+  memorySummary   String?
+  memoryEnabled   Boolean   @default(true)
+  memoryUpdatedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
 }
@@ -220,4 +224,38 @@ model BudUsage {
   @@index([studentId, createdAt])
   @@index([schoolId, createdAt])
   @@index([createdAt])
+}
+
+/// Bud chat history, stored on the server so it follows the student across devices (and the mobile app)
+model BudMessage {
+  id        String   @id @default(cuid())
+  studentId String
+  role      String // "student" | "bud"
+  content   String
+  /// The message raised a safety flag
+  flagged   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([studentId, createdAt])
+}
+
+/// A sign in a Bud chat that a student may be at risk; goes to the school's safeguarding lead (principal and owner until one is named)
+model BudSafetyFlag {
+  id              String    @id @default(cuid())
+  studentId       String
+  schoolId        String?
+  category        String // SELF_HARM | ABUSE | OTHER_RISK
+  excerpt         String
+  status          String    @default("OPEN") // OPEN | SEEN
+  notifiedUserIds String[]
+  seenById        String?
+  seenAt          DateTime?
+  createdAt       DateTime  @default(now())
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId, status, createdAt])
+  @@index([studentId])
 }

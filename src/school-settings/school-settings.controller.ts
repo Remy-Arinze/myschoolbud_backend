@@ -141,6 +141,23 @@ export class SchoolSettingsController {
     return ResponseDto.ok(data, 'Audit logs retrieved');
   }
 
+  @Get('safeguarding-lead')
+  @RequirePermission(PermissionResource.SETTINGS, PermissionType.ADMIN) // principal: who gets Bud safety flags
+  @ApiOperation({ summary: 'Who receives Bud safety flags, and who could' })
+  async getSafeguardingLead(@Request() req: { user: { currentSchoolId?: string }; schoolId?: string }) {
+    return ResponseDto.ok(await this.settingsService.getSafeguardingLead(schoolIdFrom(req)));
+  }
+
+  @Patch('safeguarding-lead')
+  @RequirePermission(PermissionResource.SETTINGS, PermissionType.ADMIN)
+  @ApiOperation({ summary: 'Set who receives Bud safety flags (null = principal and owner)' })
+  async setSafeguardingLead(
+    @Request() req: { user: { currentSchoolId?: string }; schoolId?: string },
+    @Body() body: { userId?: string | null },
+  ) {
+    return ResponseDto.ok(await this.settingsService.setSafeguardingLead(schoolIdFrom(req), body?.userId ?? null), 'Saved');
+  }
+
   @Get('ai-credits/usage')
   @RequirePermission(PermissionResource.SETTINGS, PermissionType.ADMIN) // principal: who did what, who used Lois
   @ApiOperation({ summary: 'AI credits used this term, per person (largest first)' })

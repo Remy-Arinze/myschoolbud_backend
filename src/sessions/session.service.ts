@@ -1348,7 +1348,7 @@ export class SessionService {
     // Update term status to COMPLETED
     const updatedTerm = await this.prisma.term.update({
       where: { id: activeTerm.id },
-      data: { status: TermStatus.COMPLETED, endingAt: null } as any,
+      data: { status: TermStatus.COMPLETED, endingAt: null, ...this.actualEnd(activeTerm, new Date()) } as any,
     });
 
     // When the last active term ends, close the session so a new one can start
@@ -1439,6 +1439,18 @@ export class SessionService {
     return { term: await this.toTermDto(updated, schoolId) };
   }
 
+  /**
+   * A term that locks before its planned end ends on the day it locked (school time), so the
+   * calendar, week counts and report cards show when it really finished. Never before it started.
+   */
+  private actualEnd(term: { startDate?: Date; endDate?: Date }, lockedAt?: Date | null): { endDate?: Date } {
+    if (!term.startDate || !term.endDate || !lockedAt) return {};
+    const lagosDay = new Date(lockedAt.getTime() + 60 * 60_000).toISOString().slice(0, 10);
+    const lockDay = new Date(`${lagosDay}T00:00:00.000Z`);
+    if (lockDay >= term.endDate) return {};
+    return { endDate: lockDay > term.startDate ? lockDay : term.startDate };
+  }
+
   /** Locks every term whose undo window has passed. Runs every few minutes and before reads that show terms. */
   async finalizeDueEndings(schoolId?: string): Promise<number> {
     const due = await this.prisma.term.findMany({
@@ -1447,10 +1459,13 @@ export class SessionService {
         endingAt: { lte: new Date() },
         ...(schoolId ? { academicSession: { schoolId } } : {}),
       } as any,
-      select: { id: true, academicSessionId: true },
+      select: { id: true, academicSessionId: true, startDate: true, endDate: true, endingAt: true } as any,
     });
-    for (const t of due) {
-      await this.prisma.term.update({ where: { id: t.id }, data: { status: TermStatus.COMPLETED, endingAt: null } as any });
+    for (const t of due as any[]) {
+      await this.prisma.term.update({
+        where: { id: t.id },
+        data: { status: TermStatus.COMPLETED, endingAt: null, ...this.actualEnd(t, t.endingAt) } as any,
+      });
       await this.completeSessionIfNoActiveTerms(t.academicSessionId);
     }
     if (due.length) this.logger.log(`Locked ${due.length} term(s) after their undo window`);

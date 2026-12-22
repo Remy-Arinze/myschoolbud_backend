@@ -813,6 +813,48 @@ export class SchoolSettingsService {
     return this.prisma.studentRecordAudit.create({ data: params });
   }
 
+  /** Who gets Bud safety flags (null = the principal and owner) and the staff who could. */
+  async getSafeguardingLead(schoolId: string) {
+    const [school, admins, teachers] = await Promise.all([
+      this.prisma.school.findUnique({ where: { id: schoolId }, select: { safeguardingLeadUserId: true } }),
+      this.prisma.schoolAdmin.findMany({
+        where: { schoolId },
+        select: { userId: true, role: true, accessTier: true, isOwner: true, user: { select: { firstName: true, lastName: true } } },
+      }),
+      this.prisma.teacher.findMany({
+        where: { schoolId },
+        select: { userId: true, user: { select: { firstName: true, lastName: true } } },
+      }),
+    ]);
+    const people = new Map<string, { userId: string; name: string; role: string }>();
+    for (const a of admins) {
+      people.set(a.userId, {
+        userId: a.userId,
+        name: [a.user?.firstName, a.user?.lastName].filter(Boolean).join(' ') || 'Admin',
+        role: a.isOwner ? 'Owner' : a.accessTier === AdminAccessTier.PRINCIPAL ? 'Principal' : (a.role || 'Admin').replace(/_/g, ' '),
+      });
+    }
+    for (const t of teachers) {
+      if (!t.userId || people.has(t.userId)) continue;
+      people.set(t.userId, { userId: t.userId, name: [t.user?.firstName, t.user?.lastName].filter(Boolean).join(' ') || 'Teacher', role: 'Teacher' });
+    }
+    const options = [...people.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const leadId = school?.safeguardingLeadUserId ?? null;
+    return { lead: options.find((o) => o.userId === leadId) ?? null, options };
+  }
+
+  async setSafeguardingLead(schoolId: string, userId: string | null) {
+    if (userId) {
+      const [admin, teacher] = await Promise.all([
+        this.prisma.schoolAdmin.findFirst({ where: { schoolId, userId }, select: { id: true } }),
+        this.prisma.teacher.findFirst({ where: { schoolId, userId }, select: { id: true } }),
+      ]);
+      if (!admin && !teacher) throw new BadRequestException('Pick someone who works at this school.');
+    }
+    await this.prisma.school.update({ where: { id: schoolId }, data: { safeguardingLeadUserId: userId } });
+    return this.getSafeguardingLead(schoolId);
+  }
+
   async getAuditLogs(schoolId: string, limit = 50) {
     const [profileAudits, studentAudits] = await Promise.all([
       this.prisma.schoolProfileEditTokenAudit.findMany({

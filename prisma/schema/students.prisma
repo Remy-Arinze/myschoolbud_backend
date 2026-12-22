@@ -50,6 +50,8 @@ model Student {
   studyDecks            StudyDeck[]
   studySessions         StudySession[]
   dailyReviewPlans      DailyReviewPlan[]
+  budMessages           BudMessage[]
+  budSafetyFlags        BudSafetyFlag[]
   invoices              Invoice[]
   payments              Payment[]
 

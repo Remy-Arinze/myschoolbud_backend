@@ -65,6 +65,20 @@ describe('SessionService ending terms and keeping them in order', () => {
     expect(prisma.academicSession.update).not.toHaveBeenCalled();
   });
 
+  it('a term that locks before its planned end ends on the day it locked, never before it started', async () => {
+    const { service, prisma } = setup();
+    prisma.term.count.mockResolvedValue(1);
+    prisma.term.findMany.mockResolvedValue([
+      { id: 'early', academicSessionId: 'sess', startDate: new Date('2026-09-07'), endDate: new Date('2026-12-25'), endingAt: new Date('2026-12-22T12:00:00Z') },
+      { id: 'late-night', academicSessionId: 'sess', startDate: new Date('2026-09-07'), endDate: new Date('2026-12-25'), endingAt: new Date('2026-12-22T23:30:00Z') },
+      { id: 'never-began', academicSessionId: 'sess', startDate: new Date('2026-12-25'), endDate: new Date('2027-04-13'), endingAt: new Date('2026-12-22T12:00:00Z') },
+      { id: 'on-time', academicSessionId: 'sess', startDate: new Date('2026-09-07'), endDate: new Date('2026-12-18'), endingAt: new Date('2026-12-19T09:00:00Z') },
+    ]);
+    await service.finalizeDueEndings('sch');
+    const ends = Object.fromEntries(prisma.term.update.mock.calls.map((c: any) => [c[0].where.id, c[0].data.endDate?.toISOString().slice(0, 10)]));
+    expect(ends).toEqual({ early: '2026-12-22', 'late-night': '2026-12-23', 'never-began': '2026-12-25', 'on-time': undefined });
+  });
+
   it('the session completes after its last term', async () => {
     const { service, prisma } = setup();
     prisma.term.findMany.mockResolvedValue([{ id: 't3', academicSessionId: 'sess' }]);

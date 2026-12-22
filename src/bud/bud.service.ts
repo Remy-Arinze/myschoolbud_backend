@@ -2,22 +2,31 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { BudSubscriptionStatus, StudySessionType } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { AiService } from '../ai/ai.service';
 import { BudUsageService } from './bud-usage.service';
+import { BudContextService, matchOpenWork, packToText } from './bud-context.service';
+import { BudSafetyService, SAFETY_HELP, keywordSafety, SafetyCategory } from './bud-safety.service';
+
+/** Bud rewrites its memory of the student after this many new messages. */
+const MEMORY_EVERY = 6;
 
 const RENAME_RE =
   /(?:call you|name you|rename you(?: to)?|your name is|i(?:'| a)?ll call you)\s+["']?([A-Za-z][A-Za-z0-9 _-]{1,30})/i;
 
 @Injectable()
 export class BudService {
+  private readonly logger = new Logger(BudService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly ai: AiService,
     private readonly usage: BudUsageService,
+    private readonly context: BudContextService,
+    private readonly safety: BudSafetyService,
   ) {}
 
   async getOrCreateProfile(userId: string) {
@@ -42,8 +51,7 @@ export class BudService {
 
   async chat(userId: string, message: string) {
     const student = await this.requireStudent(userId);
-    const rename = await this.maybeRenameFromChat(userId, message);
-    const { profile } = await this.getOrCreateProfile(userId);
+    const rename = RENAME_RE.test(message) ? await this.maybeRenameFromChat(userId, message) : null;
     if (rename && !rename.confirmed) {
       return {
         type: 'rename-confirm',
@@ -58,19 +66,127 @@ export class BudService {
         reply: `Got it — I’m ${rename.companionName} now. What should we review?`,
       };
     }
-    await this.assertCanStudy(student.id, { requirePaidChat: true });
-    const { fromBoost } = await this.usage.check(student.id);
-    const plan = await this.getOrBuildTodayPlan(student.id);
-    const topics = await this.resolveTopicLabels(student.id, plan.stableKeys || []);
-    const { reply, usage, model } = await this.ai.generateBudReply({
+    const text = message.trim().slice(0, 2000);
+    if (!text) throw new BadRequestException('Type a message for Bud');
+
+    // Everything Bud needs before it can answer, read together (the database is a round trip away)
+    const [, { fromBoost }, pack, plan, profile] = await Promise.all([
+      this.assertCanStudy(student.id, { requirePaidChat: true }),
+      this.usage.check(student.id),
+      this.context.build(student.id),
+      this.getOrBuildTodayPlan(student.id),
+      this.prisma.budProfile.upsert({ where: { studentId: student.id }, create: { studentId: student.id }, update: {}, select: { companionName: true } }),
+    ]);
+    const gradedMatch = matchOpenWork(text, pack.dueSoon);
+    const { reply, safety, usage, model } = await this.ai.generateBudTutorReply({
       companionName: profile.companionName || 'Bud',
-      message,
-      topics: topics.length ? topics.map((topic) => topic.label) : plan.stableKeys,
       studentName: student.firstName,
+      message: text,
+      context: packToText(pack),
+      history: pack.history,
+      gradedMatch,
     });
-    await this.usage.record(student.id, 'CHAT', usage, model, fromBoost);
-    await this.recordSession(userId, StudySessionType.CHAT, plan.stableKeys, 30);
-    return { type: 'chat', companionName: profile.companionName, reply };
+    const category: SafetyCategory | null =
+      keywordSafety(text) ?? (safety === 'self_harm' ? 'SELF_HARM' : safety === 'abuse' ? 'ABUSE' : safety === 'other_risk' ? 'OTHER_RISK' : null);
+    const finalReply = category ? `${reply}\n\n${SAFETY_HELP}` : reply;
+    await Promise.all([
+      this.usage.record(student.id, 'CHAT', usage, model, fromBoost),
+      this.prisma.budMessage.createMany({
+        data: [
+          { studentId: student.id, role: 'student', content: text, flagged: !!category },
+          { studentId: student.id, role: 'bud', content: finalReply },
+        ],
+      }),
+      this.touchStreak(student.id),
+      this.prisma.studySession.create({
+        data: { studentId: student.id, type: StudySessionType.CHAT, stableKeys: plan.stableKeys, durationSec: 30 },
+      }),
+    ]);
+    // After the reply: the safety alert (logged if it fails) and Bud's memory
+    if (category) {
+      void this.safety
+        .raise({ studentId: student.id, schoolId: pack.schoolId, category, excerpt: text })
+        .catch((e) => this.logger.error(`Bud safety flag failed for ${student.id}: ${e?.message || e}`));
+    }
+    void this.refreshMemory(student.id).catch(() => undefined);
+    return {
+      type: 'chat',
+      companionName: profile.companionName,
+      reply: finalReply,
+      guarded: !!gradedMatch,
+      safety: !!category,
+    };
+  }
+
+  /** The student's chat with Bud, oldest first (last 60). */
+  async getMessages(userId: string) {
+    const student = await this.requireStudent(userId);
+    const rows = await this.prisma.budMessage.findMany({
+      where: { studentId: student.id },
+      orderBy: { createdAt: 'desc' },
+      take: 60,
+      select: { id: true, role: true, content: true, createdAt: true },
+    });
+    return rows.reverse();
+  }
+
+  async clearMessages(userId: string) {
+    const student = await this.requireStudent(userId);
+    const { count } = await this.prisma.budMessage.deleteMany({ where: { studentId: student.id } });
+    return { cleared: count };
+  }
+
+  /** "What Bud knows about me": the memory lines and whether memory is on. */
+  async getMemory(userId: string) {
+    const student = await this.requireStudent(userId);
+    const profile = await this.prisma.budProfile.upsert({
+      where: { studentId: student.id },
+      create: { studentId: student.id },
+      update: {},
+      select: { memorySummary: true, memoryEnabled: true, memoryUpdatedAt: true },
+    });
+    return {
+      enabled: profile.memoryEnabled,
+      lines: (profile.memorySummary ?? '').split('\n').map((l) => l.replace(/^-\s*/, '').trim()).filter(Boolean),
+      updatedAt: profile.memoryUpdatedAt,
+    };
+  }
+
+  /** Turn memory on/off, replace the lines the student edited, or forget everything (lines: []). */
+  async updateMemory(userId: string, body: { enabled?: boolean; lines?: string[] }) {
+    const student = await this.requireStudent(userId);
+    const data: { memoryEnabled?: boolean; memorySummary?: string | null; memoryUpdatedAt?: Date } = {};
+    if (typeof body.enabled === 'boolean') data.memoryEnabled = body.enabled;
+    if (Array.isArray(body.lines)) {
+      const lines = body.lines.map((l) => String(l).replace(/\s+/g, ' ').trim().slice(0, 200)).filter(Boolean).slice(0, 8);
+      data.memorySummary = lines.length ? lines.map((l) => `- ${l}`).join('\n') : null;
+      data.memoryUpdatedAt = new Date();
+    }
+    if (data.memoryEnabled === false) data.memorySummary = null;
+    await this.prisma.budProfile.upsert({ where: { studentId: student.id }, create: { studentId: student.id, ...data }, update: data });
+    return this.getMemory(userId);
+  }
+
+  /** Rewrites Bud's memory once enough new messages have come in. Runs after the reply is sent. */
+  private async refreshMemory(studentId: string) {
+    const profile = await this.prisma.budProfile.findUnique({
+      where: { studentId },
+      select: { memoryEnabled: true, memorySummary: true, memoryUpdatedAt: true },
+    });
+    if (!profile?.memoryEnabled) return;
+    const fresh = await this.prisma.budMessage.findMany({
+      where: { studentId, flagged: false, ...(profile.memoryUpdatedAt ? { createdAt: { gt: profile.memoryUpdatedAt } } : {}) },
+      orderBy: { createdAt: 'asc' },
+      take: 20,
+      select: { role: true, content: true },
+    });
+    if (fresh.length < MEMORY_EVERY) return;
+    const { memory, usage, model } = await this.ai.updateBudMemory({ previous: profile.memorySummary, messages: fresh });
+    await this.prisma.budProfile.update({
+      where: { studentId },
+      data: { memorySummary: memory || profile.memorySummary, memoryUpdatedAt: new Date() },
+    });
+    await this.usage.record(studentId, 'MEMORY', usage, model, false);
   }
 
   async maybeRenameFromChat(userId: string, message: string) {
