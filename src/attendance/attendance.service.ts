@@ -1,11 +1,12 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
 import { teacherArms } from '../people/teacher-arms';
 import { DASHBOARD_CACHE_INVALIDATE } from '../common/redis/dashboard-cache.events';
-import { addDays, asDbDate, checkDay, type Holiday, inTerm, isValidDay, lagosToday, type TermDays, ymd } from './school-days';
+import { addDays, asDbDate, checkDay, type Holiday, inTerm, isValidDay, lagosToday, schoolDaysUntil, type TermDays, ymd } from './school-days';
 
 /** Who is asking: an admin (optionally locked to one section) or a teacher. */
 export type AttendanceActor = { userId: string; isAdmin: boolean; teacherId: string | null; section: string | null };
@@ -20,6 +21,8 @@ const ABSENT_RUN = 3;
 
 type Arm = { id: string; name: string; classTeacherId: string | null; classLevel: { name: string; type: string } };
 type TermRow = TermDays & { id: string; name: string };
+/** Which classes a figure covers: a whole section, or one class. */
+type Scope = { section: string } | { armId: string };
 type DayMark = { enrollmentId: string; status: string; remarks: string | null; updatedAt: Date; markedById: string | null };
 type RegisterContext = Awaited<ReturnType<AttendanceService['registerContext']>>;
 
@@ -254,11 +257,11 @@ export class AttendanceService {
         JOIN "ClassLevel" cl ON cl.id = ca."classLevelId" AND cl.type = ${section}
         WHERE e."schoolId" = ${schoolId} AND e."isActive" AND a.date = ${asDbDate(day)}::date
         GROUP BY 1, 2`,
-      this.absentRuns(schoolId, section, day),
+      this.absentRuns(schoolId, { section }, day),
     ]);
     const check = checkDay(day, term, holidays);
     const minPercent = Number(policy?.minAttendancePercent ?? 75);
-    const termRates = term ? await this.belowMinimum(schoolId, section, term, day, minPercent) : [];
+    const termRates = term ? await this.belowMinimum(schoolId, { section }, term, day, minPercent) : [];
     const arms = armRows.map((a) => ({
       ...a,
       teacher: a.classTeacher ? `${a.classTeacher.firstName} ${a.classTeacher.lastName}`.trim() : null,
@@ -320,6 +323,49 @@ export class AttendanceService {
     };
   }
 
+  /**
+   * One class's attendance for its current term, for the class page: registers taken so far,
+   * the share of marks that were in school, today's register, and who needs following up.
+   */
+  async classTerm(schoolId: string, armId: string, section: string) {
+    const today = lagosToday();
+    const [term, holidays, policy] = await Promise.all([
+      this.termOn(schoolId, section, today),
+      // Terms run under four months: this covers every holiday since the term began
+      this.holidaysOn(schoolId, section, addDays(today, -150), today),
+      this.settings.getAttendancePolicy(schoolId),
+    ]);
+    if (!term) return { term: null, today, schoolDay: false, minPercent: Number(policy?.minAttendancePercent ?? 75) };
+    const minPercent = Number(policy?.minAttendancePercent ?? 75);
+    const from = asDbDate(ymd(term.startDate));
+    const [[row], runs, below] = await Promise.all([
+      this.prisma.$queryRaw<{ days: bigint; marked: bigint; present: bigint; today_marked: bigint; today_absent: bigint }[]>`
+        SELECT count(DISTINCT a.date) AS days, count(*) AS marked,
+               count(*) FILTER (WHERE a.status IN ('PRESENT', 'LATE')) AS present,
+               count(*) FILTER (WHERE a.date = ${asDbDate(today)}::date) AS today_marked,
+               count(*) FILTER (WHERE a.date = ${asDbDate(today)}::date AND a.status = 'ABSENT') AS today_absent
+        FROM "Attendance" a JOIN "Enrollment" e ON e.id = a."enrollmentId"
+        WHERE e."schoolId" = ${schoolId} AND e."isActive" AND e."classArmId" = ${armId}
+          AND a.date >= ${from}::date AND a.date <= ${asDbDate(today)}::date`,
+      this.absentRuns(schoolId, { armId }, today),
+      this.belowMinimum(schoolId, { armId }, term, today, minPercent),
+    ]);
+    const marked = Number(row?.marked ?? 0);
+    return {
+      term: { id: term.id, name: term.name },
+      today,
+      schoolDay: checkDay(today, term, holidays).schoolDay,
+      minPercent,
+      registersTaken: Number(row?.days ?? 0),
+      schoolDaysSoFar: schoolDaysUntil(term, holidays, today).length,
+      inSchoolPercent: marked ? Math.round((Number(row?.present ?? 0) * 1000) / marked) / 10 : null,
+      todayTaken: Number(row?.today_marked ?? 0) > 0,
+      todayAbsent: Number(row?.today_absent ?? 0),
+      absentRuns: runs,
+      belowMinimum: below,
+    };
+  }
+
   /** Registers not taken today, per section: the Overview's to-do reads this. */
   async untakenToday(schoolId: string, section: string): Promise<{ count: number; schoolDay: boolean }> {
     const day = lagosToday();
@@ -338,17 +384,22 @@ export class AttendanceService {
     return { count: Number(row?.n ?? 0), schoolDay: true };
   }
 
+  /** SQL that limits rows (aliased ca = ClassArm, cl = ClassLevel) to the scope's classes. */
+  private scopeSql(scope: Scope) {
+    return 'armId' in scope ? Prisma.sql`ca.id = ${scope.armId}` : Prisma.sql`ca."isActive" AND cl.type = ${scope.section}`;
+  }
+
   /** Students whose latest marks up to this day are all Absent, at least ABSENT_RUN of them. */
-  private async absentRuns(schoolId: string, section: string, day: string) {
+  private async absentRuns(schoolId: string, scope: Scope, day: string) {
     const rows = await this.prisma.$queryRaw<{ enrollment_id: string; run: bigint; first_name: string; last_name: string; student_id: string; arm: string; level: string }[]>`
       WITH m AS (
         SELECT a."enrollmentId", a.status,
                row_number() OVER (PARTITION BY a."enrollmentId" ORDER BY a.date DESC) AS rn
         FROM "Attendance" a
         JOIN "Enrollment" e ON e.id = a."enrollmentId"
-        JOIN "ClassArm" ca ON ca.id = e."classArmId" AND ca."isActive"
-        JOIN "ClassLevel" cl ON cl.id = ca."classLevelId" AND cl.type = ${section}
-        WHERE e."schoolId" = ${schoolId} AND e."isActive"
+        JOIN "ClassArm" ca ON ca.id = e."classArmId"
+        JOIN "ClassLevel" cl ON cl.id = ca."classLevelId"
+        WHERE e."schoolId" = ${schoolId} AND e."isActive" AND ${this.scopeSql(scope)}
           AND a.date > ${asDbDate(addDays(day, -28))}::date AND a.date <= ${asDbDate(day)}::date
       ),
       r AS (
@@ -374,7 +425,7 @@ export class AttendanceService {
   }
 
   /** Students under the school's minimum this term, once at least 5 days are marked. */
-  private async belowMinimum(schoolId: string, section: string, term: TermRow, day: string, minPercent: number) {
+  private async belowMinimum(schoolId: string, scope: Scope, term: TermRow, day: string, minPercent: number) {
     const rows = await this.prisma.$queryRaw<{ student_id: string; first_name: string; last_name: string; arm: string; level: string; present: bigint; marked: bigint }[]>`
       SELECT s.id AS student_id, s."firstName" AS first_name, s."lastName" AS last_name, ca.name AS arm, cl.name AS level,
              count(*) FILTER (WHERE a.status IN ('PRESENT', 'LATE')) AS present, count(*) AS marked
@@ -383,7 +434,7 @@ export class AttendanceService {
       JOIN "Student" s ON s.id = e."studentId"
       JOIN "ClassArm" ca ON ca.id = e."classArmId"
       JOIN "ClassLevel" cl ON cl.id = ca."classLevelId"
-      WHERE e."schoolId" = ${schoolId} AND e."isActive" AND ca."isActive" AND cl.type = ${section}
+      WHERE e."schoolId" = ${schoolId} AND e."isActive" AND ${this.scopeSql(scope)}
         AND a.date >= ${asDbDate(ymd(term.startDate))}::date AND a.date <= ${asDbDate(day)}::date
       GROUP BY 1, 2, 3, 4, 5
       HAVING count(*) >= 5 AND count(*) FILTER (WHERE a.status IN ('PRESENT', 'LATE')) * 100.0 / count(*) < ${minPercent}

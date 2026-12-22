@@ -2743,25 +2743,39 @@ export class StudentsService {
 
     // 4. Perform reassignment in transaction
     return await this.prisma.$transaction(async (tx) => {
-      // Deactivate old enrollment
-      await tx.enrollment.update({
-        where: { id: enrollment.id },
-        data: { isActive: false },
-      });
-
-      // Create new enrollment
-      const newEnrollment = await tx.enrollment.create({
-        data: {
-          studentId: enrollment.studentId,
-          schoolId,
-          classLevel: dto.targetClassLevel,
-          academicYear: dto.academicYear,
-          classId: targetClassId,
-          classArmId: targetClassArmId,
-          termId: enrollment.termId, // Keep original term or find active
-          isActive: true,
-        },
-      });
+      // Moving to another arm of the same level in the same year keeps the enrollment, so this
+      // term's scores, registers and report-card comments follow the student to the new arm.
+      // A level change is a new enrollment, as before.
+      const sameYearArmMove = !isLevelChange && !!targetClassArmId && dto.academicYear === enrollment.academicYear;
+      let newEnrollment;
+      if (sameYearArmMove) {
+        newEnrollment = await tx.enrollment.update({
+          where: { id: enrollment.id },
+          data: { classArmId: targetClassArmId, classId: targetClassId ?? enrollment.classId },
+        });
+        // Report cards not yet released move with the student; released ones stay where they were issued
+        await tx.studentTermReport.updateMany({
+          where: { enrollmentId: enrollment.id, releasedAt: null },
+          data: { classArmId: targetClassArmId! },
+        });
+      } else {
+        await tx.enrollment.update({
+          where: { id: enrollment.id },
+          data: { isActive: false },
+        });
+        newEnrollment = await tx.enrollment.create({
+          data: {
+            studentId: enrollment.studentId,
+            schoolId,
+            classLevel: dto.targetClassLevel,
+            academicYear: dto.academicYear,
+            classId: targetClassId,
+            classArmId: targetClassArmId,
+            termId: enrollment.termId, // Keep original term or find active
+            isActive: true,
+          },
+        });
+      }
 
       // 5. Notify Form Teachers (Outside transaction but using result data)
       try {

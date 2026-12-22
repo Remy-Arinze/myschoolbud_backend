@@ -12,6 +12,7 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { ClassService } from './class.service';
 import { ClassTeachingService } from './class-teaching.service';
+import { ClassHubService } from './class-hub.service';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../../auth/types/user-with-context.type';
 import { CreateClassDto, ClassType } from '../dto/create-class.dto';
@@ -32,6 +33,7 @@ export class ClassController {
   constructor(
     private readonly classService: ClassService,
     private readonly classTeaching: ClassTeachingService,
+    private readonly classHub: ClassHubService,
   ) {}
 
   @Post()
@@ -75,6 +77,13 @@ export class ClassController {
 
     const data = await this.classService.getClasses(schoolId, academicYear, type as ClassType | undefined);
     return ResponseDto.ok(data, 'Classes retrieved successfully');
+  }
+
+  @Get(':classId/hub')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
+  @ApiOperation({ summary: "How one class is doing this term: students, attendance, results, timetable, fees" })
+  async getClassHub(@Param('schoolId') schoolId: string, @Param('classId') classId: string, @CurrentUser() user: UserWithContext) {
+    return ResponseDto.ok(await this.classHub.forArm(schoolId, classId, user));
   }
 
   @OpenTo('TEACHER', 'STUDENT')
