@@ -106,6 +106,28 @@ export class StudentMeController {
     return ResponseDto.ok(data, 'Transfer code ready');
   }
 
+  @Get('me/leaving-code')
+  @ApiOperation({ summary: 'The school a graduate or leaver can take a leaving code from, with any live code' })
+  async getMyLeavingCodes(@CurrentUser() user: UserWithContext): Promise<ResponseDto<any>> {
+    if (user.role !== 'STUDENT') throw new BadRequestException('Only students have leaving codes.');
+    const student = await this.studentsService.getMyProfile(user);
+    return ResponseDto.ok(await this.transfersService.getMyLeavingCodes(student.id));
+  }
+
+  @Post('me/leaving-code')
+  @ApiOperation({ summary: 'Get my leaving code from the school I graduated from or left (fresh: replace a live one)' })
+  async issueMyLeavingCode(
+    @CurrentUser() user: UserWithContext,
+    @Body('schoolId') schoolId: string,
+    @Body('fresh') fresh?: boolean,
+  ): Promise<ResponseDto<any>> {
+    if (user.role !== 'STUDENT') throw new BadRequestException('Only students have leaving codes.');
+    if (!schoolId) throw new BadRequestException('schoolId is required');
+    const student = await this.studentsService.getMyProfile(user);
+    const data = await this.transfersService.issueMyLeavingCode(student.id, user.id, schoolId, fresh === true);
+    return ResponseDto.ok(data, 'Leaving code ready');
+  }
+
   @Post('me/switch-school')
   @ApiOperation({ summary: 'Switch to another live school enrollment' })
   async switchSchool(
