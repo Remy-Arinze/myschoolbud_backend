@@ -21,9 +21,54 @@ export interface OpenWork {
   questions: string[];
 }
 
+/** Where a learner is in school, which sets how Bud explains things. */
+export type LearnerStage = 'EARLY' | 'PRIMARY' | 'JSS' | 'SS' | 'TERTIARY';
+
+export interface Learner {
+  age: number | null;
+  stage: LearnerStage | null;
+}
+
+/** Whole years from the date of birth; null when it is missing or implausible for a student. */
+export function ageOn(dateOfBirth: Date | null | undefined, now = new Date()): number | null {
+  if (!dateOfBirth) return null;
+  let age = now.getUTCFullYear() - dateOfBirth.getUTCFullYear();
+  const m = now.getUTCMonth() - dateOfBirth.getUTCMonth();
+  if (m < 0 || (m === 0 && now.getUTCDate() < dateOfBirth.getUTCDate())) age--;
+  return age >= 2 && age <= 40 ? age : null;
+}
+
+/** The stage from the class level: its type, then its name (JSS 1, SS 2, Nursery 1...), then its order. */
+export function stageOf(level: { type?: string | null; name?: string | null; level?: number | null } | null | undefined): LearnerStage | null {
+  if (!level) return null;
+  const name = (level.name ?? '').toLowerCase();
+  const type = (level.type ?? '').toUpperCase();
+  if (type === 'TERTIARY') return 'TERTIARY';
+  if (/\b(nursery|kg|kindergarten|creche|pre-?school|reception|playgroup)(?=\b|\d)/.test(name)) return 'EARLY';
+  if (/\b(jss|jhs|junior)(?=\b|\d)/.test(name)) return 'JSS';
+  if (/\b(sss?|shs|senior)(?=\b|\d)/.test(name)) return 'SS';
+  if (type === 'PRIMARY' || /\b(primary|basic|grade|class)(?=\b|\d)/.test(name)) return 'PRIMARY';
+  if (type === 'SECONDARY') return level.level != null && level.level > 3 ? 'SS' : 'JSS';
+  return null;
+}
+
+/** How to pitch an explanation for each stage; read by the model with the rest of the pack. */
+const PITCH: Record<LearnerStage, string> = {
+  EARLY:
+    'Talk like a kind nursery teacher: very short sentences, everyday words, one idea at a time, lots of praise. Use things they can picture (fingers, sweets, toys).',
+  PRIMARY:
+    'Use short sentences and everyday words; explain any new word straight away. Go one small step at a time with familiar examples (market, family, football), and check understanding with one easy question.',
+  JSS:
+    'Explain clearly in plain English, introduce the proper subject terms with their meaning, and work examples step by step.',
+  SS:
+    'Go to exam depth: correct terminology, full working, and WAEC/NECO-style practice where it helps.',
+  TERTIARY: 'Explain at university level, with precise terms and references to the underlying ideas.',
+};
+
 export interface SchoolPart {
   schoolName: string;
   className: string | null;
+  learner: Learner;
   today: string[];
   nextDay: { label: string; lessons: string[] } | null;
   taught: Array<{ subject: string; topic: string; outcomes: string[] }>;
@@ -130,13 +175,20 @@ export class BudContextService {
         classArmId: true,
         termId: true,
         school: { select: { name: true } },
-        classArm: { select: { name: true, classLevel: { select: { name: true } } } },
+        classArm: { select: { name: true, classLevel: { select: { name: true, type: true, level: true } } } },
+        class: { select: { name: true, type: true } },
+        student: { select: { dateOfBirth: true } },
+        classLevel: true,
         term: { select: { name: true, endDate: true, examStart: true, examEnd: true, status: true } },
       },
     });
     const empty: SchoolPart = {
       schoolName: enrollment?.school?.name ?? 'your school',
       className: null,
+      learner: {
+        age: ageOn(enrollment?.student?.dateOfBirth),
+        stage: stageOf(enrollment?.classArm?.classLevel ?? enrollment?.class ?? (enrollment?.classLevel ? { name: enrollment.classLevel } : null)),
+      },
       today: [],
       nextDay: null,
       taught: [],
@@ -226,6 +278,7 @@ export class BudContextService {
     const part: SchoolPart = {
       schoolName: enrollment.school?.name ?? 'your school',
       className: enrollment.classArm ? `${enrollment.classArm.classLevel?.name ?? ''} ${enrollment.classArm.name}`.trim() : null,
+      learner: empty.learner,
       today: today.length ? [...today, lastEnd && hhmm < lastEnd ? '(school is in session now)' : '(lessons are over for today)'] : [],
       nextDay,
       taught: ownDeliveries.map((d) => ({
@@ -259,9 +312,29 @@ export class BudContextService {
   }
 }
 
+const STAGE_LABEL: Record<LearnerStage, string> = {
+  EARLY: 'nursery',
+  PRIMARY: 'primary',
+  JSS: 'junior secondary',
+  SS: 'senior secondary',
+  TERTIARY: 'university',
+};
+
 /** The pack as the compact text block the model reads. Open-work questions are left out on purpose. */
 export function packToText(pack: BudContextPack): string {
   const lines: string[] = [`School: ${pack.schoolName}${pack.className ? `; class ${pack.className}` : ''}.`];
+  const { age, stage } = pack.learner ?? { age: null, stage: null };
+  if (age != null || stage) {
+    const who = [age != null ? `${age} years old` : null, stage ? `${STAGE_LABEL[stage]} stage` : null].filter(Boolean).join(', ');
+    lines.push(`Learner: ${who}.`);
+    const pitch = stage ? PITCH[stage] : age != null && age <= 11 ? PITCH.PRIMARY : null;
+    if (pitch) lines.push(`How to explain: ${pitch}`);
+    if ((stage === 'EARLY' || stage === 'PRIMARY') || (age != null && age <= 11)) {
+      lines.push(
+        'This is a young child: if anything they say suggests they may be unsafe, hurt, frightened or unhappy at home or school, treat it as a safety concern, answer gently, and encourage them to tell a trusted adult.',
+      );
+    }
+  }
   if (pack.termLine) lines.push(`Term: ${pack.termLine}.`);
   if (pack.today.length) lines.push(`Today's lessons: ${pack.today.join('; ')}.`);
   if (pack.nextDay) lines.push(`${pack.nextDay.label}: ${pack.nextDay.lessons.join('; ')}.`);
