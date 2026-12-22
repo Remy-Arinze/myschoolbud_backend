@@ -39,6 +39,8 @@ export interface ArmContext {
   arm: { id: string; name: string; levelId: string; levelName: string; levelType: string; classTeacherId: string | null; trackSubjectIds: string[] };
   students: { enrollmentId: string; studentId: string; userId: string; name: string; publicId: string | null; gender: string | null }[];
   subjects: { id: string; name: string; teacherIds: string[] }[];
+  /** Names of the subject teachers above, loaded with them. */
+  teacherNames?: Map<string, string>;
   subjectsByStudent: Map<string, string[]>;
   columnsBySubject: Map<string, { columns: ResultColumn[]; fallback: boolean }>;
   grades: (ScoreRow & { id: string; assessmentId: string | null; teacherId: string })[];
@@ -67,13 +69,47 @@ export class ResultsService {
     const isAdmin = user.role === 'SCHOOL_ADMIN' || user.role === 'SUPER_ADMIN';
     if (isAdmin) return { userId: user.id, isAdmin, teacherId: null };
     if (user.role !== 'TEACHER') throw new ForbiddenException('Only staff can work on results');
-    const teacher = await this.prisma.teacher.findFirst({ where: { userId: user.id, schoolId }, select: { id: true } });
+    // Sign-in already loaded this user's teacher profiles; a trip to the database only when it's not there
+    const loaded = (user as { teacherProfiles?: Array<{ id: string; schoolId: string }> }).teacherProfiles?.find((t) => t.schoolId === schoolId);
+    const teacher = loaded ?? (await this.prisma.teacher.findFirst({ where: { userId: user.id, schoolId }, select: { id: true } }));
     if (!teacher) throw new ForbiddenException('You are not a teacher at this school');
     return { userId: user.id, isAdmin: false, teacherId: teacher.id };
   }
 
   private requireAdmin(a: Actor) {
     if (!a.isAdmin) throw new ForbiddenException('Only the principal or a results admin can do this');
+  }
+
+  /**
+   * Form teachers recorded the older way, as the arm's primary teacher row with no subject (as the
+   * class page reads them, class-teaching.service): only for arms whose classTeacherId is empty.
+   */
+  private async formTeacherFromRows(armIds: string[]) {
+    const rows = await this.prisma.classTeacher.findMany({
+      where: { classArmId: { in: armIds }, isPrimary: true, subjectId: null },
+      orderBy: { createdAt: 'desc' },
+      select: { classArmId: true, teacherId: true },
+    });
+    const out = new Map<string, string>();
+    for (const r of rows) if (r.classArmId && !out.has(r.classArmId)) out.set(r.classArmId, r.teacherId);
+    return out;
+  }
+
+  /** The active arms this teacher is form teacher of, recorded either way. */
+  private async formArmsOf(teacherId: string) {
+    const legacy = { isPrimary: true, subjectId: null };
+    const [direct, rows] = await Promise.all([
+      this.prisma.classArm.findMany({ where: { classTeacherId: teacherId, isActive: true }, select: { id: true } }),
+      // Every old-style row on the arms where this teacher has one, so another teacher's newer row can win
+      this.prisma.classTeacher.findMany({
+        where: { ...legacy, classArm: { isActive: true, classTeacherId: null, classTeachers: { some: { teacherId, ...legacy } } } },
+        orderBy: { createdAt: 'desc' },
+        select: { classArmId: true, teacherId: true },
+      }),
+    ]);
+    const winners = new Map<string, string>();
+    for (const r of rows) if (r.classArmId && !winners.has(r.classArmId)) winners.set(r.classArmId, r.teacherId);
+    return [...direct, ...[...winners].filter(([, t]) => t === teacherId).map(([id]) => ({ id }))];
   }
 
   private isFormTeacher(a: Actor, ctx: ArmContext) {
@@ -117,7 +153,7 @@ export class ResultsService {
     armId: string,
     preloadedPolicy?: Awaited<ReturnType<SchoolSettingsService['getGradingPolicy']>>,
   ): Promise<ArmContext> {
-    const [term, arm, policy, enrollmentRows] = await Promise.all([
+    const [term, arm, policy, enrollmentRows, legacyForm] = await Promise.all([
       this.prisma.term.findFirst({
         where: { id: termId, academicSession: { schoolId } },
         select: { id: true, name: true, endDate: true, nextTermBegins: true, resultsReleaseAt: true, academicSessionId: true, academicSession: { select: { name: true } } },
@@ -138,6 +174,7 @@ export class ResultsService {
           student: { select: { id: true, userId: true, firstName: true, lastName: true, publicId: true, gender: true } },
         },
       }),
+      this.formTeacherFromRows([armId]),
     ]);
     if (!term) throw new NotFoundException('Term not found');
     if (!arm) throw new NotFoundException('Class not found');
@@ -160,11 +197,11 @@ export class ResultsService {
       }),
       this.prisma.classTeacher.findMany({
         where: { classArmId: armId, subjectId: { not: null }, OR: [{ sessionId: term.academicSessionId }, { sessionId: null }] },
-        select: { subjectId: true, teacherId: true, subjectRef: { select: { name: true } } },
+        select: { subjectId: true, teacherId: true, subjectRef: { select: { name: true } }, teacher: { select: { firstName: true, lastName: true } } },
       }),
       this.prisma.optionBlockOption.findMany({
         where: { block: { schoolId, classLevelId: arm.classLevel.id } },
-        select: { subjectId: true, teacherId: true, subject: { select: { name: true } } },
+        select: { subjectId: true, teacherId: true, subject: { select: { name: true } }, teacher: { select: { firstName: true, lastName: true } } },
       }),
       this.prisma.studentSubjectChoice.findMany({
         where: { schoolId, academicSessionId: term.academicSessionId, studentId: { in: studentIds } },
@@ -298,13 +335,19 @@ export class ResultsService {
       },
       arm: {
         id: arm.id, name: arm.name, levelId: arm.classLevel.id, levelName: arm.classLevel.name, levelType: arm.classLevel.type,
-        classTeacherId: arm.classTeacherId, trackSubjectIds: arm.track?.subjectIds ?? [],
+        classTeacherId: arm.classTeacherId ?? legacyForm.get(arm.id) ?? null,
+        trackSubjectIds: arm.track?.subjectIds ?? [],
       },
       students: enrollments.map((e) => ({
         enrollmentId: e.id, studentId: e.student.id, userId: e.student.userId,
         name: `${e.student.firstName} ${e.student.lastName}`.trim(), publicId: e.student.publicId, gender: e.student.gender,
       })),
       subjects: subjectRows.map((s) => ({ id: s.id, name: s.name, teacherIds: teacherIdsFor(s.id) })),
+      teacherNames: new Map(
+        [...assigned, ...blockOptions]
+          .filter((x) => x.teacherId && x.teacher)
+          .map((x) => [x.teacherId!, `${x.teacher!.firstName} ${x.teacher!.lastName}`.trim()]),
+      ),
       subjectsByStudent,
       columnsBySubject,
       grades: grades
@@ -397,7 +440,7 @@ export class ResultsService {
       orderBy: [{ classLevel: { level: 'asc' } }, { name: 'asc' }],
     });
     const armIds = arms.map((x) => x.id);
-    const [enrollRows, plan, assigned, sheets, results] = await Promise.all([
+    const [enrollRows, plan, assigned, sheets, results, legacyForm] = await Promise.all([
       this.prisma.enrollment.findMany({
         where: { schoolId, classArmId: { in: armIds }, OR: [{ termId }, { termId: null, isActive: true }] },
         select: { id: true, termId: true, classArmId: true, studentId: true },
@@ -415,7 +458,15 @@ export class ResultsService {
         where: { termId, classArmId: { in: armIds } },
         select: { classArmId: true, status: true, releasedAt: true, studentsNotifiedAt: true },
       }),
+      // Older classes name their form teacher in a ClassTeacher row instead of on the arm
+      this.prisma.classTeacher.findMany({
+        where: { classArmId: { in: arms.filter((x) => !x.classTeacher).map((x) => x.id) }, isPrimary: true, subjectId: null },
+        orderBy: { createdAt: 'desc' },
+        select: { classArmId: true, teacher: { select: { firstName: true, lastName: true } } },
+      }),
     ]);
+    const legacyFormByArm = new Map<string, { firstName: string; lastName: string }>();
+    for (const r of legacyForm) if (r.classArmId && !legacyFormByArm.has(r.classArmId)) legacyFormByArm.set(r.classArmId, r.teacher);
     // One enrollment per student per arm, preferring this term's
     const enrollByKey = new Map<string, (typeof enrollRows)[number]>();
     for (const e of enrollRows) {
@@ -460,7 +511,10 @@ export class ResultsService {
         return {
           armId: arm.id,
           name: `${arm.classLevel.name} ${arm.name}`.trim(),
-          formTeacher: arm.classTeacher ? `${arm.classTeacher.firstName} ${arm.classTeacher.lastName}`.trim() : null,
+          formTeacher: (() => {
+            const t = arm.classTeacher ?? legacyFormByArm.get(arm.id);
+            return t ? `${t.firstName} ${t.lastName}`.trim() : null;
+          })(),
           students: studentsHere.length,
           subjects: subjects.size,
           sheetsSubmitted: armSheets.filter((x) => x.status === 'SUBMITTED').length,
@@ -479,15 +533,17 @@ export class ResultsService {
   async myClasses(schoolId: string, termId: string, user: UserWithContext) {
     const a = await this.actor(schoolId, user);
     if (!a.teacherId) return { arms: [] };
-    const term = await this.prisma.term.findFirst({ where: { id: termId, academicSession: { schoolId } }, select: { academicSessionId: true } });
-    if (!term) throw new NotFoundException('Term not found');
-    const [teaching, form] = await Promise.all([
+    const [term, allTeaching, form] = await Promise.all([
+      this.prisma.term.findFirst({ where: { id: termId, academicSession: { schoolId } }, select: { academicSessionId: true } }),
+      // Every session's rows, narrowed to this term's session below, so this needn't wait for the term
       this.prisma.classTeacher.findMany({
-        where: { teacherId: a.teacherId, classArmId: { not: null }, subjectId: { not: null }, OR: [{ sessionId: term.academicSessionId }, { sessionId: null }] },
-        select: { classArmId: true, subjectId: true, subjectRef: { select: { name: true } } },
+        where: { teacherId: a.teacherId, classArmId: { not: null }, subjectId: { not: null } },
+        select: { classArmId: true, subjectId: true, sessionId: true, subjectRef: { select: { name: true } } },
       }),
-      this.prisma.classArm.findMany({ where: { classTeacherId: a.teacherId, isActive: true }, select: { id: true } }),
+      this.formArmsOf(a.teacherId!),
     ]);
+    if (!term) throw new NotFoundException('Term not found');
+    const teaching = allTeaching.filter((t) => t.sessionId === null || t.sessionId === term.academicSessionId);
     const ids = [...new Set([...teaching.map((t) => t.classArmId!), ...form.map((f) => f.id)])];
     if (!ids.length) return { arms: [] };
     const subjectIds = [...new Set(teaching.map((t) => t.subjectId!))];
@@ -578,7 +634,9 @@ export class ResultsService {
     const teachesHere = ctx.subjects.some((s) => a.teacherId && s.teacherIds.includes(a.teacherId));
     if (!a.isAdmin && !this.isFormTeacher(a, ctx) && !teachesHere) throw new ForbiddenException('This is not one of your classes');
     const result = this.calculate(ctx);
-    const teacherNames = await this.teacherNames(ctx.subjects.flatMap((s) => s.teacherIds));
+    const ids = ctx.subjects.flatMap((s) => s.teacherIds);
+    // Loaded with the class; ask the database only for a name it somehow missed
+    const teacherNames = ctx.teacherNames && ids.every((id) => ctx.teacherNames!.has(id)) ? ctx.teacherNames : await this.teacherNames(ids);
     return {
       term: { id: ctx.term.id, name: ctx.term.name, session: ctx.term.sessionName },
       arm: { id: ctx.arm.id, name: `${ctx.arm.levelName} ${ctx.arm.name}`.trim() },
@@ -1425,9 +1483,10 @@ export class ResultsService {
   /** Released reports for an arm (for the batch PDF). */
   async releasedReports(schoolId: string, termId: string, armId: string, user: UserWithContext) {
     const a = await this.actor(schoolId, user);
-    const arm = await this.prisma.classArm.findFirst({ where: { id: armId, classLevel: { schoolId } }, select: { classTeacherId: true } });
+    const arm = await this.prisma.classArm.findFirst({ where: { id: armId, classLevel: { schoolId } }, select: { id: true, classTeacherId: true } });
     if (!arm) throw new NotFoundException('Class not found');
-    if (!a.isAdmin && arm.classTeacherId !== a.teacherId) throw new ForbiddenException('Only the form teacher or the principal can print these');
+    const formTeacherId = arm.classTeacherId ?? (await this.formTeacherFromRows([arm.id])).get(arm.id) ?? null;
+    if (!a.isAdmin && formTeacherId !== a.teacherId) throw new ForbiddenException('Only the form teacher or the principal can print these');
     const rows = await this.prisma.studentTermReport.findMany({
       where: { schoolId, termId, classArmId: armId, snapshot: { not: Prisma.AnyNull } },
       select: { snapshot: true },

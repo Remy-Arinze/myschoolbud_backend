@@ -29,7 +29,8 @@ class SaveCellsDto {
 }
 
 class ReasonDto {
-  @IsString() @MaxLength(500) reason: string;
+  // Optional here so the service can say what is missing in plain words
+  @IsOptional() @IsString() @MaxLength(500) reason?: string;
 }
 
 class CommentItemDto {
@@ -154,7 +155,7 @@ export class ResultsController {
     @Param('schoolId') s: string, @Param('termId') t: string, @Param('armId') a: string, @Param('subjectId') sub: string,
     @Body() dto: ReasonDto, @CurrentUser() user: UserWithContext,
   ) {
-    return ResponseDto.ok(await this.results.returnSheet(s, t, a, sub, dto.reason, user), 'Sheet returned');
+    return ResponseDto.ok(await this.results.returnSheet(s, t, a, sub, dto.reason ?? '', user), 'Sheet returned');
   }
 
   @Put('assessments/:assessmentId/column')
@@ -211,7 +212,7 @@ export class ResultsController {
     @Param('schoolId') s: string, @Param('termId') t: string, @Param('armId') a: string,
     @Body() dto: ReasonDto, @CurrentUser() user: UserWithContext,
   ) {
-    return ResponseDto.ok(await this.results.reopen(s, t, a, dto.reason, user), 'Class reopened');
+    return ResponseDto.ok(await this.results.reopen(s, t, a, dto.reason ?? '', user), 'Class reopened');
   }
 
   /** Every released card in the arm, one PDF. */
