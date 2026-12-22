@@ -512,7 +512,7 @@ export class PaymentsService {
     const when = this.when(sub.endDate);
     const body = `We'll charge ${this.naira(amount)} to your ${this.cardLabel(sub)} on ${when} to renew your plan.`;
     await this.notifications
-      .notifySchoolAdmins(sub.schoolId, {
+      .notifySchoolLeaders(sub.schoolId, {
         type: 'SUBSCRIPTION_BILLING_REMINDER',
         title: 'Subscription',
         subtitle: 'Renews soon',
@@ -548,7 +548,7 @@ export class PaymentsService {
       ? `We couldn't charge your ${this.cardLabel(sub)} for your plan, and won't try again. Renew on the Plan & billing page to avoid a pause.`
       : `We couldn't charge your ${this.cardLabel(sub)} for your plan${reason ? ` (${reason})` : ''}. We'll try again, or you can renew now with another card.`;
     await this.notifications
-      .notifySchoolAdmins(sub.schoolId, {
+      .notifySchoolLeaders(sub.schoolId, {
         type: 'SUBSCRIPTION_BILLING_REMINDER',
         title: 'Subscription',
         subtitle: 'Payment failed',

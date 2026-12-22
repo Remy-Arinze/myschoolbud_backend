@@ -16,7 +16,7 @@ function setup(subs: { remind?: any[]; charge?: any[] }, paystackReply: any) {
     $transaction: jest.fn().mockResolvedValue([]),
   };
   const audit: any = { logChange: jest.fn() };
-  const notifications: any = { notifySchoolAdmins: jest.fn().mockResolvedValue(undefined) };
+  const notifications: any = { notifySchoolAdmins: jest.fn().mockResolvedValue(undefined), notifySchoolLeaders: jest.fn().mockResolvedValue(undefined) };
   const email: any = { sendBillingEmail: jest.fn().mockResolvedValue(undefined) };
   const config: any = { get: jest.fn().mockReturnValue('sk_test_x') };
   const service = new PaymentsService(config, prisma, {} as any, {} as any, {} as any, audit, {} as any, notifications, email, { priceForSchool: async () => null } as any);

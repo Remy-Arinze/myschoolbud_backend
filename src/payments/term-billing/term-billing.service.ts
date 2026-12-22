@@ -1095,7 +1095,7 @@ export class TermBillingService {
     const when = day(after);
     const capLine = cap != null && cap < perTerm ? ` Your first term bill will be no more than ${naira(cap)}, what you pay now for a term.` : '';
 
-    await this.notifications.notifySchoolAdmins(sub.schoolId, {
+    await this.notifications.notifySchoolLeaders(sub.schoolId, {
       type: 'SUBSCRIPTION_BILLING_REMINDER',
       title: 'Subscription',
       subtitle: soon ? 'Your plan moves to term billing soon' : 'Schoolbud is now billed per term',
@@ -1369,7 +1369,7 @@ export class TermBillingService {
           ? `${bill.label}: ${bill.students} students counted. Your whole-year payment covers this term.`
           : `${bill.label}: ${bill.students} students counted. Nothing to pay this term.`
         : `${bill.label}: ${bill.students} students counted, ${naira(amount)} due by ${day(bill.dueDate)}.${sub?.autoRenew && sub.cardLast4 ? ` We'll charge your card ending ${sub.cardLast4} that day.` : ''}`;
-      await this.notifications.notifySchoolAdmins(bill.schoolId, {
+      await this.notifications.notifySchoolLeaders(bill.schoolId, {
         type: 'SUBSCRIPTION_BILLING_REMINDER',
         title: 'Subscription',
         subtitle: covered ? 'Term counted' : 'Term bill ready',
@@ -1407,7 +1407,7 @@ export class TermBillingService {
       const body = card
         ? `We'll charge ${naira(Number(bill.amountDue))} to your card ending ${sub.cardLast4} on ${day(bill.dueDate)} for ${bill.label}.`
         : `${naira(Number(bill.amountDue))} for ${bill.label} is due on ${day(bill.dueDate)}.`;
-      await this.notifications.notifySchoolAdmins(bill.schoolId, {
+      await this.notifications.notifySchoolLeaders(bill.schoolId, {
         type: 'SUBSCRIPTION_BILLING_REMINDER',
         title: 'Subscription',
         subtitle: 'Bill due soon',
@@ -1429,7 +1429,7 @@ export class TermBillingService {
       const body = lastTry
         ? `We couldn't charge your card ending ${sub.cardLast4} for ${bill.label} and won't try again. Pay on the Plan & billing page to avoid a pause.`
         : `We couldn't charge your card ending ${sub.cardLast4} for ${bill.label}${reason ? ` (${reason})` : ''}. We'll try again tomorrow, or you can pay now.`;
-      await this.notifications.notifySchoolAdmins(bill.schoolId, {
+      await this.notifications.notifySchoolLeaders(bill.schoolId, {
         type: 'SUBSCRIPTION_BILLING_REMINDER',
         title: 'Subscription',
         subtitle: 'Payment failed',

@@ -187,6 +187,22 @@ export class NotificationService {
     await this.notifyUsers(ids, { ...data, schoolId, role: 'SCHOOL_ADMIN' });
   }
 
+  /** Plan and billing notices: only principals and the owner, who can pay or change the plan. */
+  async notifySchoolLeaders(
+    schoolId: string,
+    data: {
+      type: string;
+      title: string;
+      subtitle?: string | null;
+      body: string;
+      link?: string | null;
+      metadata?: Record<string, unknown> | null;
+    },
+  ) {
+    const ids = await this.inbox.getSchoolLeaderUserIds(schoolId);
+    await this.notifyUsers(ids, { ...data, schoolId, role: 'SCHOOL_ADMIN' });
+  }
+
   // ─── Persist existing SSE events ─────────────────────────
 
   private async persistSubmission(payload: SubmissionNotificationPayload) {
