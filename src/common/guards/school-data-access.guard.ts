@@ -16,7 +16,8 @@ import { UserWithContext } from '../../auth/types/user-with-context.type';
  * For STUDENT:
  * - Extracts schoolId from JWT (set at login based on active enrollment)
  * - If no schoolId in JWT, tries to find active enrollment
- * - Allows access even without active enrollment (for transcript access)
+ * - A school's pages need an active enrollment there (one school at a time)
+ * - With no school in the JWT, still let in: their own records live under students/me
  */
 @Injectable()
 export class SchoolDataAccessGuard implements CanActivate {
@@ -60,10 +61,12 @@ export class SchoolDataAccessGuard implements CanActivate {
           },
         });
 
-        if (student && student.enrollments.length > 0) {
-          request.schoolId = student.enrollments[0].schoolId;
-          return true;
+        const currentSchoolId = student?.enrollments[0]?.schoolId ?? null;
+        // A school's own pages only for the school they study at now
+        if (requestedSchoolId && requestedSchoolId !== currentSchoolId) {
+          throw new ForbiddenException('You can only access data from your own school');
         }
+        if (currentSchoolId) request.schoolId = currentSchoolId;
         // Student with no active enrollment - can still access transcripts
         return true;
       }
@@ -84,10 +87,13 @@ export class SchoolDataAccessGuard implements CanActivate {
     }
 
     // ✅ Verify the schoolId in JWT is valid for this user
-    // The JWT strategy loaded this user's admin profiles moments ago, in this same request.
-    const loadedAdmins = (user as { schoolAdmins?: Array<{ schoolId: string }> }).schoolAdmins;
+    // The JWT strategy loaded this user's admin and teacher profiles moments ago, in this same request,
+    // from the sign-in cache: at most 15s old and cleared by any write to those tables (auth-cache.ts),
+    // so a teacher removed from the school loses access on their next request.
+    const loaded = user as { schoolAdmins?: Array<{ schoolId: string }>; teacherProfiles?: Array<{ schoolId: string }> };
+    const holds = (rows?: Array<{ schoolId: string }>) => Array.isArray(rows) && rows.some((r) => r.schoolId === userSchoolId);
     const isValidSchool =
-      user.role === 'SCHOOL_ADMIN' && Array.isArray(loadedAdmins) && loadedAdmins.some((a) => a.schoolId === userSchoolId)
+      (user.role === 'SCHOOL_ADMIN' && holds(loaded.schoolAdmins)) || (user.role === 'TEACHER' && holds(loaded.teacherProfiles))
         ? true
         : await this.verifyUserSchoolAccess(user.id, userSchoolId, user.role);
     if (!isValidSchool) {
@@ -104,34 +110,22 @@ export class SchoolDataAccessGuard implements CanActivate {
     schoolId: string,
     role: string
   ): Promise<boolean> {
-    // For STUDENT, verify they have an enrollment (active or inactive) in this school
+    // For STUDENT, verify they study at this school now: one enrollment at a time. Records from
+    // schools they've left reach them through their own account (students/me/...), not a school's pages.
     if (role === 'STUDENT') {
-      const student = await this.prisma.student.findUnique({
-        where: { userId },
-      });
-
-      if (!student) {
-        return false;
-      }
-
       const enrollment = await this.prisma.enrollment.findFirst({
-        where: { studentId: student.id, schoolId },
+        where: { schoolId, isActive: true, student: { userId } },
+        select: { id: true },
       });
       return !!enrollment;
     }
 
-    // For SCHOOL_ADMIN/TEACHER, verify they have a profile in this school
-    const schoolAdmin = await this.prisma.schoolAdmin.findFirst({
-      where: { userId, schoolId },
-    });
-
-    if (schoolAdmin) return true;
-
-    const teacher = await this.prisma.teacher.findFirst({
-      where: { userId, schoolId },
-    });
-
-    return !!teacher;
+    // For SCHOOL_ADMIN/TEACHER, verify they have a profile in this school (both asked at once)
+    const [schoolAdmin, teacher] = await Promise.all([
+      this.prisma.schoolAdmin.findFirst({ where: { userId, schoolId }, select: { id: true } }),
+      this.prisma.teacher.findFirst({ where: { userId, schoolId }, select: { id: true } }),
+    ]);
+    return !!schoolAdmin || !!teacher;
   }
 
   private async extractSchoolIdFromUser(user: UserWithContext): Promise<string | null> {

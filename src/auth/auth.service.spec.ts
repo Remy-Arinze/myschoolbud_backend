@@ -222,6 +222,77 @@ describe('AuthService', () => {
       expect(result).toHaveProperty('refreshToken', mockNewTokens.refreshToken);
     });
 
+    describe('a student who changed school', () => {
+      const student = () => ({ ...TestUtils.createMockUser(), role: 'STUDENT', accountStatus: 'ACTIVE' });
+      const signedPayload = () => (jwtService.sign as jest.Mock).mock.calls[0][0];
+
+      it('moves the new token to the school they are enrolled at now', async () => {
+        const u = student();
+        jwtService.verify.mockReturnValue({ sub: u.id, role: 'STUDENT', schoolId: 'old-school', publicId: 'P1', profileId: 'S1' } as any);
+        (prisma.user.findUnique as jest.Mock).mockResolvedValue(u as any);
+        (prisma.enrollment.findFirst as jest.Mock).mockResolvedValue({ schoolId: 'new-school' });
+        jwtService.sign.mockReturnValue('t');
+
+        await service.refreshToken(mockRefreshToken);
+
+        expect(prisma.enrollment.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { isActive: true, student: { userId: u.id } } }));
+        expect(signedPayload()).toMatchObject({ schoolId: 'new-school', publicId: 'P1', profileId: 'S1' });
+      });
+
+      it('drops the school when they study nowhere now, so only their own records open', async () => {
+        const u = student();
+        jwtService.verify.mockReturnValue({ sub: u.id, role: 'STUDENT', schoolId: 'old-school' } as any);
+        (prisma.user.findUnique as jest.Mock).mockResolvedValue(u as any);
+        (prisma.enrollment.findFirst as jest.Mock).mockResolvedValue(null);
+        jwtService.sign.mockReturnValue('t');
+
+        await service.refreshToken(mockRefreshToken);
+
+        expect(signedPayload()).not.toHaveProperty('schoolId');
+      });
+
+      it('keeps the school for a student still enrolled there, and for staff', async () => {
+        const u = student();
+        jwtService.verify.mockReturnValue({ sub: u.id, role: 'STUDENT', schoolId: 'same' } as any);
+        (prisma.user.findUnique as jest.Mock).mockResolvedValue(u as any);
+        (prisma.enrollment.findFirst as jest.Mock).mockResolvedValue({ schoolId: 'same' });
+        jwtService.sign.mockReturnValue('t');
+        await service.refreshToken(mockRefreshToken);
+        expect(signedPayload()).toMatchObject({ schoolId: 'same' });
+
+        (jwtService.sign as jest.Mock).mockClear();
+        (prisma.enrollment.findFirst as jest.Mock).mockClear();
+        authCache.clear();
+        const teacher = { ...TestUtils.createMockUser(), role: 'TEACHER', accountStatus: 'ACTIVE' };
+        jwtService.verify.mockReturnValue({ sub: teacher.id, role: 'TEACHER', schoolId: 'school-t' } as any);
+        (prisma.user.findUnique as jest.Mock).mockResolvedValue(teacher as any);
+        await service.refreshToken(mockRefreshToken);
+        expect(signedPayload()).toMatchObject({ schoolId: 'school-t' });
+        expect(prisma.enrollment.findFirst).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('signing in through a school portal, as a student', () => {
+      const hint = (enrollments: Array<{ schoolId: string; isActive?: boolean }>, portal: string) =>
+        (service as any).applyPortalSchoolHint(
+          { role: 'STUDENT', studentProfile: { publicId: 'P1', enrollments } },
+          { currentSchoolId: null, currentPublicId: null, currentProfileId: 'S1' },
+          portal,
+        );
+
+      it('opens the school they study at now, even through a past school portal', () => {
+        expect(hint([{ schoolId: 'new', isActive: true }, { schoolId: 'old', isActive: false }], 'old').currentSchoolId).toBe('new');
+      });
+
+      it('opens the portal school when that is where they study', () => {
+        expect(hint([{ schoolId: 'here', isActive: true }], 'here').currentSchoolId).toBe('here');
+      });
+
+      it('signs in with no school when they study nowhere now', () => {
+        expect(hint([{ schoolId: 'old', isActive: false }], 'old').currentSchoolId).toBeNull();
+      });
+    });
+
     it('should throw UnauthorizedException for invalid refresh token', async () => {
       jwtService.verify.mockImplementation(() => {
         throw new Error('Invalid token');

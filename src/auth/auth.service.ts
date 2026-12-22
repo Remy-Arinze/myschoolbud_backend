@@ -87,12 +87,13 @@ export class AuthService {
       };
     }
     if (user.role === 'STUDENT') {
-      const enrollment = user.studentProfile?.enrollments?.find((e: any) => e.schoolId === portalSchoolId);
-      if (!enrollment) {
-        throw new UnauthorizedException('This account belongs to another school.');
-      }
+      // A student studies at one school at a time. Through any school's portal they open the school
+      // they're enrolled at now (the app then sends them to that school's own portal); a student
+      // with no current school still signs in, to their own records.
+      const active = (user.studentProfile?.enrollments ?? []).filter((e: any) => e.isActive !== false);
+      const enrollment = active.find((e: any) => e.schoolId === portalSchoolId) ?? active[0] ?? null;
       return {
-        currentSchoolId: enrollment.schoolId,
+        currentSchoolId: enrollment?.schoolId ?? null,
         currentPublicId: user.studentProfile?.publicId || null,
         currentProfileId: current.currentProfileId,
       };
@@ -911,11 +912,23 @@ export class AuthService {
         ? Math.floor(user.passwordChangedAt.getTime() / 1000)
         : undefined;
 
-      // Generate new tokens (preserve school context from original token)
+      // Keep the token's school, except for a student who has since moved: they follow their
+      // current enrollment (or have no school, and see only their own records).
+      let schoolId: string | undefined = payload.schoolId;
+      if (user.role === 'STUDENT') {
+        const current = await this.prisma.enrollment.findFirst({
+          where: { isActive: true, student: { userId: user.id } },
+          orderBy: { enrollmentDate: 'desc' },
+          select: { schoolId: true },
+        });
+        if (current?.schoolId !== payload.schoolId) schoolId = current?.schoolId;
+      }
+
+      // Generate new tokens
       const newPayload: JwtPayload = {
         sub: user.id,
         role: user.role,
-        ...(payload.schoolId && { schoolId: payload.schoolId }),
+        ...(schoolId && { schoolId }),
         ...(payload.publicId && { publicId: payload.publicId }),
         ...(payload.profileId && { profileId: payload.profileId }),
         ...(payload.contextRole && { contextRole: payload.contextRole }),
