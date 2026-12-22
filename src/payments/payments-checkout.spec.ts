@@ -43,10 +43,17 @@ describe('checkout quote', () => {
     const paidAt = new Date(Date.now() - 15 * DAY);
     const sub = { id: 'sub', tier: SubscriptionTier.PRO, endDate: new Date(Date.now() + 15 * DAY) };
     const { service } = makeService(sub, { monthlyPrice: 100000, yearlyPrice: 0 }, { amount: 30000, paidAt });
-    const q = await service.quoteCheckout('s1', SubscriptionTier.PRO_PLUS, false);
+    const q = await service.quoteCheckout('s1', SubscriptionTier.CUSTOM, false);
     expect(q.mode).toBe('UPGRADE');
     expect(q.amount).toBeGreaterThanOrEqual(84999);
     expect(q.amount).toBeLessThanOrEqual(85001);
+  });
+
+  it('refuses Enterprise to a school not already on it, and still renews one that is', async () => {
+    const pro = { id: 'sub', tier: SubscriptionTier.PRO, endDate: new Date(Date.now() + 15 * DAY) };
+    await expect(makeService(pro).service.quoteCheckout('s1', SubscriptionTier.PRO_PLUS, false)).rejects.toThrow(/school groups/);
+    const ent = { id: 'sub', tier: SubscriptionTier.PRO_PLUS, endDate: new Date(Date.now() + 5 * DAY) };
+    await expect(makeService(ent).service.quoteCheckout('s1', SubscriptionTier.PRO_PLUS, false)).resolves.toMatchObject({ mode: 'RENEW' });
   });
 
   it('refuses a smaller paid plan while the current one runs', async () => {

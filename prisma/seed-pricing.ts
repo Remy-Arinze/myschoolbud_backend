@@ -2,9 +2,9 @@
  * Per-student, per-term pricing (pricing plan phase 1). Idempotent: safe on a fresh database
  * (called from seed.ts) and on an existing one (run alone: `npx tsx prisma/seed-pricing.ts`).
  *
- * - Core is created hidden (isPublic false) until term billing launches.
+ * - Core and Pro are sold per student per term (launched 22 Dec 2026, migration 20261222100000).
  * - Core and Pro get Nigeria's per-student price, volume bands and AI credits per student.
- *   Pro keeps pricingModel FLAT_PERIOD (monthly checkout) until term billing switches it.
+ * - Pro+ is shown as Enterprise: a quoted deal for school groups.
  * - Free drops to 50 students for NEW schools. Existing Free subscriptions keep their stored cap.
  *
  * Prices live here only as the starting list; after seeding, super admin edits them on Plans.
@@ -42,7 +42,7 @@ export async function seedPricing(prisma: PrismaClient) {
         highlight: false,
         cta: 'Choose Core',
         accent: 'teal',
-        isPublic: false, // shown once term billing launches
+        isPublic: true,
         maxStudents: -1,
         maxTeachers: -1,
         maxAdmins: -1,
@@ -58,12 +58,12 @@ export async function seedPricing(prisma: PrismaClient) {
         ] as unknown as Prisma.InputJsonValue,
       },
     });
-    console.log('  ✅ Plan: Core (hidden until term billing)');
+    console.log('  ✅ Plan: Core');
   } else {
     console.log('  ⏭️ Core exists');
   }
 
-  // Pro: per-student settings ready for the switch; still sold monthly for now
+  // Pro: per-student settings
   const pro = await prisma.subscriptionPlan.findFirst({ where: { tierCode: 'PRO', isPublic: true, customSchoolId: null } });
   if (pro) {
     await prisma.subscriptionPlan.update({
@@ -93,6 +93,15 @@ export async function seedPricing(prisma: PrismaClient) {
     });
     console.log(`  ✅ ${plan.name}: ₦${price.termPricePerStudent} per student per term in Nigeria`);
   }
+
+  // Launched: Pro is sold per term once it has a price; Pro+ is Enterprise
+  if (pro && (await prisma.planPrice.count({ where: { planId: pro.id, country: 'NG', isActive: true } }))) {
+    await prisma.subscriptionPlan.update({ where: { id: pro.id }, data: { pricingModel: 'PER_STUDENT_TERM' } });
+  }
+  await prisma.subscriptionPlan.updateMany({
+    where: { tierCode: 'PRO_PLUS', customSchoolId: null },
+    data: { name: 'Enterprise', description: 'For school groups: one deal across all your schools', cta: 'Talk to us' },
+  });
 
   // Free: 50 for schools that join from now on; stored caps on existing subscriptions are left alone
   const free = await prisma.subscriptionPlan.findFirst({ where: { tierCode: 'FREE', isPublic: true, customSchoolId: null } });

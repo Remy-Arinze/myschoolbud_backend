@@ -157,7 +157,11 @@ export class PaymentsService {
     isYearly: boolean,
   ): Promise<{ amount: number; mode: 'NEW' | 'RENEW' | 'UPGRADE'; fullPrice: number }> {
     const fullPrice = await this.getPlanPrice(tier, isYearly);
-    const current = await this.prisma.subscription.findUnique({ where: { schoolId }, select: { billingModel: true } });
+    const current = await this.prisma.subscription.findUnique({ where: { schoolId }, select: { billingModel: true, tier: true } });
+    // Enterprise is a deal for school groups, set up by our team; only a school already on it renews here
+    if (tier === SubscriptionTier.PRO_PLUS && current?.tier !== SubscriptionTier.PRO_PLUS) {
+      throw new BadRequestException('Enterprise is arranged with our team for school groups. Talk to us at sales@myschoolbud.com.');
+    }
     if (current?.billingModel === 'PER_STUDENT_TERM' || (await this.isPerStudentPlan(schoolId, tier))) {
       throw new BadRequestException('This plan is billed per student each term. Choose it on the Plan & billing page.');
     }
@@ -395,7 +399,7 @@ export class PaymentsService {
     ]);
 
     for (const sub of toRemind) {
-      if (await this.isPerStudentPlan(sub.schoolId, sub.tier as any)) continue;
+      if (await this.isPerStudentPlan(sub.schoolId, (sub.pendingTier ?? sub.tier) as any)) continue;
       if (sub.renewalReminderFor?.getTime() === sub.endDate!.getTime()) continue;
       await this.prisma.subscription.update({ where: { id: sub.id }, data: { renewalReminderFor: sub.endDate } });
       await this.sendChargeReminder(sub, sub.school.name);
@@ -404,7 +408,7 @@ export class PaymentsService {
 
     for (const sub of toCharge) {
       // A plan now sold per term is not renewed monthly: the school moves to term billing instead
-      if (await this.isPerStudentPlan(sub.schoolId, sub.tier as any)) continue;
+      if (await this.isPerStudentPlan(sub.schoolId, (sub.pendingTier ?? sub.tier) as any)) continue;
       const ok = await this.chargeSavedCard(sub, sub.school.name, now);
       if (ok === true) result.charged++;
       else if (ok === false) result.failed++;
@@ -574,7 +578,7 @@ export class PaymentsService {
   }
 
   private planName(tier: string, isYearly: boolean) {
-    const name = tier === 'PRO_PLUS' ? 'Pro+' : tier === 'PRO' ? 'Pro' : tier;
+    const name = tier === 'PRO_PLUS' ? 'Enterprise' : tier === 'PRO' ? 'Pro' : tier;
     return `${name}, ${isYearly ? 'yearly' : 'monthly'}`;
   }
 
@@ -602,7 +606,7 @@ export class PaymentsService {
           ? `We renewed your plan with your card ending ${r.last4 ?? '••••'}. Thank you.`
           : 'Thank you. Your plan is active.',
         rows: [
-          ['Plan', r.tier === 'PRO_PLUS' ? 'Pro+' : r.tier === 'PRO' ? 'Pro' : r.tier],
+          ['Plan', r.tier === 'PRO_PLUS' ? 'Enterprise' : r.tier === 'PRO' ? 'Pro' : r.tier],
           ['Amount', this.naira(r.amount)],
           ['Paid until', this.when(r.endDate)],
           ['Auto-renew', r.autoRenew ? `On${r.last4 ? `, card ending ${r.last4}` : ''}` : 'Off'],

@@ -75,8 +75,10 @@ interface IssueOptions {
 
 const naira = (n: number) =>
   `₦${n.toLocaleString('en-NG', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
+/** The second notice about the move to term billing goes out this long before the paid period ends. */
+const MOVE_NOTICE_LEAD_MS = 7 * 86_400_000;
 const day = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Lagos' });
-const tierName = (t: string) => (t === 'PRO_PLUS' ? 'Pro+' : t === 'CORE' ? 'Core' : t === 'PRO' ? 'Pro' : t === 'FREE' ? 'Free' : 'Custom');
+const tierName = (t: string) => (t === 'PRO_PLUS' ? 'Enterprise' : t === 'CORE' ? 'Core' : t === 'PRO' ? 'Pro' : t === 'FREE' ? 'Free' : 'Custom');
 
 /**
  * Per-student, per-term billing (pricing plan phase 2).
@@ -762,7 +764,7 @@ export class TermBillingService {
    * - Down (Pro → Core): waits for the next term's bill. Choosing the current plan cancels that.
    */
   async choosePlan(schoolId: string, tier: SubscriptionTier, actorUserId: string, now = new Date()) {
-    if (!['CORE', 'PRO'].includes(tier)) throw new BadRequestException('Choose Core or Pro. Larger schools get a quote from us.');
+    if (!['CORE', 'PRO'].includes(tier)) throw new BadRequestException('Choose Core or Pro. School groups get an Enterprise deal from our team.');
     const plan = await this.pricing.priceForSchool(schoolId, tier);
     if (!plan) throw new BadRequestException('That plan is not available in your country yet.');
     if (plan.pricingModel !== 'PER_STUDENT_TERM') throw new BadRequestException('That plan is still sold monthly. Term billing opens soon.');
@@ -771,6 +773,14 @@ export class TermBillingService {
     const periods = await this.periodsForSchool(schoolId);
     const running = runningPeriod(periods, now);
     const onTerm = sub.billingModel === 'PER_STUDENT_TERM' && sub.tier !== 'FREE';
+
+    // Still inside a monthly/yearly period already paid for: nothing to pay now. The school moves
+    // to term billing when that period ends (moveFromMonthly), on the plan it picks here.
+    if (!onTerm && sub.tier !== 'FREE' && sub.endDate && sub.endDate > now) {
+      const pendingTier = tier === sub.tier ? null : tier;
+      if (sub.pendingTier !== pendingTier) await this.prisma.subscription.update({ where: { id: sub.id }, data: { pendingTier } });
+      return { action: 'MOVES' as const, on: sub.endDate.toISOString(), tier };
+    }
 
     if (!onTerm) {
       const tail = running && remainingFraction(running, now) < TAIL_SHARE;
@@ -929,7 +939,8 @@ export class TermBillingService {
    * 4. reminders before the due date, and saved cards charged on it.
    */
   async runDaily(now = new Date()) {
-    const result = { moved: 0, issued: 0, holding: 0, reminded: 0, charged: 0, failed: 0 };
+    const result = { told: 0, moved: 0, issued: 0, holding: 0, reminded: 0, charged: 0, failed: 0 };
+    result.told = await this.noticeMoves(now);
     result.moved = await this.moveFromMonthly(now);
 
     const subs = await this.prisma.subscription.findMany({
@@ -999,7 +1010,7 @@ export class TermBillingService {
     let moved = 0;
     for (const sub of subs) {
       try {
-        const plan = await this.pricing.priceForSchool(sub.schoolId, sub.tier);
+        const plan = await this.pricing.priceForSchool(sub.schoolId, sub.pendingTier ?? sub.tier);
         if (plan?.pricingModel !== 'PER_STUDENT_TERM') continue;
         const cap = await this.flatCap(sub);
         const periods = await this.periodsForSchool(sub.schoolId);
@@ -1042,6 +1053,81 @@ export class TermBillingService {
       }
     }
     return moved;
+  }
+
+  /**
+   * Schools still on a monthly/yearly period of a plan now sold per term hear about the move twice:
+   * once when term billing reaches them (the launch) and again a week before their period ends.
+   */
+  private async noticeMoves(now: Date): Promise<number> {
+    const subs = await this.prisma.subscription.findMany({
+      where: { billingModel: 'FLAT_PERIOD', tier: { in: PAID_TIERS }, endDate: { gt: now } },
+    });
+    let told = 0;
+    for (const sub of subs) {
+      try {
+        const tier = (sub.pendingTier ?? sub.tier) as SubscriptionTier;
+        const plan = await this.pricing.priceForSchool(sub.schoolId, tier);
+        if (plan?.pricingModel !== 'PER_STUDENT_TERM') continue;
+        const soon = sub.endDate!.getTime() - now.getTime() <= MOVE_NOTICE_LEAD_MS;
+        const key = soon ? `term-move-soon:${sub.id}:${sub.endDate!.toISOString()}` : `term-move-launch:${sub.id}`;
+        if (await this.audit.isProcessed(key)) continue;
+        // A school that hears first inside the last week gets the one "soon" message only
+        if (soon) await this.audit.recordIdempotency(`term-move-launch:${sub.id}`, 'PROCESSED', { skipped: true });
+        await this.audit.recordIdempotency(key, 'PROCESSED', { schoolId: sub.schoolId });
+        await this.noticeMove(sub, tier, soon);
+        told++;
+      } catch (e) {
+        this.logger.warn(`Term move notice for ${sub.schoolId} failed: ${e}`);
+      }
+    }
+    return told;
+  }
+
+  private async noticeMove(sub: Subscription, tier: SubscriptionTier, soon: boolean) {
+    const [cap, periods] = await Promise.all([this.flatCap(sub), this.periodsForSchool(sub.schoolId)]);
+    const after = sub.endDate!;
+    const target = runningPeriod(periods, after) ?? nextPeriod(periods, after);
+    const count = await this.countForPeriod(sub.schoolId, target);
+    const q = await this.termTotal(sub.schoolId, tier, count.total);
+    const perTerm = billMoney({ termTotal: q.quote.total, multiplier: target?.multiplier ?? 1 }).amountDue;
+    const card = sub.autoRenew && sub.cardLast4 ? ` We'll charge your card ending ${sub.cardLast4} when it's due.` : '';
+    const when = day(after);
+    const capLine = cap != null && cap < perTerm ? ` Your first term bill will be no more than ${naira(cap)}, what you pay now for a term.` : '';
+
+    await this.notifications.notifySchoolAdmins(sub.schoolId, {
+      type: 'SUBSCRIPTION_BILLING_REMINDER',
+      title: 'Subscription',
+      subtitle: soon ? 'Your plan moves to term billing soon' : 'Schoolbud is now billed per term',
+      body: `Your ${tierName(tier)} plan is paid until ${when}. After that you get one bill per school term, priced per student.${capLine}`,
+      link: '/dashboard/school/subscription',
+      metadata: { kind: soon ? 'TERM_MOVE_SOON' : 'TERM_MOVE_LAUNCH' },
+    });
+
+    const { schoolName, to } = await this.recipients(sub.schoolId, sub);
+    for (const email of to) {
+      await this.email.sendBillingEmail({
+        schoolId: sub.schoolId,
+        schoolName,
+        to: email,
+        subject: soon ? `Your Schoolbud plan moves to term billing on ${when}` : 'Schoolbud is now priced per student, per term',
+        heading: soon ? 'Term billing starts soon' : 'One bill per term',
+        message:
+          (soon
+            ? `Your current plan ends on ${when}. From then on you get one bill per school term instead of a monthly or yearly charge.`
+            : `Schoolbud plans are now priced per student for each school term, so you pay in step with your school's own calendar. Your current plan carries on unchanged until ${when}, and you don't need to do anything.`) +
+          capLine +
+          card +
+          ' Your records, people and settings stay exactly as they are.',
+        rows: [
+          ['Plan', tierName(tier)],
+          ['Paid until', when],
+          ['Students', String(count.total)],
+          ['Estimate per term', `${naira(perTerm)}${target ? ` (${target.label})` : ''}`],
+        ],
+        tone: 'info',
+      });
+    }
   }
 
   /** One term's worth of the school's last monthly/yearly payment; null when there is none. */
@@ -1224,6 +1310,13 @@ export class TermBillingService {
     };
     const [core, pro] = await Promise.all([estimate('CORE'), estimate('PRO')]);
     const open = bills.filter((b) => b.status === 'OPEN');
+    // Inside a monthly/yearly period already paid for, on a plan now sold per term: when and how it moves
+    let move: { on: Date; tier: SubscriptionTier; cap: number | null } | null = null;
+    if (sub.billingModel !== 'PER_STUDENT_TERM' && sub.tier !== 'FREE' && sub.endDate && sub.endDate > now) {
+      const moveTier = (sub.pendingTier ?? sub.tier) as SubscriptionTier;
+      const plan = await this.pricing.priceForSchool(schoolId, moveTier).catch(() => null);
+      if (plan?.pricingModel === 'PER_STUDENT_TERM') move = { on: sub.endDate, tier: moveTier, cap: await this.flatCap(sub) };
+    }
     return {
       billingModel: sub.billingModel,
       tier: sub.tier,
@@ -1240,6 +1333,7 @@ export class TermBillingService {
       students: count.total,
       sections: count.sections,
       estimates: { CORE: core, PRO: pro, chosen: estimateTier },
+      move,
       lineCredit: await this.lineCreditAvailable(schoolId),
       openBills: await Promise.all(open.map((b) => this.billView(b))),
       bills: await Promise.all(bills.filter((b) => b.status !== 'OPEN').map((b) => this.billView(b))),
