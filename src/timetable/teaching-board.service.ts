@@ -8,6 +8,8 @@ import { TEACHING_LOAD_CHANGED } from './teaching-load.events';
 import { analyzeTeachingLoad, type Lesson } from './teaching-load';
 
 type SchoolKind = 'PRIMARY' | 'SECONDARY';
+type SubjectResult = { has_session: boolean; saved: bigint; removed: bigint; skills: bigint; valid: bigint; lesson_ids: string[] };
+type ClassTeacherResult = { updated: bigint; lesson_ids: string[] };
 
 export interface TeachingChange {
   classArmId: string;
@@ -321,10 +323,15 @@ export class TeachingBoardService {
 
     const classTeacherQuery = classTeacherChanges.length ? this.classTeacherSql(schoolId, schoolType, classTeacherChanges) : null;
     if (list.length === 0) {
-      const [ct] = await this.prisma.$queryRaw<{ updated: bigint }[]>(classTeacherQuery!);
+      const [ct] = await this.prisma.$queryRaw<ClassTeacherResult[]>(classTeacherQuery!);
       this.events.emit(DASHBOARD_CACHE_INVALIDATE, { schoolId });
       this.events.emit(TEACHING_LOAD_CHANGED, { schoolId });
-      return { saved: 0, removed: 0, newSubjectsForTeachers: 0, classTeachers: Number(ct?.updated ?? 0), skipped: 0 };
+      const lessonIds = ct?.lesson_ids ?? [];
+      return {
+        saved: 0, removed: 0, newSubjectsForTeachers: 0, classTeachers: Number(ct?.updated ?? 0), skipped: 0,
+        lessonsMoved: lessonIds.length,
+        clashes: await this.clashesAmong(lessonIds),
+      };
     }
 
     const subjectQuery = Prisma.sql`
@@ -376,24 +383,39 @@ export class TeachingBoardService {
         WHERE v.teacher_id IS NOT NULL AND EXISTS (SELECT 1 FROM sess)
         ON CONFLICT ("subjectId", "teacherId") DO NOTHING
         RETURNING 1
+      ),
+      ${this.openTermsSql(schoolId, schoolType)},
+      lessons AS (
+        -- This and coming terms' lessons follow the new teacher; finished terms keep their history.
+        -- A cleared Primary cell goes back to the class teacher.
+        UPDATE "TimetablePeriod" p
+        SET "teacherId" = COALESCE(v.teacher_id, CASE WHEN ${schoolType}::text = 'PRIMARY' THEN a."classTeacherId" END), "updatedAt" = now()
+        FROM valid v JOIN "ClassArm" a ON a.id = v.arm_id
+        WHERE p."classArmId" = v.arm_id AND p."subjectId" = v.subject_id
+          AND p."termId" IN (SELECT id FROM open_terms)
+          AND EXISTS (SELECT 1 FROM sess)
+          AND p."teacherId" IS DISTINCT FROM COALESCE(v.teacher_id, CASE WHEN ${schoolType}::text = 'PRIMARY' THEN a."classTeacherId" END)
+        RETURNING p.id
       )
       SELECT EXISTS (SELECT 1 FROM sess) AS has_session,
              (SELECT count(*) FROM saved) AS saved,
              (SELECT count(*) FROM removed) AS removed,
              (SELECT count(*) FROM skills) AS skills,
-             (SELECT count(*) FROM valid) AS valid
+             (SELECT count(*) FROM valid) AS valid,
+             (SELECT coalesce(array_agg(id), '{}') FROM lessons) AS lesson_ids
     `;
     // Both kinds of change land together or not at all.
     const results = await this.prisma.$transaction([
-      this.prisma.$queryRaw<{ has_session: boolean; saved: bigint; removed: bigint; skills: bigint; valid: bigint }[]>(subjectQuery),
-      ...(classTeacherQuery ? [this.prisma.$queryRaw<{ updated: bigint }[]>(classTeacherQuery)] : []),
+      this.prisma.$queryRaw<SubjectResult[]>(subjectQuery),
+      ...(classTeacherQuery ? [this.prisma.$queryRaw<ClassTeacherResult[]>(classTeacherQuery)] : []),
     ]);
-    const rows = results[0] as { has_session: boolean; saved: bigint; removed: bigint; skills: bigint; valid: bigint }[];
-    const ctRows = (results[1] ?? []) as { updated: bigint }[];
-    if (classTeacherQuery) this.events.emit(DASHBOARD_CACHE_INVALIDATE, { schoolId });
+    const rows = results[0] as SubjectResult[];
+    const ctRows = (results[1] ?? []) as ClassTeacherResult[];
+    const r = rows[0];
+    const lessonIds = [...(r?.lesson_ids ?? []), ...(ctRows[0]?.lesson_ids ?? [])];
+    if (classTeacherQuery || lessonIds.length) this.events.emit(DASHBOARD_CACHE_INVALIDATE, { schoolId });
     this.events.emit(TEACHING_LOAD_CHANGED, { schoolId });
 
-    const r = rows[0];
     if (!r?.has_session && list.some((c) => c.teacherId)) {
       throw new BadRequestException('Start the academic session first: teaching assignments belong to a session.');
     }
@@ -403,6 +425,8 @@ export class TeachingBoardService {
       newSubjectsForTeachers: Number(r?.skills ?? 0),
       classTeachers: Number(ctRows[0]?.updated ?? 0),
       skipped: list.length - Number(r?.valid ?? 0),
+      lessonsMoved: lessonIds.length,
+      clashes: await this.clashesAmong(lessonIds),
     };
   }
 
@@ -470,10 +494,58 @@ export class TeachingBoardService {
         SELECT v.row_id, v.arm_id, v.teacher_id, true, false, now(), now()
         FROM valid v WHERE v.teacher_id IS NOT NULL
         RETURNING 1
+      ),
+      ${this.openTermsSql(schoolId, schoolType)},
+      lessons AS (
+        -- Primary: subjects with no specialist are the class teacher's, so their lessons move too.
+        -- Lessons someone else was given by hand on the timetable stay with them.
+        UPDATE "TimetablePeriod" p
+        SET "teacherId" = v.teacher_id, "updatedAt" = now()
+        FROM valid v JOIN "ClassArm" a ON a.id = v.arm_id
+        WHERE ${schoolType}::text = 'PRIMARY'
+          AND p."classArmId" = v.arm_id AND p."subjectId" IS NOT NULL
+          AND p."termId" IN (SELECT id FROM open_terms)
+          AND (p."teacherId" IS NULL OR p."teacherId" = a."classTeacherId")
+          AND p."teacherId" IS DISTINCT FROM v.teacher_id
+          AND NOT EXISTS (
+            SELECT 1 FROM "ClassTeacher" c
+            WHERE c."classArmId" = v.arm_id AND c."subjectId" = p."subjectId"
+              AND (c."sessionId" IS NULL OR c."sessionId" IN (
+                SELECT id FROM "AcademicSession" WHERE "schoolId" = ${schoolId} AND status = 'ACTIVE' AND "schoolType" = ${schoolType}
+              ))
+          )
+        RETURNING p.id
       )
       SELECT (SELECT count(*) FROM arms) AS updated,
              (SELECT count(*) FROM dropped) AS dropped,
-             (SELECT count(*) FROM added) AS added
+             (SELECT count(*) FROM added) AS added,
+             (SELECT coalesce(array_agg(id), '{}') FROM lessons) AS lesson_ids
     `;
+  }
+
+  /** This section's running and upcoming terms: the only lessons an assignment change may move. */
+  private openTermsSql(schoolId: string, schoolType: SchoolKind) {
+    return Prisma.sql`open_terms AS (
+        SELECT t.id FROM "Term" t
+        JOIN "AcademicSession" s ON s.id = t."academicSessionId"
+        WHERE s."schoolId" = ${schoolId} AND s."schoolType" = ${schoolType} AND t.status IN ('ACTIVE', 'DRAFT')
+      )`;
+  }
+
+  /**
+   * Moved lessons that now sit on top of another lesson for the same teacher. Advisory, like load:
+   * the save stands and the admin fixes the clash on the timetable. Option blocks share a time on purpose.
+   */
+  private async clashesAmong(lessonIds: string[]): Promise<number> {
+    if (!lessonIds.length) return 0;
+    const [row] = await this.prisma.$queryRaw<{ n: bigint }[]>`
+      SELECT count(DISTINCT p.id) AS n
+      FROM "TimetablePeriod" p
+      JOIN "TimetablePeriod" q
+        ON q."teacherId" = p."teacherId" AND q."termId" = p."termId" AND q."dayOfWeek" = p."dayOfWeek"
+       AND q.id <> p.id AND q."startTime" < p."endTime" AND p."startTime" < q."endTime"
+       AND (p."optionBlockId" IS NULL OR q."optionBlockId" IS DISTINCT FROM p."optionBlockId")
+      WHERE p.id = ANY(${lessonIds}::text[]) AND p."teacherId" IS NOT NULL`;
+    return Number(row?.n ?? 0);
   }
 }

@@ -24,7 +24,9 @@ describe('SessionService start (batched, all-or-nothing)', () => {
       academicSession: { create: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
       term: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
       enrollment: { createMany: jest.fn(), updateMany: jest.fn() },
-      timetablePeriod: { findMany: jest.fn(), createMany: jest.fn() },
+      timetablePeriod: { findMany: jest.fn().mockResolvedValue([]), createMany: jest.fn() },
+      $executeRaw: jest.fn().mockResolvedValue(0),
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     const prisma: any = {
       term: { findUnique: jest.fn(), findFirst: jest.fn() },
@@ -169,6 +171,12 @@ describe('SessionService start (batched, all-or-nothing)', () => {
       prisma.class.findMany.mockResolvedValue([]);
       tx.academicSession.create.mockResolvedValue({ id: 'new', name: '2026/2027' });
       tx.term.create.mockImplementation(async ({ data }: any) => ({ id: `n${data.number}`, ...data }));
+      // Last year's arms map onto this year's; an arm with no successor leaves its lessons behind
+      tx.$queryRaw.mockResolvedValue([{ old_id: 'oldgold1', new_id: 'gold1' }]);
+      const lesson = { dayOfWeek: 'MONDAY', startTime: '08:00', endTime: '08:40', type: 'LESSON', subjectId: 'maths', courseId: null, teacherId: 't1', roomId: null, classId: null, optionBlockId: 'blk' };
+      tx.timetablePeriod.findMany
+        .mockResolvedValueOnce([{ ...lesson, classArmId: 'oldgold1' }, { ...lesson, classArmId: 'closedarm' }])
+        .mockResolvedValueOnce([]);
 
       const res = await service.startNewTerm('sch', {
         type: 'NEW_SESSION',
@@ -188,6 +196,16 @@ describe('SessionService start (batched, all-or-nothing)', () => {
         data: { isActive: false },
       });
       expect(res.migratedCount).toBe(2);
+      // Who teaches what is copied onto the new year's arms, inside the same transaction
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      const sql = tx.$executeRaw.mock.calls[0];
+      expect(sql[0].join('?')).toContain('INSERT INTO "ClassTeacher"');
+      expect(sql.slice(1)).toEqual(expect.arrayContaining(['new', '2026/2027']));
+      // The timetable carries from last year's final term onto the new arms, blocks kept
+      expect(tx.timetablePeriod.findMany).toHaveBeenCalledWith({ where: { termId: 'old3' } });
+      expect(tx.timetablePeriod.createMany).toHaveBeenCalledWith({
+        data: [expect.objectContaining({ classArmId: 'gold1', termId: 'n1', teacherId: 't1', optionBlockId: 'blk' })],
+      });
     });
 
     it('keeps repeaters in their class, in the new year', async () => {

@@ -390,6 +390,11 @@ export class SessionService {
 
       // Give the new year its class arms before anyone is placed in them (idempotent)
       await this.rollArmsForward(school.id, schoolType, dto.name);
+      // The year being closed: its teaching assignments are copied onto the new arms below
+      const closingSessions = await this.prisma.academicSession.findMany({
+        where: { schoolId: school.id, status: SessionStatus.ACTIVE, schoolType },
+        select: { id: true },
+      });
 
       const migration = dto.carryOver
         ? await this.planCarryOver(school.id, previousTerm?.id, null, schoolType)
@@ -418,6 +423,8 @@ export class SessionService {
             },
             data: { status: SessionStatus.COMPLETED },
           });
+
+          await this.carryTeachingForward(tx, school.id, schoolType, dto.name, newSession.id, closingSessions.map((x) => x.id));
 
           // Create all terms, activate the starting term
           let startingTerm: any = null;
@@ -452,6 +459,12 @@ export class SessionService {
           });
 
           await this.applyMigration(tx, migration, startingTerm.id);
+          // Last year's timetable, moved onto this year's arms: a starting point the school edits,
+          // never an empty grid on the first day.
+          if (previousTerm) {
+            const armMap = await this.armsCarriedInto(tx, school.id, schoolType, dto.name);
+            await this.cloneTimetables(previousTerm.id, startingTerm.id, tx, armMap);
+          }
           return { session: newSession, term: startingTerm };
         },
         { timeout: 60_000 },
@@ -611,13 +624,33 @@ export class SessionService {
     }
   }
 
+  /** Last year's arm id -> this year's arm with the same name in the same class level. */
+  private async armsCarriedInto(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    schoolType: string | null,
+    targetAcademicYear: string,
+  ): Promise<Map<string, string>> {
+    const rows = await tx.$queryRaw<{ old_id: string; new_id: string }[]>`
+      SELECT old.id AS old_id, nw.id AS new_id
+      FROM "ClassArm" old
+      JOIN "ClassLevel" cl ON cl.id = old."classLevelId" AND cl."schoolId" = ${schoolId}
+       AND (${schoolType}::text IS NULL OR cl.type = ${schoolType}::text)
+      JOIN "ClassArm" nw ON nw."classLevelId" = old."classLevelId" AND lower(nw.name) = lower(old.name)
+       AND nw."academicYear" = ${targetAcademicYear} AND nw.id <> old.id AND nw."isActive"
+      WHERE old."academicYear" < ${targetAcademicYear}`;
+    return new Map((rows ?? []).map((r) => [r.old_id, r.new_id]));
+  }
+
   /**
-   * Clone timetables from one term to another
+   * Clone timetables from one term to another. With an arm map (a new year), lessons move onto the
+   * new year's arms and lessons of arms with no successor are left behind.
    */
   private async cloneTimetables(
     fromTermId: string,
     toTermId: string,
     db: Prisma.TransactionClient = this.prisma,
+    armMap?: Map<string, string>,
   ): Promise<number> {
     const [existingPeriods, alreadyThere] = await Promise.all([
       db.timetablePeriod.findMany({ where: { termId: fromTermId } }),
@@ -632,6 +665,8 @@ export class SessionService {
     const taken = new Set(alreadyThere.map(slot));
 
     const data = existingPeriods
+      .filter((p) => !armMap || !p.classArmId || armMap.has(p.classArmId))
+      .map((p) => (armMap && p.classArmId ? { ...p, classArmId: armMap.get(p.classArmId)! } : p))
       .filter((p) => {
         const key = slot(p);
         if (taken.has(key)) return false;
@@ -649,6 +684,7 @@ export class SessionService {
         roomId: period.roomId,
         classId: period.classId,
         classArmId: period.classArmId,
+        optionBlockId: period.optionBlockId,
         termId: toTermId,
       }));
 
@@ -1107,6 +1143,44 @@ export class SessionService {
     if (!data.length) return 0;
     const res = await this.prisma.classArm.createMany({ data, skipDuplicates: true });
     return res.count;
+  }
+
+  /**
+   * Who teaches what carries into the new year: each new arm gets the subject teachers and class
+   * teacher of the arm with the same name in the same class last year. Teachers usually stay with a
+   * class level, so this is the right starting point; the admin changes what differs on Who teaches.
+   */
+  private async carryTeachingForward(
+    tx: Prisma.TransactionClient,
+    schoolId: string,
+    schoolType: string | null,
+    targetAcademicYear: string,
+    newSessionId: string,
+    closingSessionIds: string[],
+  ): Promise<number> {
+    return tx.$executeRaw`
+      INSERT INTO "ClassTeacher" ("id", "classArmId", "teacherId", "subjectId", "sessionId", "isPrimary", "isFormTeacher", "origin", "createdAt", "updatedAt")
+      SELECT DISTINCT ON (nw.id, ct."subjectId", ct."isPrimary")
+             gen_random_uuid()::text, nw.id, ct."teacherId", ct."subjectId",
+             CASE WHEN ct."subjectId" IS NULL THEN NULL ELSE ${newSessionId} END,
+             ct."isPrimary", ct."isFormTeacher", ct."origin", now(), now()
+      FROM "ClassTeacher" ct
+      JOIN "ClassArm" old ON old.id = ct."classArmId"
+      JOIN "ClassLevel" cl ON cl.id = old."classLevelId" AND cl."schoolId" = ${schoolId}
+       AND (${schoolType}::text IS NULL OR cl.type = ${schoolType}::text)
+      JOIN "ClassArm" nw ON nw."classLevelId" = old."classLevelId" AND lower(nw.name) = lower(old.name)
+       AND nw."academicYear" = ${targetAcademicYear} AND nw.id <> old.id AND nw."isActive"
+      WHERE old."academicYear" = (
+              SELECT max(a2."academicYear") FROM "ClassArm" a2
+              WHERE a2."classLevelId" = old."classLevelId" AND a2."academicYear" < ${targetAcademicYear}
+            )
+        AND (ct."sessionId" IS NULL OR ct."sessionId" = ANY(${closingSessionIds}::text[]))
+        AND NOT EXISTS (
+          SELECT 1 FROM "ClassTeacher" x
+          WHERE x."classArmId" = nw.id AND x."subjectId" IS NOT DISTINCT FROM ct."subjectId" AND x."isPrimary" = ct."isPrimary"
+        )
+      ORDER BY nw.id, ct."subjectId", ct."isPrimary", ct."updatedAt" DESC
+      ON CONFLICT DO NOTHING`;
   }
 
   /**
