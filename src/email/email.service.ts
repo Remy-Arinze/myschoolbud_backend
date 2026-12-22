@@ -2,6 +2,8 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
 import { PortalsService } from '../portals/portals.service';
+import { PrismaService } from '../database/prisma.service';
+import { planAccess } from '../subscriptions/plan-access';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as nodemailer from 'nodemailer';
@@ -9,6 +11,15 @@ import * as nodemailer from 'nodemailer';
 export type EmailDriver = 'gmail' | 'resend' | 'log';
 
 type MailPayload = nodemailer.SendMailOptions;
+
+/** Whose logo heads an email: a paid school with a logo, otherwise Schoolbud. */
+export interface EmailBrand {
+  name: string;
+  logoUrl: string;
+  isSchool: boolean;
+}
+
+const BRAND_CACHE_MS = 5 * 60_000;
 
 @Injectable()
 export class EmailService {
@@ -24,6 +35,7 @@ export class EmailService {
     private configService: ConfigService,
     private readonly schoolSettingsService: SchoolSettingsService,
     @Optional() private readonly portals?: PortalsService,
+    @Optional() private readonly prisma?: PrismaService,
   ) {
     const rawDriver = (this.configService.get<string>('EMAIL_DRIVER') || 'gmail')
       .trim()
@@ -76,7 +88,7 @@ export class EmailService {
         'Email service configuration incomplete. Some environment variables may be missing.',
       );
       this.logger.warn(
-        `Host: ${host ? 'âœ“' : 'âœ—'}, User: ${user ? 'âœ“' : 'âœ—'}, Password: ${password ? 'âœ“' : 'âœ—'}`,
+        `Host: ${host ? '✓' : '✗'}, User: ${user ? '✓' : '✗'}, Password: ${password ? '✓' : '✗'}`,
       );
     }
 
@@ -258,16 +270,61 @@ export class EmailService {
     return this.getFrontendUrl();
   }
 
+  private readonly brandCache = new Map<string, { at: number; brand: EmailBrand }>();
+
+  private schoolbudBrand(): EmailBrand {
+    return { name: 'Schoolbud', logoUrl: EmailService.AGORA_LOGO_URL, isSchool: false };
+  }
+
   /**
-   * Returns the shared email header HTML with Schoolbud logo and optional title.
+   * The logo for an email a school sends: its own when it is on a paid plan and has one,
+   * otherwise Schoolbud's. Schoolbud's own emails (billing, sign-in codes) never call this.
+   */
+  async emailBrand(schoolId?: string | null): Promise<EmailBrand> {
+    if (!schoolId || !this.prisma) return this.schoolbudBrand();
+    const hit = this.brandCache.get(schoolId);
+    if (hit && Date.now() - hit.at < BRAND_CACHE_MS) return hit.brand;
+    let brand = this.schoolbudBrand();
+    try {
+      const [school, access] = await Promise.all([
+        this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true, logo: true } }),
+        planAccess(this.prisma, schoolId),
+      ]);
+      if (access.paidExtras && school?.logo && /^https:\/\//i.test(school.logo)) {
+        brand = { name: school.name, logoUrl: this.emailImageUrl(school.logo), isSchool: true };
+      }
+    } catch (e) {
+      this.logger.warn(`Email brand lookup failed for school ${schoolId}: ${e}`);
+    }
+    this.brandCache.set(schoolId, { at: Date.now(), brand });
+    return brand;
+  }
+
+  /** Mail apps block SVG and WebP and stretch big images: ask Cloudinary for a small padded PNG. */
+  private emailImageUrl(url: string): string {
+    if (!/^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//i.test(url)) return url;
+    return url.replace('/image/upload/', '/image/upload/c_pad,w_120,h_120,b_white,f_png/');
+  }
+
+  /** Small "Sent through Schoolbud" line with our mark, for the foot of emails a school sends. */
+  private sentThroughSchoolbudHtml(): string {
+    return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:10px auto 0;"><tr>
+<td style="vertical-align:middle;padding-right:6px;"><img src="${EmailService.AGORA_LOGO_URL}" alt="Schoolbud" width="14" height="14" style="display:block;width:14px;height:14px;border:0;" /></td>
+<td style="vertical-align:middle;font-size:12px;color:#9ca3af;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;">Sent through Schoolbud</td>
+</tr></table>`;
+  }
+
+  /**
+   * Returns the shared email header HTML with a logo (Schoolbud's, or a paid school's) and a title.
    * Logo and title are on one line; logo sized to match header text (~24px).
    */
-  private getEmailHeaderHtml(title: string = 'Schoolbud'): string {
-    const logoUrl = EmailService.AGORA_LOGO_URL;
+  private getEmailHeaderHtml(title: string = 'Schoolbud', brand: EmailBrand = this.schoolbudBrand()): string {
+    const logoUrl = brand.logoUrl;
+    const alt = brand.name.replace(/"/g, '&quot;');
     return `<div style="background-color: #f9fafb; padding: 16px 20px; text-align: center; border-radius: 8px 8px 0 0; border-bottom: 2px solid #e5e7eb;">
 <table cellpadding="0" cellspacing="0" border="0" style="margin: 0 auto;">
 <tr>
-<td style="vertical-align: middle; padding-right: 12px;"><img src="${logoUrl}" alt="Schoolbud" width="36" height="36" style="display: block; width: 36px; height: 36px; object-fit: contain; border: 0; outline: none; text-decoration: none;" /></td>
+<td style="vertical-align: middle; padding-right: 12px;"><img src="${logoUrl}" alt="${alt}" width="36" height="36" style="display: block; width: 36px; height: 36px; object-fit: contain; border: 0; outline: none; text-decoration: none;" /></td>
 <td style="vertical-align: middle;"><h1 style="color: #1f2937; margin: 0; font-size: 24px;">${title}</h1></td>
 </tr>
 </table>
@@ -1289,13 +1346,13 @@ export class EmailService {
           <title>New Academic Session Started</title>
         </head>
         <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
-          ${this.getEmailHeaderHtml('ðŸŽ“ New Session Started!')}
+          ${this.getEmailHeaderHtml('🎓 New Session Started!')}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Welcome to ${sessionName}</h2>
             <p>Hi ${recipientName},</p>
             <p>A new academic session has begun at <strong>${schoolName}</strong>. We're excited to have you as part of this journey!</p>
             <div style="background-color: #d1fae5; border-left: 4px solid #10b981; padding: 15px; margin: 20px 0; border-radius: 4px;">
-              <p style="margin: 0; color: #065f46; font-weight: bold; font-size: 16px;">ðŸ“… Session Details</p>
+              <p style="margin: 0; color: #065f46; font-weight: bold; font-size: 16px;">📅 Session Details</p>
               <table style="margin-top: 10px; color: #065f46;">
                 <tr><td style="padding: 5px 15px 5px 0;"><strong>Session:</strong></td><td>${sessionName}</td></tr>
                 <tr><td style="padding: 5px 15px 5px 0;"><strong>Current Term:</strong></td><td>${termName}</td></tr>
@@ -1372,13 +1429,13 @@ export class EmailService {
           <title>New Term Started</title>
         </head>
         <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
-          ${this.getEmailHeaderHtml(`ðŸ“š ${termName} Has Started!`)}
+          ${this.getEmailHeaderHtml(`📚 ${termName} Has Started!`)}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Welcome Back!</h2>
             <p>Hi ${recipientName},</p>
             <p>A new term has begun at <strong>${schoolName}</strong>. Get ready for an exciting period of learning and growth!</p>
             <div style="background-color: #dbeafe; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
-              <p style="margin: 0; color: #1e40af; font-weight: bold; font-size: 16px;">ðŸ“… Term Details</p>
+              <p style="margin: 0; color: #1e40af; font-weight: bold; font-size: 16px;">📅 Term Details</p>
               <table style="margin-top: 10px; color: #1e40af;">
                 <tr><td style="padding: 5px 15px 5px 0;"><strong>Session:</strong></td><td>${sessionName}</td></tr>
                 <tr><td style="padding: 5px 15px 5px 0;"><strong>Term:</strong></td><td>${termName}</td></tr>
@@ -1421,8 +1478,10 @@ export class EmailService {
     previousClass: string,
     newClass: string,
     sessionName: string,
-    schoolName: string
+    schoolName: string,
+    schoolId?: string,
   ): Promise<void> {
+    const brand = await this.emailBrand(schoolId);
     const fromEmail =
       this.configService.get<string>('MAIL_FROM') ||
       this.configService.get<string>('SMTP_FROM') ||
@@ -1438,10 +1497,10 @@ export class EmailService {
     const loginUrl = `${frontendUrl}/auth/login`;
 
     const mailOptions = {
-      from: this.getFormattedFrom(),
+      from: schoolId ? await this.formattedFromForSchool(schoolId) : this.getFormattedFrom(),
       replyTo: this.getReplyTo(),
       to: email,
-      subject: `ðŸŽ‰ Congratulations! You've Been Promoted - ${schoolName}`,
+      subject: `🎉 Congratulations! You've Been Promoted - ${schoolName}`,
       headers: this.getEmailHeaders(),
       html: `
         <!DOCTYPE html>
@@ -1452,13 +1511,13 @@ export class EmailService {
           <title>Class Promotion</title>
         </head>
         <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
-          ${this.getEmailHeaderHtml('ðŸŽ‰ Congratulations!')}
+          ${this.getEmailHeaderHtml(brand.isSchool ? brand.name : '🎉 Congratulations!', brand)}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">You've Been Promoted!</h2>
             <p>Dear ${studentName},</p>
             <p>We are thrilled to inform you that you have been successfully promoted to the next class level at <strong>${schoolName}</strong>!</p>
             <div style="background-color: #f3e8ff; border-left: 4px solid #8b5cf6; padding: 15px; margin: 20px 0; border-radius: 4px;">
-              <p style="margin: 0; color: #6b21a8; font-weight: bold; font-size: 16px;">ðŸ† Your Promotion Details</p>
+              <p style="margin: 0; color: #6b21a8; font-weight: bold; font-size: 16px;">🏆 Your Promotion Details</p>
               <table style="margin-top: 10px; color: #6b21a8;">
                 <tr><td style="padding: 5px 15px 5px 0;"><strong>Previous Class:</strong></td><td>${previousClass}</td></tr>
                 <tr><td style="padding: 5px 15px 5px 0;"><strong>New Class:</strong></td><td style="font-weight: bold; color: #059669;">${newClass}</td></tr>
@@ -1467,7 +1526,7 @@ export class EmailService {
             </div>
             <div style="background-color: #fef3c7; border-left: 4px solid #f59e0b; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; color: #92400e;">
-                ðŸŒŸ This achievement reflects your hard work and dedication. Keep up the excellent effort in your new class!
+                🌟 This achievement reflects your hard work and dedication. Keep up the excellent effort in your new class!
               </p>
             </div>
             <div style="text-align: center; margin: 30px 0;">
@@ -1478,8 +1537,9 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              © ${new Date().getFullYear()} Schoolbud. All rights reserved.<br><span style="color: #9ca3af;">— Bud, your school bud</span>
+              Sent by ${schoolName}
             </p>
+            ${this.sentThroughSchoolbudHtml()}
           </div>
         </body>
         </html>
@@ -1595,7 +1655,10 @@ export class EmailService {
       v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     const para = (v: string) => esc(v).replace(/\r?\n/g, '<br>');
     const accent = opts.tone === 'success' ? '#059669' : opts.tone === 'warning' ? '#d97706' : '#2563eb';
-    const base = opts.cta ? await this.resolveFrontendUrl(opts.schoolId) : '';
+    const [base, brand] = await Promise.all([
+      opts.cta ? this.resolveFrontendUrl(opts.schoolId) : Promise.resolve(''),
+      opts.fromPlatform ? Promise.resolve(this.schoolbudBrand()) : this.emailBrand(opts.schoolId),
+    ]);
     const rows = (opts.rows ?? [])
       .map(
         ([k, v], i) =>
@@ -1605,7 +1668,10 @@ export class EmailService {
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${esc(opts.subject)}</title></head>
 <body style="margin:0;padding:24px 12px;background:#f3f4f6;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1f2937;">
 <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e5e7eb;">
-  <div style="padding:18px 24px;border-bottom:1px solid #f1f5f9;font-size:13px;font-weight:600;color:#6b7280;letter-spacing:.02em;">${esc(opts.label ?? `${opts.schoolName} · Bursary`)}</div>
+  <div style="padding:16px 24px;border-bottom:1px solid #f1f5f9;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td style="vertical-align:middle;padding-right:10px;"><img src="${esc(brand.logoUrl)}" alt="${esc(brand.name)}" width="${brand.isSchool ? 40 : 28}" height="${brand.isSchool ? 40 : 28}" style="display:block;width:${brand.isSchool ? 40 : 28}px;height:${brand.isSchool ? 40 : 28}px;border:0;border-radius:6px;" /></td>
+    <td style="vertical-align:middle;font-size:13px;font-weight:600;color:#6b7280;letter-spacing:.02em;">${esc(opts.label ?? `${opts.schoolName} · Bursary`)}</td>
+  </tr></table></div>
   <div style="padding:28px 24px 8px;">
     <div style="width:40px;height:4px;border-radius:4px;background:${accent};margin-bottom:18px;"></div>
     <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#111827;">${esc(opts.heading)}</h1>
@@ -1615,7 +1681,7 @@ export class EmailService {
     ${opts.cta ? `<div style="margin:8px 0 22px;"><a href="${esc(base + opts.cta.path)}" style="display:inline-block;background:${accent};color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:12px 22px;border-radius:10px;">${esc(opts.cta.label)}</a></div>` : ''}
     ${opts.note ? `<p style="margin:0 0 20px;font-size:13px;line-height:1.6;color:#6b7280;">${para(opts.note)}</p>` : ''}
   </div>
-  <div style="padding:16px 24px;background:#f9fafb;font-size:12px;color:#9ca3af;line-height:1.5;">${esc(opts.footer ?? `Sent by ${opts.schoolName} through Schoolbud. Questions about this? Reply to the school's bursary directly.`)}</div>
+  <div style="padding:16px 24px;background:#f9fafb;font-size:12px;color:#9ca3af;line-height:1.5;">${esc(opts.footer ?? `Sent by ${opts.schoolName}. Questions about this? Reply to the school's bursary directly.`)}${opts.fromPlatform ? '' : this.sentThroughSchoolbudHtml()}</div>
 </div></body></html>`;
 
     await this.dispatchMail({
@@ -2040,13 +2106,14 @@ ${otp.originLine}
   }
 
   /** One plain layout for the admissions emails families get (they have no Schoolbud account yet). */
-  private async sendAdmissionsMail(to: string, subject: string, heading: string, bodyHtml: string, statusUrl?: string) {
+  private async sendAdmissionsMail(to: string, subject: string, heading: string, bodyHtml: string, statusUrl?: string, schoolId?: string | null) {
+    const brand = await this.emailBrand(schoolId);
     const html = `
       <!DOCTYPE html>
       <html>
       <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${heading}</title></head>
       <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
-        ${this.getEmailHeaderHtml('Admissions')}
+        ${this.getEmailHeaderHtml(brand.isSchool ? brand.name : 'Admissions', brand)}
         <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
           <h2 style="color: #1f2937; margin-top: 0;">${heading}</h2>
           ${bodyHtml}
@@ -2056,12 +2123,12 @@ ${otp.originLine}
               : ''
           }
           <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
-          <p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Schoolbud.</p>
+          ${schoolId ? this.sentThroughSchoolbudHtml() : `<p style="color: #9ca3af; font-size: 12px; text-align: center;">© ${new Date().getFullYear()} Schoolbud.</p>`}
         </div>
       </body>
       </html>
     `;
-    await this.dispatchMail({ from: this.getFormattedFrom(), replyTo: this.getReplyTo(), to, subject, headers: this.getEmailHeaders(), html });
+    await this.dispatchMail({ from: schoolId ? await this.formattedFromForSchool(schoolId) : this.getFormattedFrom(), replyTo: this.getReplyTo(), to, subject, headers: this.getEmailHeaders(), html });
   }
 
   /** The family's link to follow an application. */
@@ -2069,7 +2136,7 @@ ${otp.originLine}
     return `${this.getFrontendUrl()}/admission/status/${token}`;
   }
 
-  async sendApplicationReceivedEmail(email: string, applicantName: string, schoolName: string, statusToken: string): Promise<void> {
+  async sendApplicationReceivedEmail(email: string, applicantName: string, schoolName: string, statusToken: string, schoolId?: string): Promise<void> {
     const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     await this.sendAdmissionsMail(
       email,
@@ -2078,6 +2145,7 @@ ${otp.originLine}
       `<p><strong>${esc(schoolName)}</strong> has your application and will review it soon. You'll get an email when they decide.</p>
        <p>You can check where it stands at any time with the button below. Keep this email: the link is private to you.</p>`,
       this.admissionStatusUrl(statusToken),
+      schoolId,
     );
   }
 
@@ -2086,6 +2154,7 @@ ${otp.originLine}
     applicantName: string,
     schoolName: string,
     details: { classLabel: string; publicId: string; statusToken?: string | null; studentHasEmail: boolean },
+    schoolId?: string,
   ): Promise<void> {
     const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     await this.sendAdmissionsMail(
@@ -2103,11 +2172,12 @@ ${otp.originLine}
            : 'Ask the school for the first-time password, or for help signing in with this ID.'
        }</p>`,
       details.statusToken ? this.admissionStatusUrl(details.statusToken) : undefined,
+      schoolId,
     );
   }
 
   /** Tell an applicant (and their parent) that the school declined the application, with the school's reason. */
-  async sendAdmissionDeclinedEmail(email: string, applicantName: string, schoolName: string, reason: string, statusToken?: string | null): Promise<void> {
+  async sendAdmissionDeclinedEmail(email: string, applicantName: string, schoolName: string, reason: string, statusToken?: string | null, schoolId?: string): Promise<void> {
     const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     await this.sendAdmissionsMail(
       email,
@@ -2117,6 +2187,7 @@ ${otp.originLine}
        <div style="background-color: #fff; border-left: 4px solid #94a3b8; padding: 12px 16px; margin: 20px 0; border-radius: 4px; color: #374151;">${esc(reason)}</div>
        <p>If you have questions, please contact the school directly.</p>`,
       statusToken ? this.admissionStatusUrl(statusToken) : undefined,
+      schoolId,
     );
   }
 

@@ -1,7 +1,8 @@
 model Attendance {
   id           String   @id @default(cuid())
   enrollmentId String
-  teacherId    String
+  teacherId    String? // The teacher who took the register; empty when an admin did
+  markedById   String? // The user who last saved this mark (teacher or admin)
   date         DateTime @db.Date
   status       String
   remarks      String?
@@ -9,7 +10,7 @@ model Attendance {
   updatedAt    DateTime @updatedAt
 
   enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
-  teacher    Teacher    @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  teacher    Teacher?   @relation(fields: [teacherId], references: [id], onDelete: SetNull)
 
   @@unique([enrollmentId, date])
   @@index([enrollmentId])

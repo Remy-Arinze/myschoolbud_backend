@@ -4,8 +4,10 @@ import { authCache } from '../auth/auth-cache';
 import { UserWithContext } from '../auth/types/user-with-context.type';
 import { PermissionResource, hasPrincipalAccess } from '../schools/dto/permission.dto';
 import { ResultsService } from '../results/results.service';
+import { AttendanceService } from '../attendance/attendance.service';
+import { lagosHour } from '../attendance/school-days';
 
-export type TodoArea = 'teaching' | 'results' | 'timetable' | 'scheme' | 'bursary' | 'admissions' | 'calendar' | 'billing';
+export type TodoArea = 'teaching' | 'results' | 'timetable' | 'scheme' | 'bursary' | 'admissions' | 'calendar' | 'billing' | 'attendance';
 
 export interface TodoItem {
   key: string;
@@ -24,6 +26,8 @@ const SECTION_NAME = { PRIMARY: 'Primary', SECONDARY: 'Secondary' } as const;
 const RESULTS_WINDOW_DAYS = 21;
 const TERM_NOTICE_DAYS = 14;
 const PLAN_NOTICE_DAYS = 7;
+/** Registers are taken in the morning: from this hour (Lagos) an untaken one is worth chasing */
+const REGISTER_CHASE_HOUR = 10;
 
 type Section = keyof typeof SECTION_NAME;
 type PopulatedArm = { id: string; name: string; classLevelId: string; classTeacherId: string | null; classLevel: { name: string }; hasLessons: boolean };
@@ -42,6 +46,7 @@ export class OverviewTodoService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly results: ResultsService,
+    private readonly attendance: AttendanceService,
   ) {}
 
   async todo(schoolId: string, user: UserWithContext): Promise<{ items: TodoItem[] }> {
@@ -85,13 +90,14 @@ export class OverviewTodoService {
       active.map(async (t) => {
         const needArms = can(PermissionResource.SUBJECTS) || can(PermissionResource.TIMETABLES);
         const armsP = needArms ? this.populatedArms(schoolId, t) : Promise.resolve([]);
-        const [teaching, timetable, schemes, results] = await Promise.all([
+        const [registers, teaching, timetable, schemes, results] = await Promise.all([
+          can(PermissionResource.STUDENTS) && lagosHour(now) >= REGISTER_CHASE_HOUR ? this.untakenRegisters(schoolId, t) : [],
           can(PermissionResource.SUBJECTS) ? armsP.then((arms) => this.teachingGaps(schoolId, t, arms)) : [],
           can(PermissionResource.TIMETABLES) ? armsP.then((arms) => this.timetableGaps(t, arms)) : [],
           can(PermissionResource.SCHEME_OF_WORK) ? this.schemeDrafts(schoolId, t) : [],
           can(PermissionResource.GRADES) ? this.resultJobs(schoolId, t, user, now) : [],
         ]);
-        return [...results, ...teaching, ...timetable, ...schemes];
+        return [...registers, ...results, ...teaching, ...timetable, ...schemes];
       }),
     );
 
@@ -295,6 +301,21 @@ export class OverviewTodoService {
       title: `${plural(total, 'subject')} without a teacher in ${plural(gaps.length, 'class', 'classes')}`,
       detail: `Scores can't be entered until each has a teacher. ${names(gaps.map((x) => `${label(x.arm)} (${x.count})`))}`,
       href: '/dashboard/school/subjects?view=teachers',
+    }];
+  }
+
+  /** Classes whose register has not been taken today (only on a school day). */
+  private async untakenRegisters(schoolId: string, t: ActiveTerm): Promise<TodoItem[]> {
+    const { count } = await this.attendance.untakenToday(schoolId, t.section);
+    if (!count) return [];
+    return [{
+      key: `attendance-${t.section}`,
+      area: 'attendance',
+      tone: 'normal',
+      section: t.section,
+      title: `${plural(count, 'register')} not taken today`,
+      detail: 'See which classes and who has been away.',
+      href: `/dashboard/school/attendance?section=${t.section}`,
     }];
   }
 

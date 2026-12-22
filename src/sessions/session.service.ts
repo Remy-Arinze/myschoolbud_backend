@@ -490,7 +490,7 @@ export class SessionService {
 
       // Send promotion emails to promoted students (in background)
       if (migration.promotedStudents.length > 0) {
-        this.sendPromotionEmails(migration.promotedStudents, session.name, school.name);
+        this.sendPromotionEmails(migration.promotedStudents, session.name, school.name, school.id);
       }
 
       return {
@@ -2479,7 +2479,8 @@ export class SessionService {
       newClass: string;
     }>,
     sessionName: string,
-    schoolName: string
+    schoolName: string,
+    schoolId?: string,
   ): Promise<void> {
     if (promotedStudents.length === 0) return;
 
@@ -2499,7 +2500,8 @@ export class SessionService {
               student.previousClass,
               student.newClass,
               sessionName,
-              schoolName
+              schoolName,
+              schoolId,
             );
           } catch (error) {
             this.logger.error(`Failed to send promotion email to ${student.email}`);

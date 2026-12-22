@@ -386,7 +386,7 @@ export class StudentAdmissionService {
     // Confirmation with the private status link, to the child and/or the parent
     for (const email of this.contacts(application)) {
       void this.emailService
-        .sendApplicationReceivedEmail(email, `${dto.firstName} ${dto.lastName}`, school.name, application.statusToken!)
+        .sendApplicationReceivedEmail(email, `${dto.firstName} ${dto.lastName}`, school.name, application.statusToken!, schoolId)
         .catch(() => undefined);
     }
 
@@ -585,7 +585,7 @@ export class StudentAdmissionService {
             publicId: result.publicId,
             statusToken: application.statusToken,
             studentHasEmail: !!application.email,
-          })
+          }, schoolId)
           .catch(() => undefined);
       }
     })().catch(() => undefined);
@@ -642,7 +642,7 @@ export class StudentAdmissionService {
     const school = await this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } });
     for (const email of this.contacts(application)) {
       void this.emailService
-        .sendAdmissionDeclinedEmail(email, `${application.firstName} ${application.lastName}`, school?.name ?? 'The school', reason, application.statusToken)
+        .sendAdmissionDeclinedEmail(email, `${application.firstName} ${application.lastName}`, school?.name ?? 'The school', reason, application.statusToken, schoolId)
         .catch(() => undefined);
     }
 

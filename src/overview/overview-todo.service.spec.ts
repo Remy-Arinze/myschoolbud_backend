@@ -52,7 +52,8 @@ function setup(o: Opts = {}) {
     schemeOfWork: { count: jest.fn().mockResolvedValue(0) },
   };
   const results: any = { overview: jest.fn().mockResolvedValue({ arms: o.resultArms ?? [] }) };
-  const service = new OverviewTodoService(prisma, results);
+  const attendance = { untakenToday: jest.fn().mockResolvedValue({ count: 0, schoolDay: true }) } as any;
+  const service = new OverviewTodoService(prisma, results, attendance);
   return { service, prisma, results, user: { id: 'u1', role: 'SCHOOL_ADMIN' } as any };
 }
 

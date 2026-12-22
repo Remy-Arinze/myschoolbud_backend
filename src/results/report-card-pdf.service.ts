@@ -90,10 +90,11 @@ export class ReportCardPdfService {
       ['Student ID', r.student?.publicId ?? '–'],
       ['Class', r.className ?? ''],
     ];
-    // Attendance is left off the card for now; the snapshot still records it
     const right: [string, string][] = [
       ['Average', r.average == null ? '–' : `${places(r.average, 2)}%`],
     ];
+    // Days in school (present or late) out of the days the class register was taken
+    if (r.attendance?.marked > 0) right.push(['Attendance', `${r.attendance.present} of ${r.attendance.marked} days`]);
     if (r.showPositions && r.position) right.push(['Position', `${ordinal(r.position, r.positionShared)} of ${r.classSize}`]);
     const rows = Math.max(left.length, right.length);
     for (let i = 0; i < rows; i++) {

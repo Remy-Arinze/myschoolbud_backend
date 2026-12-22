@@ -1,28 +1,22 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
-import { AttendanceService } from './attendance.service';
-import { CreateAttendanceDto, BulkAttendanceDto } from './dto/create-attendance.dto';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Param, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import { AttendanceService, type AttendanceActor, type RegisterEntry } from './attendance.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SchoolDataAccessGuard } from '../common/guards/school-data-access.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { RequirePermission, OpenTo } from '../common/decorators/permission.decorator';
+import { OpenTo, RequirePermission } from '../common/decorators/permission.decorator';
 import { PermissionResource, PermissionType } from '../schools/dto/permission.dto';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../auth/types/user-with-context.type';
 import { ResponseDto } from '../common/dto/response.dto';
-
-import { SkipThrottle, Throttle } from '@nestjs/throttler';
+import { scopedSection } from '../common/interceptors/section-scope.interceptor';
+import { lagosToday } from './school-days';
+import { PrismaService } from '../database/prisma.service';
 
 /**
- * standard tier: Attendance logs are lightweight entity updates.
+ * Registers: one per class per school day. Teachers take the register for classes they teach;
+ * admins with Students access see every class and can take or fix any register.
  */
 @ApiTags('attendance')
 @Controller('schools/:schoolId/attendance')
@@ -30,68 +24,66 @@ import { SkipThrottle, Throttle } from '@nestjs/throttler';
 @ApiBearerAuth()
 @Throttle({ standard: {} })
 export class AttendanceController {
-  constructor(private readonly attendanceService: AttendanceService) {}
+  constructor(
+    private readonly attendance: AttendanceService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   @OpenTo('TEACHER')
-  @Post()
-  @RequirePermission(PermissionResource.GRADES, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Mark attendance for a student' })
-  @ApiResponse({ status: 201, description: 'Attendance marked successfully' })
-  async markAttendance(
-    @CurrentUser() user: UserWithContext,
-    @Body() dto: CreateAttendanceDto
-  ) {
-    const data = await this.attendanceService.markAttendance(user, dto);
-    return ResponseDto.ok(data, 'Attendance marked successfully');
-  }
-
-  @OpenTo('TEACHER')
-  @Post('bulk')
-  @ApiOperation({ summary: 'Mark attendance in bulk for a class' })
-  @ApiResponse({ status: 201, description: 'Bulk attendance marked successfully' })
-  async markBulkAttendance(
-    @CurrentUser() user: UserWithContext,
-    @Body() dto: BulkAttendanceDto
-  ) {
-    const data = await this.attendanceService.markBulkAttendance(user, dto);
-    return ResponseDto.ok(data, 'Bulk attendance marked successfully');
-  }
-
-  @OpenTo('TEACHER')
-  @Get('classes/:classId')
-  @ApiOperation({ summary: 'Get attendance for a class on a specific date' })
-  @ApiQuery({ name: 'date', required: true, type: String })
-  @ApiQuery({ name: 'classType', required: true, enum: ['CLASS', 'CLASS_ARM'] })
-  async getClassAttendance(
+  @Get('register')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
+  @ApiOperation({ summary: "A class's register for a day" })
+  async getRegister(
     @Param('schoolId') schoolId: string,
-    @Param('classId') classId: string,
-    @Query('classType') classType: 'CLASS' | 'CLASS_ARM',
-    @Query('date') date: string
+    @Query('classArmId') classArmId: string,
+    @Query('date') date: string | undefined,
+    @CurrentUser() user: UserWithContext,
+    @Req() req: unknown,
   ) {
-    const data = await this.attendanceService.getClassAttendance(schoolId, classId, classType, date);
-    return ResponseDto.ok(data, 'Attendance retrieved successfully');
+    if (!classArmId) throw new BadRequestException('Say which class.');
+    const data = await this.attendance.getRegister(schoolId, await this.actor(schoolId, user, req), classArmId, date || lagosToday());
+    return ResponseDto.ok(data);
   }
 
   @OpenTo('TEACHER')
-  @Get('classes/:classId/summary')
-  @ApiOperation({ summary: 'Get attendance summary for a class over a period' })
-  @ApiQuery({ name: 'startDate', required: true, type: String })
-  @ApiQuery({ name: 'endDate', required: true, type: String })
-  @ApiQuery({ name: 'classType', required: true, enum: ['CLASS', 'CLASS_ARM'] })
-  async getClassAttendanceSummary(
+  @Put('register')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @ApiOperation({ summary: "Save a class's register for a day" })
+  async saveRegister(
     @Param('schoolId') schoolId: string,
-    @Param('classId') classId: string,
-    @Query('classType') classType: 'CLASS' | 'CLASS_ARM',
-    @Query('startDate') startDate: string,
-    @Query('endDate') endDate: string
+    @Body() body: { classArmId?: string; date?: string; entries?: RegisterEntry[] },
+    @CurrentUser() user: UserWithContext,
+    @Req() req: unknown,
   ) {
-    const data = await this.attendanceService.getClassAttendanceSummary(
-      schoolId,
-      classId,
-      classType,
-      startDate,
-      endDate
-    );
-    return ResponseDto.ok(data, 'Attendance summary retrieved successfully');
+    const data = await this.attendance.saveRegister(schoolId, await this.actor(schoolId, user, req), body);
+    return ResponseDto.ok(data, 'Register saved');
+  }
+
+  @Get('day')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
+  @ApiOperation({ summary: "Every class's register for a day, for one section" })
+  async getDay(
+    @Param('schoolId') schoolId: string,
+    @Query('schoolType') schoolType: string | undefined,
+    @Query('date') date: string | undefined,
+  ) {
+    if (!schoolType) throw new BadRequestException('Say which section.');
+    const data = await this.attendance.getDay(schoolId, schoolType, date || lagosToday());
+    return ResponseDto.ok(data);
+  }
+
+  private async actor(schoolId: string, user: UserWithContext, req: unknown): Promise<AttendanceActor> {
+    if (user.role === 'SCHOOL_ADMIN' || user.role === 'SUPER_ADMIN') {
+      return { userId: user.id, isAdmin: true, teacherId: null, section: scopedSection(req) };
+    }
+    if (user.role === 'TEACHER') {
+      // Sign-in loaded this user's teacher profiles; the database only when it's not there
+      const profile =
+        (user as { teacherProfiles?: Array<{ id: string; schoolId: string }> }).teacherProfiles?.find((t) => t.schoolId === schoolId) ??
+        (await this.prisma.teacher.findFirst({ where: { userId: user.id, schoolId }, select: { id: true } }));
+      if (!profile) throw new ForbiddenException('You are not a teacher at this school');
+      return { userId: user.id, isAdmin: false, teacherId: profile.id, section: null };
+    }
+    throw new ForbiddenException('Only staff can take registers');
   }
 }
