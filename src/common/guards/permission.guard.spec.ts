@@ -16,12 +16,13 @@ describe('PermissionGuard', () => {
   const staffPermission = { findFirst: jest.fn(), findMany: jest.fn() };
   const prisma = { schoolAdmin, staffPermission };
 
-  const reflector = { get: jest.fn() };
+  const reflector = { get: jest.fn(), getAllAndOverride: jest.fn() };
   const guard = new PermissionGuard(reflector as never, prisma as never);
 
   const contextFor = (user: unknown, schoolId = 'school-1') =>
     ({
       getHandler: () => () => undefined,
+      getClass: () => class {},
       switchToHttp: () => ({ getRequest: () => ({ user, schoolId }) }),
     }) as unknown as ExecutionContext;
 
@@ -73,7 +74,7 @@ describe('PermissionGuard', () => {
     await guard.canActivate(contextFor(admin)).catch(() => undefined);
 
     expect(schoolAdmin.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ select: { id: true, accessTier: true } }),
+      expect.objectContaining({ select: { id: true, accessTier: true, billingSuspended: true } }),
     );
   });
 
@@ -136,7 +137,7 @@ describe('PermissionGuard', () => {
     it('names the resource and level when it refuses', async () => {
       require(PermissionType.WRITE);
       holding();
-      await expect(guard.canActivate(contextFor(admin))).rejects.toThrow(/WRITE.*CLASSES/);
+      await expect(guard.canActivate(contextFor(admin))).rejects.toThrow("You can't change classes. Ask your principal to give you access.");
     });
   });
 
@@ -162,9 +163,26 @@ describe('PermissionGuard', () => {
     ).resolves.toBe(true);
   });
 
-  it('leaves teachers and students to their own service-level checks', async () => {
+  it('refuses teachers and students on admin routes nobody marked for them', async () => {
+    reflector.getAllAndOverride.mockReturnValue(undefined);
+    await expect(guard.canActivate(contextFor({ id: 'u', role: 'TEACHER' }))).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(guard.canActivate(contextFor({ id: 'u', role: 'STUDENT' }))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('lets them through routes marked OpenTo their role (their service decides the rest)', async () => {
+    reflector.getAllAndOverride.mockImplementation((key: string) => (key === 'openToRoles' ? ['TEACHER'] : undefined));
     await expect(guard.canActivate(contextFor({ id: 'u', role: 'TEACHER' }))).resolves.toBe(true);
-    await expect(guard.canActivate(contextFor({ id: 'u', role: 'STUDENT' }))).resolves.toBe(true);
+    await expect(guard.canActivate(contextFor({ id: 'u', role: 'STUDENT' }))).rejects.toBeInstanceOf(ForbiddenException);
+    reflector.getAllAndOverride.mockReset();
+  });
+
+  it('keeps a view-only admin to looking: READ passes, changes are refused even when held', async () => {
+    const viewOnly = { ...admin, schoolAdmins: [{ id: 'view-only-admin', schoolId: 'school-1', accessTier: 'STAFF', billingSuspended: true }] };
+    reflector.get.mockReturnValue({ resource: PermissionResource.CLASSES, type: PermissionType.WRITE });
+    holding(PermissionType.ADMIN);
+    await expect(guard.canActivate(contextFor(viewOnly))).rejects.toThrow(/changes are paused/);
+    reflector.get.mockReturnValue({ resource: PermissionResource.CLASSES, type: PermissionType.READ });
+    await expect(guard.canActivate(contextFor(viewOnly))).resolves.toBe(true);
   });
 
   it('denies unknown roles by default', async () => {

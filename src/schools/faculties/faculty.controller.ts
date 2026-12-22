@@ -1,3 +1,6 @@
+import { PermissionGuard } from '../../common/guards/permission.guard';
+import { RequirePermission } from '../../common/decorators/permission.decorator';
+import { PermissionResource, PermissionType } from '../dto/permission.dto';
 import {
   Controller,
   Get,
@@ -27,7 +30,7 @@ import { SchoolDataAccessGuard } from '../../common/guards/school-data-access.gu
 
 @ApiTags('faculties')
 @Controller('schools/:schoolId/faculties')
-@UseGuards(JwtAuthGuard, SchoolDataAccessGuard)
+@UseGuards(JwtAuthGuard, SchoolDataAccessGuard, PermissionGuard)
 @ApiBearerAuth()
 export class FacultyController {
   constructor(private readonly facultyService: FacultyService) {}
@@ -35,6 +38,7 @@ export class FacultyController {
   // ============ FACULTY ENDPOINTS ============
 
   @Get()
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get all faculties for a school (tertiary only)' })
   @ApiResponse({
     status: 200,
@@ -47,6 +51,7 @@ export class FacultyController {
   }
 
   @Get(':facultyId')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get a single faculty by ID' })
   @ApiResponse({
     status: 200,
@@ -63,6 +68,7 @@ export class FacultyController {
   }
 
   @Post()
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.WRITE)
   @ApiOperation({ summary: 'Create a new faculty' })
   @ApiResponse({
     status: 201,
@@ -79,6 +85,7 @@ export class FacultyController {
   }
 
   @Patch(':facultyId')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.WRITE)
   @ApiOperation({ summary: 'Update a faculty' })
   @ApiResponse({
     status: 200,
@@ -96,6 +103,7 @@ export class FacultyController {
   }
 
   @Delete(':facultyId')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.ADMIN)
   @ApiOperation({ summary: 'Delete a faculty' })
   @ApiQuery({
     name: 'force',
@@ -119,6 +127,7 @@ export class FacultyController {
   }
 
   @Post('generate-defaults')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.WRITE)
   @ApiOperation({ summary: 'Generate common university faculties' })
   @ApiResponse({
     status: 201,
@@ -132,6 +141,7 @@ export class FacultyController {
   }
 
   @Post(':facultyId/generate-departments')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.WRITE)
   @ApiOperation({ summary: 'Generate default departments for a faculty' })
   @ApiResponse({
     status: 201,
@@ -149,6 +159,7 @@ export class FacultyController {
   // ============ DEPARTMENT ENDPOINTS ============
 
   @Get(':facultyId/departments')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get all departments in a faculty' })
   @ApiResponse({
     status: 200,
@@ -167,12 +178,13 @@ export class FacultyController {
 // Separate controller for departments at school level
 @ApiTags('departments')
 @Controller('schools/:schoolId/departments')
-@UseGuards(JwtAuthGuard, SchoolDataAccessGuard)
+@UseGuards(JwtAuthGuard, SchoolDataAccessGuard, PermissionGuard)
 @ApiBearerAuth()
 export class DepartmentController {
   constructor(private readonly facultyService: FacultyService) {}
 
   @Get()
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get all departments for a school (tertiary only)' })
   @ApiQuery({
     name: 'facultyId',
@@ -193,6 +205,7 @@ export class DepartmentController {
   }
 
   @Get(':departmentId')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get a single department by ID' })
   @ApiResponse({
     status: 200,
@@ -209,6 +222,7 @@ export class DepartmentController {
   }
 
   @Post()
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.WRITE)
   @ApiOperation({ summary: 'Create a new department' })
   @ApiResponse({
     status: 201,
@@ -225,6 +239,7 @@ export class DepartmentController {
   }
 
   @Patch(':departmentId')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.WRITE)
   @ApiOperation({ summary: 'Update a department' })
   @ApiResponse({
     status: 200,
@@ -242,6 +257,7 @@ export class DepartmentController {
   }
 
   @Delete(':departmentId')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.ADMIN)
   @ApiOperation({ summary: 'Delete a department' })
   @ApiQuery({
     name: 'force',
@@ -265,6 +281,7 @@ export class DepartmentController {
   }
 
   @Get(':departmentId/levels')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get all levels for a department' })
   @ApiResponse({
     status: 200,
@@ -281,6 +298,7 @@ export class DepartmentController {
   }
 
   @Post(':departmentId/generate-levels')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.WRITE)
   @ApiOperation({ summary: 'Generate default levels for a department (100L, 200L, etc.)' })
   @ApiResponse({
     status: 201,
@@ -300,12 +318,13 @@ export class DepartmentController {
 // Level controller for tertiary schools
 @ApiTags('levels')
 @Controller('schools/:schoolId/levels')
-@UseGuards(JwtAuthGuard, SchoolDataAccessGuard)
+@UseGuards(JwtAuthGuard, SchoolDataAccessGuard, PermissionGuard)
 @ApiBearerAuth()
 export class LevelController {
   constructor(private readonly facultyService: FacultyService) {}
 
   @Get(':levelId')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get a single level by ID' })
   @ApiResponse({
     status: 200,
@@ -321,6 +340,7 @@ export class LevelController {
   }
 
   @Get(':levelId/students')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
   @ApiOperation({ summary: 'Get students enrolled in a level' })
   @ApiResponse({
     status: 200,
@@ -336,6 +356,7 @@ export class LevelController {
   }
 
   @Get(':levelId/courses')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get courses for a level' })
   @ApiResponse({
     status: 200,
@@ -351,6 +372,7 @@ export class LevelController {
   }
 
   @Get(':levelId/timetable')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get timetable for a level' })
   @ApiQuery({
     name: 'termId',
@@ -372,6 +394,7 @@ export class LevelController {
   }
 
   @Get(':levelId/curriculum')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get curriculum for a level' })
   @ApiResponse({
     status: 200,
@@ -387,6 +410,7 @@ export class LevelController {
   }
 
   @Get(':levelId/resources')
+  @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get resources for a level' })
   @ApiResponse({
     status: 200,

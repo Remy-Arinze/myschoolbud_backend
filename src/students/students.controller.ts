@@ -25,7 +25,8 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { TenantGuard } from '../common/guards/tenant.guard';
 import { SchoolDataAccessGuard } from '../common/guards/school-data-access.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { RequirePermission } from '../common/decorators/permission.decorator';
+import { OpenTo, RequirePermission } from '../common/decorators/permission.decorator';
+import { assertTeacherTeachesStudent } from '../people/teacher-arms';
 import { PermissionResource, PermissionType } from '../schools/dto/permission.dto';
 import { TenantId } from '../common/decorators/tenant.decorator';
 import { StudentsService } from './students.service';
@@ -54,7 +55,7 @@ import { LockedUntilVerified, REVIEW_LOCKS } from '../common/review/school-revie
  */
 @ApiTags('students')
 @Controller('students')
-@UseGuards(JwtAuthGuard, TenantGuard)
+@UseGuards(JwtAuthGuard, TenantGuard, PermissionGuard)
 @ApiBearerAuth('JWT-auth')
 @Throttle({ standard: {} })
 export class StudentsController {
@@ -64,6 +65,7 @@ export class StudentsController {
   ) {}
 
   @Get()
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
   @ApiOperation({ summary: 'Get paginated list of students' })
   @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
@@ -81,6 +83,7 @@ export class StudentsController {
   }
 
   @Get(':id')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
   @ApiOperation({ summary: 'Get student by ID' })
   @ApiParam({ name: 'id', description: 'Student ID', example: 'clx1234567890' })
   @ApiResponse({
@@ -98,6 +101,7 @@ export class StudentsController {
   }
 
   @Get('uid/:uid')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
   @ApiOperation({ summary: 'Get student by Universal ID (UID)' })
   @ApiParam({
     name: 'uid',
@@ -167,6 +171,7 @@ export class SchoolStudentAdmissionController {
   }
 
   @Get(':id')
+  @OpenTo('TEACHER')
   @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
   @ApiOperation({ summary: 'Get student by ID for a school' })
   @ApiParam({ name: 'schoolId', description: 'School ID' })
@@ -179,8 +184,11 @@ export class SchoolStudentAdmissionController {
   @ApiResponse({ status: 404, description: 'Student not found' })
   async getStudentById(
     @Param('schoolId') schoolId: string,
-    @Param('id') id: string
+    @Param('id') id: string,
+    @CurrentUser() user: UserWithContext,
   ): Promise<ResponseDto<StudentWithEnrollmentDto>> {
+    // Teachers open only students in classes they teach
+    if (user.role === 'TEACHER') await assertTeacherTeachesStudent(this.prisma, schoolId, user.id, id);
     const data = await this.studentsService.findOne(schoolId, id);
     return ResponseDto.ok(data, 'Student retrieved successfully');
   }
@@ -203,7 +211,7 @@ export class SchoolStudentAdmissionController {
   }
 
   @Get('admissions/applications')
-  @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
+  @RequirePermission(PermissionResource.ADMISSIONS, PermissionType.READ)
   @ApiOperation({ summary: 'Get admission applications for the school' })
   async getApplications(
     @Param('schoolId') schoolId: string,
@@ -214,7 +222,7 @@ export class SchoolStudentAdmissionController {
   }
 
   @Get('admissions/fee-preview')
-  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @RequirePermission(PermissionResource.ADMISSIONS, PermissionType.WRITE)
   @ApiOperation({ summary: 'What a new student in this class arm would be billed this term' })
   async feePreview(
     @Param('schoolId') schoolId: string,
@@ -226,7 +234,7 @@ export class SchoolStudentAdmissionController {
 
   @LockedUntilVerified(REVIEW_LOCKS.admissions)
   @Post('admissions/applications/:applicationId/approve')
-  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @RequirePermission(PermissionResource.ADMISSIONS, PermissionType.WRITE)
   @ApiOperation({ summary: 'Approve an admission application' })
   async approveApplication(
     @Param('schoolId') schoolId: string,
@@ -240,7 +248,7 @@ export class SchoolStudentAdmissionController {
 
   @LockedUntilVerified(REVIEW_LOCKS.admissions)
   @Post('admissions/applications/:applicationId/reject')
-  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @RequirePermission(PermissionResource.ADMISSIONS, PermissionType.WRITE)
   @ApiOperation({ summary: 'Reject an admission application' })
   async rejectApplication(
     @Param('schoolId') schoolId: string,

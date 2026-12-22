@@ -13,7 +13,7 @@ import { CreateAttendanceDto, BulkAttendanceDto } from './dto/create-attendance.
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SchoolDataAccessGuard } from '../common/guards/school-data-access.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { RequirePermission } from '../common/decorators/permission.decorator';
+import { RequirePermission, OpenTo } from '../common/decorators/permission.decorator';
 import { PermissionResource, PermissionType } from '../schools/dto/permission.dto';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../auth/types/user-with-context.type';
@@ -32,6 +32,7 @@ import { SkipThrottle, Throttle } from '@nestjs/throttler';
 export class AttendanceController {
   constructor(private readonly attendanceService: AttendanceService) {}
 
+  @OpenTo('TEACHER')
   @Post()
   @RequirePermission(PermissionResource.GRADES, PermissionType.WRITE)
   @ApiOperation({ summary: 'Mark attendance for a student' })
@@ -44,6 +45,7 @@ export class AttendanceController {
     return ResponseDto.ok(data, 'Attendance marked successfully');
   }
 
+  @OpenTo('TEACHER')
   @Post('bulk')
   @ApiOperation({ summary: 'Mark attendance in bulk for a class' })
   @ApiResponse({ status: 201, description: 'Bulk attendance marked successfully' })
@@ -55,6 +57,7 @@ export class AttendanceController {
     return ResponseDto.ok(data, 'Bulk attendance marked successfully');
   }
 
+  @OpenTo('TEACHER')
   @Get('classes/:classId')
   @ApiOperation({ summary: 'Get attendance for a class on a specific date' })
   @ApiQuery({ name: 'date', required: true, type: String })
@@ -69,6 +72,7 @@ export class AttendanceController {
     return ResponseDto.ok(data, 'Attendance retrieved successfully');
   }
 
+  @OpenTo('TEACHER')
   @Get('classes/:classId/summary')
   @ApiOperation({ summary: 'Get attendance summary for a class over a period' })
   @ApiQuery({ name: 'startDate', required: true, type: String })

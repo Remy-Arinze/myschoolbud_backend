@@ -17,7 +17,7 @@ import { ResponseDto } from '../common/dto/response.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SchoolDataAccessGuard } from '../common/guards/school-data-access.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { RequirePermission } from '../common/decorators/permission.decorator';
+import { RequirePermission, OpenTo } from '../common/decorators/permission.decorator';
 import { PermissionResource, PermissionType } from '../schools/dto/permission.dto';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../auth/types/user-with-context.type';
@@ -29,6 +29,7 @@ import { UserWithContext } from '../auth/types/user-with-context.type';
 export class EventController {
   constructor(private readonly eventService: EventService) {}
 
+  @OpenTo('TEACHER')
   @Post()
   @RequirePermission(PermissionResource.EVENTS, PermissionType.WRITE)
   @ApiOperation({ summary: 'Create a one-off event' })
@@ -46,6 +47,7 @@ export class EventController {
     return ResponseDto.ok(data, 'Event created successfully');
   }
 
+  @OpenTo('TEACHER', 'STUDENT')
   @Get()
   @RequirePermission(PermissionResource.EVENTS, PermissionType.READ)
   @ApiOperation({ summary: 'Get events for a date range, optionally filtered by school type' })
@@ -69,6 +71,7 @@ export class EventController {
     return ResponseDto.ok(data, 'Events retrieved successfully');
   }
 
+  @OpenTo('TEACHER', 'STUDENT')
   @Get('upcoming')
   @RequirePermission(PermissionResource.EVENTS, PermissionType.READ)
   @ApiOperation({

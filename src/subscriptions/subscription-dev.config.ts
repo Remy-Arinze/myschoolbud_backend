@@ -128,6 +128,27 @@ export function addGracePeriod(from: Date): Date {
   return end;
 }
 
+/** How long a school stays in "admin action required" before it moves to Free by itself. */
+export const PRODUCTION_ACTION_DAYS = 30;
+
+export function getSubscriptionActionMs(): number {
+  if (!isFastSubscriptionMode()) return PRODUCTION_ACTION_DAYS * DAY_MS;
+  const shorthand = process.env.DEV_SUBSCRIPTION_ACTION?.trim();
+  if (shorthand) {
+    const parsed = parseDurationMs(shorthand);
+    if (parsed) return parsed;
+  }
+  return getSubscriptionGraceMs();
+}
+
+/** When a school that is still unpaid at `graceEnd` moves to Free by itself. */
+export function addActionPeriod(graceEnd: Date): Date {
+  if (isFastSubscriptionMode()) return new Date(graceEnd.getTime() + getSubscriptionActionMs());
+  const end = new Date(graceEnd);
+  end.setUTCDate(end.getUTCDate() + PRODUCTION_ACTION_DAYS);
+  return end;
+}
+
 export function getSubscriptionGraceReminderDays(): number[] {
   const grace = getSubscriptionGraceDays();
   if (!isFastSubscriptionMode()) {
@@ -198,7 +219,7 @@ export function describeFastSubscriptionMode(): string {
     ms % DAY_MS === 0 ? `${ms / DAY_MS}d` : ms % (60 * MINUTE_MS) === 0 ? `${ms / (60 * MINUTE_MS)}h` : `${Math.round(ms / MINUTE_MS)}m`;
   return (
     `DEV_FAST_SUBSCRIPTION is ON: paid period=${human(getSubscriptionPeriodMs())}, ` +
-    `grace=${human(getSubscriptionGraceMs())}, Pro max students=${getDevProMaxStudents()}, ` +
+    `grace=${human(getSubscriptionGraceMs())}, action=${human(getSubscriptionActionMs())}, Pro max students=${getDevProMaxStudents()}, ` +
     `Free max students=${getDevFreeMaxStudents()}. ` +
     'Ignored when NODE_ENV=production.'
   );

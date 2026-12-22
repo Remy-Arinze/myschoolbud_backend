@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Param, Query, UseGuards, Request } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, Query, UseGuards, Request, ForbiddenException } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SubscriptionsService } from './subscriptions.service';
 import {
@@ -243,6 +243,16 @@ export class SubscriptionsController {
       req.user.currentProfileId,
       adminIsPrincipal,
     );
+    return { success: true, data };
+  }
+
+  /** Any admin: ask the principal and owner to renew. At most once a day per admin. */
+  @Post('billing/remind-principal')
+  async remindPrincipal(@Request() req: { user: UserWithContext }) {
+    const schoolId = req.user.currentSchoolId;
+    if (!schoolId || req.user.role !== 'SCHOOL_ADMIN') throw new ForbiddenException('Only school admins can send this.');
+    const name = [req.user.firstName, req.user.lastName].filter(Boolean).join(' ') || 'An admin';
+    const data = await this.subscriptionBillingService.remindPrincipal(schoolId, req.user.id, name);
     return { success: true, data };
   }
 

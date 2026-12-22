@@ -36,6 +36,7 @@ import {
 import { UserWithContext } from '../../auth/types/user-with-context.type';
 import { UserRole } from '@prisma/client';
 import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
+import { planAccess, PlanPausedException } from '../../subscriptions/plan-access';
 import { SubscriptionBillingService } from '../../subscriptions/subscription-billing.service';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
@@ -51,6 +52,7 @@ import {
   isCatchUpAssessment,
 } from './scheme-calendar-packer.util';
 
+import { AiCreditLimitsService } from '../../school-settings/ai-credit-limits.service';
 @Injectable()
 export class CurriculumService {
   private readonly logger = new Logger(CurriculumService.name);
@@ -71,8 +73,22 @@ export class CurriculumService {
     private readonly aiService: AiService,
     private readonly cloudinaryService: CloudinaryService,
     private readonly schemeSpine: SchemeSpineService,
+    private readonly creditLimits: AiCreditLimitsService,
     @InjectQueue(SCHEME_GENERATION_QUEUE) private readonly schemeQueue: Queue
   ) { }
+
+  /** Lois writes schemes and reads uploaded curricula: only while the school's plan includes her. */
+  private async assertLoisAvailable(schoolId: string) {
+    const access = await planAccess(this.prisma, schoolId);
+    if (access.ai) return;
+    throw new PlanPausedException(
+      access.tier === 'FREE' || access.tier === 'CORE'
+        ? 'Lois writes schemes on the Pro plan. Your principal can turn it on from Subscription.'
+        : access.phase === 'OK' || access.phase === 'GRACE_PERIOD'
+          ? 'Your school has used its AI credits. Your principal can add more from Subscription.'
+          : 'Lois is paused because your school’s Schoolbud plan has ended. It comes back as soon as the school renews.',
+    );
+  }
 
   /** Blocks billing-suspended teachers/admins from curriculum writes (curation, schemes, status). */
   private async assertStaffMayMutateCurriculum(schoolId: string, user: UserWithContext): Promise<void> {
@@ -1282,10 +1298,12 @@ export class CurriculumService {
     }
 
     const creditsNeeded = this.TOTAL_COST * session.terms.length;
+    await this.assertLoisAvailable(schoolId);
     const summary = await this.subscriptionsService.getSubscriptionSummary(schoolId);
     if (summary.aiCreditsRemaining < creditsNeeded && summary.tier !== 'CUSTOM') {
       throw new BadRequestException(`Insufficient AI credits. Required: ${creditsNeeded}, Available: ${summary.aiCreditsRemaining}`);
     }
+    await this.creditLimits.assertCanUse(schoolId, user.id, user.role, creditsNeeded);
 
     const docIds = dto.schoolCurriculumDocIds || (dto.schoolCurriculumDocId ? [dto.schoolCurriculumDocId] : []);
     if (docIds.length === 0) {
@@ -1399,10 +1417,12 @@ export class CurriculumService {
       const creditsNeeded = this.TOTAL_COST;
 
       // 1. Check access and credits
+      await this.assertLoisAvailable(schoolId);
       const summary = await this.subscriptionsService.getSubscriptionSummary(schoolId);
       if (summary.aiCreditsRemaining < creditsNeeded && summary.tier !== 'CUSTOM') {
         throw new BadRequestException(`Insufficient AI credits. Required: ${creditsNeeded}, Available: ${summary.aiCreditsRemaining}`);
       }
+      await this.creditLimits.assertCanUse(schoolId, user.id, user.role, creditsNeeded);
 
       return await this.prisma.$transaction(async (tx) => {
         // 2. Deduct credits
@@ -2204,6 +2224,8 @@ export class CurriculumService {
     dto: CreateSchoolCurriculumDocDto,
     userId: string
   ) {
+    // Lois reads the document, so it needs a plan that includes her
+    await this.assertLoisAvailable(schoolId);
     // 1. Secure Upload & Binary Verification
     const uploadedFile = await this.cloudinaryService.uploadRawFile(file, 'schools/curriculum');
 

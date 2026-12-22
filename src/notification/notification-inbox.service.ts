@@ -449,6 +449,15 @@ export class NotificationInboxService {
     return [...new Set(admins.map((a) => a.userId).filter(Boolean))];
   }
 
+  /** Principals and the owner: the people who can renew or change the school's plan. */
+  async getSchoolLeaderUserIds(schoolId: string): Promise<string[]> {
+    const admins = await this.prisma.schoolAdmin.findMany({
+      where: { schoolId, OR: [{ accessTier: 'PRINCIPAL' }, { isOwner: true }] },
+      select: { userId: true },
+    });
+    return [...new Set(admins.map((a) => a.userId).filter(Boolean))];
+  }
+
   async getTeacherUserId(teacherProfileId: string): Promise<string | null> {
     const t = await this.prisma.teacher.findUnique({
       where: { id: teacherProfileId },

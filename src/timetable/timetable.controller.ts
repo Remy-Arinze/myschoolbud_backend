@@ -51,7 +51,7 @@ import { ApplyPlanChangesDto, SaveStudentChoicesDto,
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SchoolDataAccessGuard } from '../common/guards/school-data-access.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { RequirePermission } from '../common/decorators/permission.decorator';
+import { RequirePermission, OpenTo } from '../common/decorators/permission.decorator';
 import { PermissionResource, PermissionType } from '../schools/dto/permission.dto';
 
 @ApiTags('timetable')
@@ -117,6 +117,7 @@ export class TimetableController {
     return ResponseDto.ok(data, 'Timetable retrieved successfully');
   }
 
+  @OpenTo('TEACHER')
   @Get('teacher/:teacherId')
   @RequirePermission(PermissionResource.TIMETABLES, PermissionType.READ)
   @ApiOperation({ summary: 'Get timetable for a teacher' })
@@ -134,6 +135,7 @@ export class TimetableController {
     return ResponseDto.ok(data, 'Timetable retrieved successfully');
   }
 
+  @OpenTo('TEACHER', 'STUDENT')
   @Get('class/:classId')
   @RequirePermission(PermissionResource.TIMETABLES, PermissionType.READ)
   @ApiOperation({ summary: 'Get timetable for a class' })
@@ -830,6 +832,7 @@ export class TimetableController {
     return ResponseDto.ok(data, 'Teacher class assignments retrieved successfully');
   }
 
+  @OpenTo('TEACHER')
   @Get('rooms')
   @RequirePermission(PermissionResource.TIMETABLES, PermissionType.READ)
   @ApiOperation({ summary: 'Get all rooms for a school' })

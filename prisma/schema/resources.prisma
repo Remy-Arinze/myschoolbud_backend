@@ -99,6 +99,7 @@ model AiUsageLog {
   @@index([schoolId])
   @@index([userId])
   @@index([createdAt])
+  @@index([schoolId, createdAt, userId])
 }
 
 model ChatConversation {

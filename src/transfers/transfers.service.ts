@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
+import { assertRoomForStudents } from '../subscriptions/plan-access';
 import { PrismaService } from '../database/prisma.service';
 import { EmailService } from '../email/email.service';
 import {
@@ -704,6 +705,8 @@ export class TransfersService {
     if (!transfer) {
       throw new NotFoundException('Transfer not found');
     }
+    // The receiving school needs room for one more student under its plan
+    await assertRoomForStudents(this.prisma, schoolId);
 
     if (transfer.toSchoolId !== schoolId) {
       throw new ForbiddenException('You can only complete transfers to your school');

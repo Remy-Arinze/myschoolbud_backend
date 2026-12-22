@@ -12,6 +12,7 @@ import { StaffRepository } from '../domain/repositories/staff.repository';
 import { SchemeOfWorkProcessor } from './scheme-of-work.processor';
 import { SchemeSpineService } from './scheme-spine.service';
 import { SchoolSettingsModule } from '../../school-settings/school-settings.module';
+import { AiCreditLimitsModule } from '../../school-settings/ai-credit-limits.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { SchoolSettingsModule } from '../../school-settings/school-settings.modu
     forwardRef(() => AiModule),
     CloudinaryModule,
     SchoolSettingsModule,
+    AiCreditLimitsModule,
   ],
   controllers: [CurriculumController],
   providers: [

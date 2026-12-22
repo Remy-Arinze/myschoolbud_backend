@@ -3,6 +3,7 @@ import { PrismaService } from '../database/prisma.service';
 import { UserWithContext } from '../auth/types/user-with-context.type';
 import { authCache } from '../auth/auth-cache';
 import { PermissionResource, hasPrincipalAccess } from '../schools/dto/permission.dto';
+import { teacherArms } from './teacher-arms';
 
 export type PersonKind = 'teacher' | 'student' | 'admin';
 
@@ -87,18 +88,8 @@ export class PersonCardService {
     throw new ForbiddenException('You can’t preview people here');
   }
 
-  /** Arms a teacher works in now: assigned subjects this session, their form class, this term's lessons */
-  private async teacherArms(teacherId: string): Promise<Set<string>> {
-    const [assigned, form, lessons] = await Promise.all([
-      this.prisma.classTeacher.findMany({ where: { teacherId, classArmId: { not: null }, ...THIS_SESSION }, select: { classArmId: true } }),
-      this.prisma.classArm.findMany({ where: { classTeacherId: teacherId, isActive: true }, select: { id: true } }),
-      this.prisma.timetablePeriod.findMany({
-        where: { teacherId, classArmId: { not: null }, term: { status: 'ACTIVE' } },
-        select: { classArmId: true },
-        distinct: ['classArmId'],
-      }),
-    ]);
-    return new Set([...assigned.map((a) => a.classArmId!), ...form.map((f) => f.id), ...lessons.map((l) => l.classArmId!)]);
+  private teacherArms(teacherId: string): Promise<Set<string>> {
+    return teacherArms(this.prisma, teacherId);
   }
 
   // ------------------------------------------------------------------ teacher

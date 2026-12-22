@@ -8,6 +8,7 @@ import { UserWithContext } from '../auth/types/user-with-context.type';
 import { UserRole } from '@prisma/client';
 import { MetricsService } from '../common/metrics/metrics.service';
 import { SubscriptionBillingService } from '../subscriptions/subscription-billing.service';
+import { planAccess } from '../subscriptions/plan-access';
 import {
     evaluateStartDeadline,
     evaluateSubmitDeadline,
@@ -530,7 +531,8 @@ export class AssessmentsService {
             });
 
         let aiResults: any[] = [];
-        if (aiGradingItems.length > 0) {
+        // Lois marks short answers only while the school's plan includes her; otherwise they wait for the teacher
+        if (aiGradingItems.length > 0 && (await planAccess(this.prisma, schoolId)).ai) {
             try {
                 const gradeRes = await this.aiService.gradeShortAnswers(aiGradingItems);
                 aiResults = gradeRes.data;

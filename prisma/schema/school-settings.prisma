@@ -328,16 +328,25 @@ model FinancePolicy {
 }
 
 model CurriculumPolicy {
-  id                         String               @id @default(cuid())
-  schoolId                   String               @unique
-  curriculumSource           CurriculumSourceMode @default(MERGED)
-  schemeApprovalRequired     Boolean              @default(false)
-  schemeApproverRoles        String[]             @default([])
-  aiCreditLimitPerTeacher    Int?
-  aiCreditLimitPerDepartment Int?
-  departmentCreditOverrides  Json?
-  createdAt                  DateTime             @default(now())
-  updatedAt                  DateTime             @updatedAt
+  id                          String               @id @default(cuid())
+  schoolId                    String               @unique
+  curriculumSource            CurriculumSourceMode @default(MERGED)
+  schemeApprovalRequired      Boolean              @default(false)
+  schemeApproverRoles         String[]             @default([])
+  /// AI credits one teacher may use per credit period (term); null = no limit
+  aiCreditLimitPerTeacher     Int?
+  /// Unused: staff have no departments. Kept for old rows.
+  aiCreditLimitPerDepartment  Int?
+  /// Unused: staff have no departments. Kept for old rows.
+  departmentCreditOverrides   Json?
+  /// AI credits one student may use per credit period; null = no limit
+  aiCreditLimitPerStudent     Int?
+  /// Students together may use at most this percent of the school's credits per period; null = no cap
+  aiCreditStudentSharePercent Int?
+  /// Per-person exceptions: { [userId]: credits, or null for no limit }
+  aiCreditPersonalLimits      Json?
+  createdAt                   DateTime             @default(now())
+  updatedAt                   DateTime             @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 }

@@ -1,5 +1,14 @@
 import { SchoolSettingsService } from './school-settings.service';
 
+// These tests are about this service, not the plan: treat the school as paid up
+jest.mock('../subscriptions/plan-access', () => ({
+  ...jest.requireActual('../subscriptions/plan-access'),
+  planAccess: jest.fn().mockResolvedValue({ tier: 'PRO', phase: 'OK', ai: true, paidExtras: true, overFreeLimits: false, movedToFreeAt: null }),
+  assertRoomForNewTerm: jest.fn().mockResolvedValue(undefined),
+  assertRoomForStudents: jest.fn().mockResolvedValue(undefined),
+  hasRoomForStudents: jest.fn().mockResolvedValue(true),
+}));
+
 describe('createKnowledgeDocument', () => {
   it('stores searchable policy metadata and queues an embedding job', async () => {
     const created = { id: 'kc_1', schoolId: 'sch_1', content: 'Late coming is 15 minutes.' };

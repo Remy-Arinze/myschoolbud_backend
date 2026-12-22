@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Body, Param } from '@nestjs/common';
+import { hasRoomForStudents } from '../subscriptions/plan-access';
 import { Throttle } from '@nestjs/throttler';
 import { PrismaService } from '../database/prisma.service';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
@@ -51,17 +52,18 @@ export class PublicController {
   @ApiOperation({ summary: 'Get public admission form configuration for a school' })
   async getAdmissionConfig(@Param('id') schoolId: string): Promise<ResponseDto<any>> {
     // The form also offers the school's real classes to choose from
-    const [policy, levels] = await Promise.all([
+    const [policy, levels, room] = await Promise.all([
       this.schoolSettingsService.getAdmissionPolicy(schoolId),
       this.prisma.classLevel.findMany({
         where: { schoolId, isActive: true },
         orderBy: [{ type: 'asc' }, { level: 'asc' }],
         select: { name: true, type: true },
       }),
+      hasRoomForStudents(this.prisma, schoolId),
     ]);
     return ResponseDto.ok(
       {
-        applicationsOpen: policy.applicationsOpen,
+        applicationsOpen: policy.applicationsOpen && room,
         applicationDeadline: policy.applicationDeadline,
         formFields: policy.formFields,
         documentRequirements: policy.documentRequirements,

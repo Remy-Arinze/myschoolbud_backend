@@ -1,4 +1,5 @@
 import { runtimePoliciesCache } from './runtime-policies-cache';
+import { planAccess, PlanPausedException } from '../subscriptions/plan-access';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import {
@@ -88,6 +89,8 @@ export interface RuntimePolicies {
     examBlackoutEnabled: boolean;
   };
   bellScheduleTemplates: Array<{ schoolType: string; periods: unknown; isDefault: boolean }>;
+  /** Staff are signed out after this many minutes with no activity; 0 = never. */
+  sessionTimeoutMinutes: number;
 }
 
 @Injectable()
@@ -623,6 +626,10 @@ export class SchoolSettingsService {
 
   // --- Knowledge base ---
   async createKnowledgeDocument(schoolId: string, dto: CreateKnowledgeDocumentDto) {
+    // Lois reads and indexes these, which costs AI: only while the plan includes her. Existing ones stay.
+    if (!(await planAccess(this.prisma, schoolId)).ai) {
+      throw new PlanPausedException('Adding to what Lois knows needs a plan that includes Lois. What’s already here stays.');
+    }
     const chunk = await this.prisma.knowledgeChunk.create({
       data: {
         schoolId,
@@ -717,7 +724,7 @@ export class SchoolSettingsService {
   }
 
   private async loadRuntimePolicies(schoolId: string): Promise<RuntimePolicies> {
-    const [school, structure, grading, attendance, timetable, bellScheduleTemplates, assessmentTemplates] =
+    const [school, structure, grading, attendance, timetable, bellScheduleTemplates, assessmentTemplates, security] =
       await Promise.all([
         this.prisma.school.findUniqueOrThrow({
           where: { id: schoolId },
@@ -734,6 +741,7 @@ export class SchoolSettingsService {
           where: { schoolId, isActive: true },
           orderBy: { sequence: 'asc' },
         }),
+        this.prisma.securityPolicy.findUnique({ where: { schoolId }, select: { sessionTimeoutMinutes: true } }),
       ]);
 
     const toNum = (v: unknown, fallback: number) => {
@@ -790,6 +798,7 @@ export class SchoolSettingsService {
         periods: t.periods,
         isDefault: t.isDefault,
       })),
+      sessionTimeoutMinutes: security?.sessionTimeoutMinutes ?? 480,
     };
   }
 

@@ -9,9 +9,10 @@ import { SubscriptionBillingService } from './subscription-billing.service';
 import { SubscriptionBillingScheduler } from './subscription-billing.scheduler';
 import { SubscriptionAuditService } from './subscription-audit.service';
 import { PlanPricingService } from './pricing/plan-pricing.service';
+import { EmailModule } from '../email/email.module';
 
 @Module({
-  imports: [DatabaseModule, NotificationModule],
+  imports: [DatabaseModule, NotificationModule, EmailModule],
   controllers: [SubscriptionsController, SubscriptionPlansController],
   providers: [
     SubscriptionsService,

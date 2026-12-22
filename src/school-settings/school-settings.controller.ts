@@ -6,13 +6,17 @@ import {
   Delete,
   Body,
   Param,
+  Query,
   UseGuards,
   Request,
   BadRequestException,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
+import { plainToInstance } from 'class-transformer';
+import { validate, ValidationError } from 'class-validator';
 import { SchoolSettingsService, SettingsSection } from './school-settings.service';
+import { AiCreditLimitsService } from './ai-credit-limits.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SchoolDataAccessGuard } from '../common/guards/school-data-access.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -55,6 +59,50 @@ function isSettingsSection(value: string): value is SettingsSection {
   return SECTIONS.includes(value as SettingsSection);
 }
 
+/** The rules each section's values must meet (the body is a plain record, so the global pipe can't apply them). */
+const SECTION_RULES: Record<SettingsSection, new () => object> = {
+  structure: UpdateStructureSettingsDto,
+  calendar: UpdateCalendarSettingsDto,
+  grading: UpdateGradingSettingsDto,
+  permissions: UpdatePermissionsSettingsDto,
+  admissions: UpdateAdmissionsSettingsDto,
+  timetable: UpdateTimetableSettingsDto,
+  attendance: UpdateAttendanceSettingsDto,
+  communications: UpdateCommunicationsSettingsDto,
+  finance: UpdateFinanceSettingsDto,
+  curriculum: UpdateCurriculumSettingsDto,
+  security: UpdateSecuritySettingsDto,
+};
+
+function messages(errors: ValidationError[]): string[] {
+  return errors.flatMap((e) => [...Object.values(e.constraints ?? {}), ...messages(e.children ?? [])]);
+}
+
+/**
+ * Checks a section's values against its rules and keeps only the fields a school may set.
+ * Screens send back the whole saved row, so its id, school and timestamps are expected and
+ * dropped quietly, as is anything the server manages itself; a value that breaks a rule is refused.
+ *
+ * Values are stored exactly as sent: the rule object is only used to check them. (Storing the
+ * converted copy turned lists of objects without a declared type, like admission form fields,
+ * into lists of empty arrays.) No type conversion either, so "5" is refused where 5 is expected.
+ */
+export async function checkedSettings(section: SettingsSection, body: unknown): Promise<Record<string, unknown>> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new BadRequestException('Settings must be sent as an object.');
+  }
+  const dto = plainToInstance(SECTION_RULES[section], body) as Record<string, unknown>;
+  const errors = await validate(dto, { whitelist: true, forbidUnknownValues: false });
+  if (errors.length) throw new BadRequestException(messages(errors));
+  // whitelist removed every field without a rule from the checked copy; keep those, as sent
+  const sent = body as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(dto)) {
+    if (Object.prototype.hasOwnProperty.call(sent, key) && sent[key] !== undefined) out[key] = sent[key];
+  }
+  return out;
+}
+
 function schoolIdFrom(req: {
   user?: { currentSchoolId?: string | null; schoolId?: string };
   schoolId?: string;
@@ -72,7 +120,10 @@ function schoolIdFrom(req: {
 @ApiBearerAuth()
 @Throttle({ standard: {} })
 export class SchoolSettingsController {
-  constructor(private readonly settingsService: SchoolSettingsService) {}
+  constructor(
+    private readonly settingsService: SchoolSettingsService,
+    private readonly creditLimits: AiCreditLimitsService,
+  ) {}
 
   @Get()
   @RequirePermission(PermissionResource.SETTINGS, PermissionType.READ)
@@ -83,11 +134,22 @@ export class SchoolSettingsController {
   }
 
   @Get('audit-logs')
-  @RequirePermission(PermissionResource.SETTINGS, PermissionType.READ)
+  @RequirePermission(PermissionResource.SETTINGS, PermissionType.ADMIN) // principal: who did what, who used Lois
   @ApiOperation({ summary: 'Get audit logs for school' })
   async getAuditLogs(@Request() req: { user: { currentSchoolId?: string }; schoolId?: string }) {
     const data = await this.settingsService.getAuditLogs(schoolIdFrom(req));
     return ResponseDto.ok(data, 'Audit logs retrieved');
+  }
+
+  @Get('ai-credits/usage')
+  @RequirePermission(PermissionResource.SETTINGS, PermissionType.ADMIN) // principal: who did what, who used Lois
+  @ApiOperation({ summary: 'AI credits used this term, per person (largest first)' })
+  async getAiCreditUsage(
+    @Request() req: { user: { currentSchoolId?: string }; schoolId?: string },
+    @Query('search') search?: string,
+  ) {
+    const data = await this.creditLimits.usage(schoolIdFrom(req), { search: search?.slice(0, 80) });
+    return ResponseDto.ok(data, 'AI credit usage retrieved');
   }
 
   @Get(':section')
@@ -115,7 +177,7 @@ export class SchoolSettingsController {
     if (!isSettingsSection(section)) {
       throw new BadRequestException(`Invalid section: ${section}`);
     }
-    const data = await this.settingsService.updateSection(schoolIdFrom(req), section, body);
+    const data = await this.settingsService.updateSection(schoolIdFrom(req), section, await checkedSettings(section, body));
     return ResponseDto.ok(data, 'Section settings updated');
   }
 

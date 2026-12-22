@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { planAccess } from '../subscriptions/plan-access';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Cron } from '@nestjs/schedule';
 import { PermissionResource, PermissionType } from '@prisma/client';
@@ -59,6 +60,8 @@ export class TeachingLoadAlertsService implements OnModuleDestroy {
 
   /** Compare who is over now with who we already told people about. */
   async checkAfterSave(schoolId: string) {
+    // Alerts and digests are a paid extra; the teaching-load card itself always shows
+    if (!(await planAccess(this.prisma, schoolId)).paidExtras) return;
     const [analyses, policy, people] = await Promise.all([
       this.analyses(schoolId),
       this.prisma.timetablePolicy.findUnique({ where: { schoolId }, select: { loadAlertedTeacherIds: true } }),
@@ -122,6 +125,8 @@ export class TeachingLoadAlertsService implements OnModuleDestroy {
   }
 
   async digestFor(schoolId: string, now = new Date()) {
+    // Alerts and digests are a paid extra; the teaching-load card itself always shows
+    if (!(await planAccess(this.prisma, schoolId)).paidExtras) return;
     const [analyses, people, term] = await Promise.all([
       this.analyses(schoolId),
       this.recipients(schoolId),

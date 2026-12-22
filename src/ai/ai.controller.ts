@@ -12,6 +12,7 @@ import { AiService } from './ai.service';
 import { LoisConfigService } from './lois-config.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { SubscriptionBillingService } from '../subscriptions/subscription-billing.service';
+import { PlanPausedException } from '../subscriptions/plan-access';
 import { KnowledgeIndexingService } from './knowledge-indexing.service';
 import { PrismaService } from '../database/prisma.service';
 import { AiInsightsService } from './ai-insights.service';
@@ -32,6 +33,7 @@ import { toLoisStreamErrorPayload } from './ai-stream-errors';
 /**
  * heavy-ai tier: Protects against excessive LLM token usage and high-compute indexing operations.
  */
+import { AiCreditLimitsService } from '../school-settings/ai-credit-limits.service';
 @ApiTags('AI Features')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, SchoolDataAccessGuard, RolesGuard, PermissionGuard)
@@ -50,6 +52,7 @@ export class AiController {
         private readonly curatorTools: AiCuratorToolsService,
         private readonly pendingPlans: LoisPendingPlanService,
         private readonly loisRuntime: LoisRuntimeService,
+        private readonly creditLimits: AiCreditLimitsService,
     ) { }
 
     /**
@@ -62,7 +65,12 @@ export class AiController {
 
         const toolAccess = await this.subscriptionsService.checkToolAccess(schoolId, 'agora-ai');
         if (!toolAccess.hasAccess) {
-            throw new BadRequestException('School does not have access to Schoolbud AI tools. Please upgrade your subscription.');
+            // 403 so chat shows the sentence as written, not as a credits problem
+            throw new PlanPausedException(
+                toolAccess.reason === 'billing_period_ended'
+                    ? 'Lois is paused because your school’s Schoolbud plan has ended. It comes back as soon as the school renews.'
+                    : 'Lois is part of the Pro plan. Your principal can turn it on from Subscription.',
+            );
         }
 
         const summary = await this.subscriptionsService.getSubscriptionSummary(schoolId);
@@ -96,6 +104,7 @@ export class AiController {
     private async verifyAccessWithBilling(req: any, schoolId: string) {
         const summary = await this.verifyAccess(schoolId);
         await this.assertAiBillingForRequest(req, schoolId);
+        await this.creditLimits.assertCanUse(schoolId, req.user.id, req.user.role);
         return summary;
     }
 
@@ -429,6 +438,7 @@ export class AiController {
         if (req.user?.role === UserRole.SCHOOL_ADMIN && req.user?.currentProfileId) {
             await this.subscriptionBilling.assertSchoolAdminNotBillingSuspended(schoolId, req.user.currentProfileId);
         }
+        await this.verifyAccess(schoolId);
         // Re-embed handbook/policy documents only
         const result = await this.indexingService.syncSchool(schoolId);
 

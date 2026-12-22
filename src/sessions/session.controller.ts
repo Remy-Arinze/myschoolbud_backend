@@ -13,7 +13,7 @@ import { ResponseDto } from '../common/dto/response.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SchoolDataAccessGuard } from '../common/guards/school-data-access.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { RequirePermission } from '../common/decorators/permission.decorator';
+import { RequirePermission, OpenTo } from '../common/decorators/permission.decorator';
 import { PermissionResource, PermissionType } from '../schools/dto/permission.dto';
 
 @ApiTags('sessions')
@@ -118,6 +118,7 @@ export class SessionController {
     return ResponseDto.ok(data, 'Active session retrieved successfully');
   }
 
+  @OpenTo('TEACHER', 'STUDENT')
   @Get()
   @RequirePermission(PermissionResource.SESSIONS, PermissionType.READ)
   @ApiOperation({ summary: 'Get all sessions for a school' })

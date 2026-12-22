@@ -1,4 +1,5 @@
 import { Injectable, BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { hasRoomForStudents } from '../subscriptions/plan-access';
 import { PrismaService } from '../database/prisma.service';
 import { SchoolRepository } from '../schools/domain/repositories/school.repository';
 import { IdGeneratorService } from '../schools/shared/id-generator.service';
@@ -304,7 +305,8 @@ export class StudentAdmissionService {
       throw new BadRequestException('This school is not currently accepting applications.');
     }
 
-    if (!admissionPolicy.applicationsOpen) {
+    // Closed too while the school has no room under its plan (the family isn't told why)
+    if (!admissionPolicy.applicationsOpen || !(await hasRoomForStudents(this.prisma, schoolId))) {
       throw new BadRequestException('This school is not currently accepting applications.');
     }
     if (admissionPolicy.applicationDeadline && new Date() > admissionPolicy.applicationDeadline) {

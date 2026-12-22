@@ -607,7 +607,7 @@ export class StaffController {
     if (!adminId) {
       throw new NotFoundException('Admin profile not found in token');
     }
-    const data = await this.permissionService.getAdminPermissions(schoolId, adminId);
+    const data = await this.permissionService.getEffectivePermissions(schoolId, adminId);
     return ResponseDto.ok(data, 'Permissions retrieved successfully');
   }
 

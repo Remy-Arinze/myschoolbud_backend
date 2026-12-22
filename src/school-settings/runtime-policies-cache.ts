@@ -12,6 +12,7 @@ export const RUNTIME_POLICY_MODELS = new Set([
   'TimetablePolicy',
   'BellScheduleTemplate',
   'AssessmentTemplate',
+  'SecurityPolicy',
 ]);
 
 const TTL_MS = 60_000;

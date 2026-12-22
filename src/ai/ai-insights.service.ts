@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { planAccess } from '../subscriptions/plan-access';
 import { randomUUID } from 'crypto';
 import { AdmissionStatus, Prisma, SchemeOfWorkStatus } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
@@ -247,6 +248,8 @@ export class AiInsightsService {
   }
 
   async runDailyForSchool(schoolId: string, schoolName: string): Promise<void> {
+    // Insights are a paid extra: none while the plan doesn't include them (old ones stay readable)
+    if (!(await planAccess(this.prisma, schoolId)).paidExtras) return;
     const created: CreatedInsight[] = [];
 
     const risk = await this.captureAcademicRisk(schoolId, schoolName);

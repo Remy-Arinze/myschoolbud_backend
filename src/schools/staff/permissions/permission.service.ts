@@ -121,6 +121,26 @@ export class PermissionService implements OnModuleInit {
   /**
    * Get permissions for a specific admin
    */
+  /**
+   * What this admin can actually do right now. Beyond the Free plan's admin seats an admin is
+   * view-only: every area they hold comes back as View, so the dashboard hides change buttons
+   * the same way it does for anything they were never given.
+   */
+  async getEffectivePermissions(schoolId: string, adminId: string): Promise<StaffPermissionsDto & { viewOnly: boolean }> {
+    const [base, row] = await Promise.all([
+      this.getAdminPermissions(schoolId, adminId),
+      this.prisma.schoolAdmin.findFirst({ where: { id: adminId, schoolId }, select: { billingSuspended: true } }),
+    ]);
+    const viewOnly = !!row?.billingSuspended;
+    if (!viewOnly) return { ...base, viewOnly };
+    const areas = [...new Set(base.permissions.map((p) => p.resource))];
+    return {
+      ...base,
+      viewOnly,
+      permissions: areas.map((resource) => ({ id: `${resource}:READ`, resource, type: PermissionType.READ })),
+    };
+  }
+
   async getAdminPermissions(schoolId: string, adminId: string): Promise<StaffPermissionsDto> {
     const admin = await this.prisma.schoolAdmin.findFirst({
       where: {

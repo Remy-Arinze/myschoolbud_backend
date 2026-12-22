@@ -21,7 +21,7 @@ import { ResponseDto } from '../../common/dto/response.dto';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { SchoolDataAccessGuard } from '../../common/guards/school-data-access.guard';
 import { PermissionGuard } from '../../common/guards/permission.guard';
-import { RequirePermission } from '../../common/decorators/permission.decorator';
+import { RequirePermission, OpenTo } from '../../common/decorators/permission.decorator';
 import { PermissionResource, PermissionType } from '../dto/permission.dto';
 
 @ApiTags('schools')
@@ -52,6 +52,7 @@ export class ClassController {
     return ResponseDto.ok(data, 'Class created successfully');
   }
 
+  @OpenTo('TEACHER')
   @Get()
   @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get all classes/courses for a school' })
@@ -76,6 +77,7 @@ export class ClassController {
     return ResponseDto.ok(data, 'Classes retrieved successfully');
   }
 
+  @OpenTo('TEACHER', 'STUDENT')
   @Get(':classId/teaching')
   @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Who teaches what in a class arm this session (form teacher, subjects, teachers)' })
@@ -89,6 +91,7 @@ export class ClassController {
     return ResponseDto.ok(await this.classTeaching.forArm(schoolId, classId));
   }
 
+  @OpenTo('TEACHER')
   @Get(':classId')
   @RequirePermission(PermissionResource.CLASSES, PermissionType.READ)
   @ApiOperation({ summary: 'Get a single class/course by ID' })
@@ -208,6 +211,7 @@ export class ClassController {
     return ResponseDto.ok(undefined, 'Teacher removed from class successfully');
   }
 
+  @OpenTo('TEACHER')
   @Get(':classId/students')
   @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
   @ApiOperation({ summary: 'Get all students enrolled in a class' })

@@ -301,8 +301,9 @@ export class NotificationController {
 
     @OnEvent('subscription.billing.reminder')
     async handleSubscriptionBillingReminder(payload: SubscriptionBillingReminderPayload) {
+        // Principals and the owner only: other admins get the plan note instead
         const admins = await this.prisma.schoolAdmin.findMany({
-            where: { schoolId: payload.schoolId },
+            where: { schoolId: payload.schoolId, OR: [{ accessTier: 'PRINCIPAL' }, { isOwner: true }] },
             select: { userId: true },
         });
 

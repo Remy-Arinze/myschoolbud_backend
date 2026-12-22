@@ -449,6 +449,11 @@ model Subscription {
   billingPhase               SchoolBillingPhase @default(OK)
   gracePeriodEndsAt          DateTime?
   billingGraceReminderLastAt DateTime?
+  /// When the school left its paid plan for Free (after a lapse or by the principal's choice).
+  /// Null while paid, and for schools that have always been on Free. Cleared by paying again.
+  movedToFreeAt              DateTime?
+  /// LAPSED (moved by itself after the admin-action window) or CHOSEN (the principal moved it)
+  movedToFreeReason          String?
 
   // Paystack Recurring Billing fields
   paystackSubscriptionCode String? @unique

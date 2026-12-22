@@ -1,17 +1,20 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsInt, IsOptional, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
+
+/** Minutes of no activity before staff are signed out; 0 = never. */
+export const SESSION_TIMEOUT_CHOICES = [0, 15, 30, 60, 120, 240, 480, 720, 1440];
 
 export class UpdateSecuritySettingsDto {
   @ApiPropertyOptional()
   @IsOptional()
-  @IsInt()
-  @Min(5)
+  @IsIn(SESSION_TIMEOUT_CHOICES, { message: 'Choose one of the sign-out times in the list' })
   sessionTimeoutMinutes?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsInt()
-  @Min(6)
+  @Min(8, { message: 'Passwords must be at least 8 characters' })
+  @Max(64, { message: 'The minimum password length can be at most 64' })
   passwordMinLength?: number;
 
   @ApiPropertyOptional()

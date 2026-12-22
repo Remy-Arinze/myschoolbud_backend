@@ -1,5 +1,6 @@
 import { queueDashboardAuth } from './common/security/queue-dashboard-auth';
 import { Module, NestModule, MiddlewareConsumer, RequestMethod } from '@nestjs/common';
+import { ViewOnlyAdminInterceptor } from './common/interceptors/view-only-admin.interceptor';
 import { SectionScopeInterceptor } from './common/interceptors/section-scope.interceptor';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -143,6 +144,11 @@ import { BursaryModule } from './bursary/bursary.module';
     {
       provide: APP_INTERCEPTOR,
       useClass: SectionScopeInterceptor,
+    },
+    // Admins beyond Free's seats can look, not change, until the school renews
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: ViewOnlyAdminInterceptor,
     },
     // Register exception filter as provider to enable dependency injection
     {

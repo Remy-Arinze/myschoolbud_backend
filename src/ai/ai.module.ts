@@ -34,6 +34,8 @@ import { TimetableModule } from '../timetable/timetable.module';
 import { LoisCheckpointerService } from './lois-graph/lois-checkpointer.service';
 import { LoisRuntimeService } from './lois-graph/lois-runtime.service';
 
+import { AiCreditLimitsModule } from '../school-settings/ai-credit-limits.module';
+
 @Module({
   imports: [
     ConfigModule,
@@ -42,6 +44,7 @@ import { LoisRuntimeService } from './lois-graph/lois-runtime.service';
     VectorQueueModule,
     NotificationModule,
     forwardRef(() => TimetableModule),
+    AiCreditLimitsModule,
   ],
   controllers: [AiController, LoisConfigAdminController],
   providers: [

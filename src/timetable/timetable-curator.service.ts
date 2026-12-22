@@ -98,7 +98,11 @@ export class TimetableCuratorService {
   async assertAgoraAiAccess(schoolId: string): Promise<void> {
     const access = await this.subscriptions.checkToolAccess(schoolId, 'agora-ai');
     if (!access.hasAccess) {
-      throw new ForbiddenException(LOIS_AUTOFILL_PRO_MESSAGE);
+      throw new ForbiddenException(
+        access.reason === 'billing_period_ended'
+          ? 'Lois Auto-Fill is paused because your school’s Schoolbud plan has ended. You can still build this timetable by dragging subjects onto the grid.'
+          : LOIS_AUTOFILL_PRO_MESSAGE,
+      );
     }
   }
 

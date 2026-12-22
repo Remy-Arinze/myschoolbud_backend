@@ -322,17 +322,25 @@ export class NotificationService {
 
   private async persistBilling(payload: SubscriptionBillingReminderPayload) {
     try {
-      const subtitle = payload.kind === 'GRACE_PERIOD' ? 'Grace period' : 'Renewal due';
-      const renewBy = new Date(payload.graceEndsAt).toLocaleDateString('en-GB', {
+      const grace = payload.kind === 'GRACE_PERIOD';
+      const subtitle = grace ? 'Plan ended' : 'Renewal needed';
+      // For grace, graceEndsAt is when grace ends; for admin action, when the school moves to Free
+      const by = new Date(payload.graceEndsAt).toLocaleDateString('en-GB', {
         day: 'numeric',
         month: 'short',
         year: 'numeric',
       });
-      await this.notifySchoolAdmins(payload.schoolId, {
+      // Only whoever can renew. Other admins see the plan note with "Remind the principal" instead.
+      const leaders = await this.inbox.getSchoolLeaderUserIds(payload.schoolId);
+      await this.notifyUsers(leaders, {
+        schoolId: payload.schoolId,
+        role: 'SCHOOL_ADMIN',
         type: 'SUBSCRIPTION_BILLING_REMINDER',
         title: 'Subscription',
         subtitle,
-        body: `${payload.schoolName} needs a renewal before ${renewBy}.`,
+        body: grace
+          ? `${payload.schoolName}’s Schoolbud plan has ended. Everything keeps working until ${by}; renew before then to keep Lois and the paid extras.`
+          : `Lois and the paid extras are paused at ${payload.schoolName}. Renew, or the school moves to the Free plan on ${by}. Everyone can still sign in.`,
         link: `/dashboard/school/subscription`,
         metadata: { kind: payload.kind },
       });

@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsObject, IsOptional, Min } from 'class-validator';
+import { IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsObject, IsOptional, Max, Min } from 'class-validator';
 import { GradeScaleType, ReportCardReleaseMode, ResultsReleaser, TemplatesMode } from '@prisma/client';
 
 export class UpdateGradingSettingsDto {
@@ -16,16 +16,22 @@ export class UpdateGradingSettingsDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsNumber()
+  @Min(0, { message: 'The pass mark must be between 0 and 100' })
+  @Max(100, { message: 'The pass mark must be between 0 and 100' })
   passMark?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsNumber()
+  @Min(0, { message: 'The CA weight must be between 0 and 100' })
+  @Max(100, { message: 'The CA weight must be between 0 and 100' })
   defaultCaWeight?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsNumber()
+  @Min(0, { message: 'The exam weight must be between 0 and 100' })
+  @Max(100, { message: 'The exam weight must be between 0 and 100' })
   defaultExamWeight?: number;
 
   @ApiPropertyOptional()

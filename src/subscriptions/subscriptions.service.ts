@@ -1,3 +1,4 @@
+import { aiPeriodActive } from './plan-access';
 import { Injectable, BadRequestException, NotFoundException, ForbiddenException, Logger } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { hasPrincipalAccess } from '../schools/dto/permission.dto';
@@ -104,32 +105,17 @@ export class SubscriptionsService {
    * Agora AI is tied to the subscription paid-through date (`endDate`), not the credit counter alone.
    * Unused credits stay on the subscription for rollover when a new paid period is purchased.
    */
-  isAiBillingPeriodActive(sub: {
-    tier: SubscriptionTier | string;
-    endDate: Date | null;
-    aiCredits: number;
-  }): boolean {
-    const now = Date.now();
-    const tier = sub.tier as SubscriptionTier;
-    // Free and Core have no AI
-    if (tier === SubscriptionTier.FREE || tier === SubscriptionTier.CORE) {
-      return false;
-    }
-
-    const endMs = sub.endDate ? new Date(sub.endDate).getTime() : null;
-
-    if (tier === SubscriptionTier.CUSTOM && sub.aiCredits === -1) {
-      return endMs === null || endMs > now;
-    }
-    if (tier === SubscriptionTier.CUSTOM) {
-      return endMs !== null && endMs > now;
-    }
-    // PRO / PRO_PLUS: treat missing endDate as open-ended (legacy); otherwise must be before now.
-    if (endMs === null) {
-      return true;
-    }
-    return endMs > now;
+  /**
+   * Lois runs through the paid period and its grace period, on credits already paid for.
+   * Pass `includeGrace: false` for buying credits, which needs a paid period.
+   */
+  isAiBillingPeriodActive(
+    sub: { tier: SubscriptionTier | string; endDate: Date | null; aiCredits: number },
+    includeGrace = true,
+  ): boolean {
+    return aiPeriodActive(sub, includeGrace);
   }
+
 
   /** Principal-only: add credits to the pool while the billing period is still active. */
   async topUpAiCreditPool(schoolId: string, credits: number): Promise<AiCreditsResultDto> {
@@ -154,7 +140,7 @@ export class SubscriptionsService {
       };
     }
 
-    if (!this.isAiBillingPeriodActive(subscription)) {
+    if (!this.isAiBillingPeriodActive(subscription, false)) {
       throw new ForbiddenException(
         'Credits can only be topped up during an active billing period. Renew your subscription to use AI again; unused credits roll over into the new period.',
       );

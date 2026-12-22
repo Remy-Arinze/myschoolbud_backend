@@ -35,6 +35,8 @@ export class PublicService {
     const schools = await this.prisma.school.findMany({
       where: {
         showcaseOnWebsite: true,
+        // A school whose paid plan has lapsed leaves the website until it renews
+        NOT: { subscription: { is: { OR: [{ billingPhase: 'ADMIN_ACTION_REQUIRED' }, { movedToFreeAt: { not: null } }] } } },
         isActive: true,
         lifecycleStatus: 'ACTIVE',
         registrationStatus: 'VERIFIED',

@@ -1,4 +1,5 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, SetMetadata } from '@nestjs/common';
+import { paidExtrasOn } from '../subscriptions/plan-access';
 import { Reflector } from '@nestjs/core';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
@@ -22,20 +23,25 @@ export const BURSARY_NEED = 'bursaryNeed';
 /** Mark an endpoint's requirement; without it, any plan may use it. */
 export const BursaryNeeds = (need: BursaryNeed) => SetMetadata(BURSARY_NEED, need);
 
-/** Prisma filter: schools on a paid plan (a school without a subscription row is on Free). */
-export const PAID_SCHOOL: Prisma.SchoolWhereInput = { subscription: { is: { tier: { not: 'FREE' } } } };
+/**
+ * Prisma filter: schools whose paid extras are on (a school without a subscription row is on Free).
+ * A paid school that has reached "admin action required" has its extras paused until it renews.
+ */
+export const PAID_SCHOOL: Prisma.SchoolWhereInput = {
+  subscription: { is: { tier: { not: 'FREE' }, billingPhase: { not: 'ADMIN_ACTION_REQUIRED' } } },
+};
 
-/** Is the school on a paid plan (Bursary's paid extras)? */
+/** Are the school's paid extras on (Bursary's Insights, price review, custom reminders, two-person check)? */
 export async function isPaidSchool(prisma: PrismaService, schoolId: string): Promise<boolean> {
-  const sub = await prisma.subscription.findUnique({ where: { schoolId }, select: { tier: true } });
-  return !!sub && sub.tier !== 'FREE';
+  const sub = await prisma.subscription.findUnique({ where: { schoolId }, select: { tier: true, billingPhase: true } });
+  return paidExtrasOn(sub);
 }
 
 /** Thrown when a Free school reaches for a paid extra. */
 export function paidExtraError(what = 'This') {
   return new ForbiddenException({
     error: 'BURSARY_UPGRADE',
-    message: `${what} is part of Core and Pro. Upgrade to turn it on.`,
+    message: `${what} is part of Core and Pro, and works while your school's plan is paid up.`,
   });
 }
 

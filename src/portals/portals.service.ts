@@ -4,6 +4,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
+import { paidExtrasOn } from '../subscriptions/plan-access';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomBytes } from 'crypto';
 import { PrismaService } from '../database/prisma.service';
@@ -227,7 +228,7 @@ export class PortalsService {
         isActive: true,
         registrationStatus: 'VERIFIED',
       },
-      include: { branding: true },
+      include: { branding: true, subscription: { select: { tier: true, billingPhase: true } } },
     });
     if (custom?.slug) return this.toBrandingDto(custom);
 
@@ -255,7 +256,7 @@ export class PortalsService {
         isActive: true,
         registrationStatus: 'VERIFIED',
       },
-      include: { branding: true },
+      include: { branding: true, subscription: { select: { tier: true, billingPhase: true } } },
     });
   }
 
@@ -266,7 +267,7 @@ export class PortalsService {
         isActive: true,
         registrationStatus: 'VERIFIED',
       },
-      include: { branding: true },
+      include: { branding: true, subscription: { select: { tier: true, billingPhase: true } } },
     });
   }
 
@@ -283,6 +284,7 @@ export class PortalsService {
       loginTagline: string | null;
       hidePlatformMark: boolean;
     } | null;
+    subscription?: { tier: string; billingPhase: string } | null;
   }): PortalBrandingDto {
     const slug = school.slug || '';
     return {
@@ -293,7 +295,8 @@ export class PortalsService {
       accentColor: school.branding?.accentColor ?? null,
       faviconUrl: school.branding?.faviconUrl ?? null,
       loginTagline: school.branding?.loginTagline ?? null,
-      hidePlatformMark: school.branding?.hidePlatformMark ?? false,
+      // Hiding the Schoolbud mark is a paid extra: it comes back while the plan is lapsed or on Free
+      hidePlatformMark: (school.branding?.hidePlatformMark ?? false) && (school.subscription === undefined || paidExtrasOn(school.subscription)),
       customDomain:
         school.customDomainStatus === 'ACTIVE' ? school.customDomain : null,
       portalUrl: this.buildPortalUrl(school),

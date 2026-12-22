@@ -5,6 +5,7 @@ import {
   ConflictException,
   Logger,
 } from '@nestjs/common';
+import { assertRoomForNewTerm } from '../subscriptions/plan-access';
 import { PrismaService } from '../database/prisma.service';
 import { EmailService } from '../email/email.service';
 import { SchoolRepository } from '../schools/domain/repositories/school.repository';
@@ -287,6 +288,8 @@ export class SessionService {
       throw new BadRequestException('School not found');
     }
     await this.schoolValidator.validateSchoolActive(school.id);
+    // A Free school with more people than Free covers keeps running, but can't move into a new term unpaid
+    await assertRoomForNewTerm(this.prisma, school.id);
 
     let session: any;
     let term: any;
