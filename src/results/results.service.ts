@@ -156,7 +156,7 @@ export class ResultsService {
     const [term, arm, policy, enrollmentRows, legacyForm] = await Promise.all([
       this.prisma.term.findFirst({
         where: { id: termId, academicSession: { schoolId } },
-        select: { id: true, name: true, endDate: true, nextTermBegins: true, resultsReleaseAt: true, academicSessionId: true, academicSession: { select: { name: true } } },
+        select: { id: true, name: true, startDate: true, endDate: true, nextTermBegins: true, resultsReleaseAt: true, academicSessionId: true, academicSession: { select: { name: true } } },
       }),
       this.prisma.classArm.findFirst({
         where: { id: armId, classLevel: { schoolId } },
@@ -224,7 +224,7 @@ export class ResultsService {
       this.prisma.studentTermReport.findMany({ where: { termId, enrollmentId: { in: enrollmentIds } } }),
       this.prisma.attendance.groupBy({
         by: ['enrollmentId', 'status'],
-        where: { enrollmentId: { in: enrollmentIds }, date: { lte: term.endDate } },
+        where: { enrollmentId: { in: enrollmentIds }, date: { gte: term.startDate, lte: term.endDate } },
         _count: { _all: true },
       }),
       this.prisma.assessment.findMany({
