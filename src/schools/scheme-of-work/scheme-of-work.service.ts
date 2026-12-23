@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, Logger, ForbiddenException, GoneException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { GenerateSchemeOfWorkDto, UpdateSchemeOfWorkStatusDto, UpdateSchemeOfWorkWeekDto, MarkWeekDeliveredDto } from './dto/scheme-of-work.dto';
-import { Prisma, SchemeGenerationMode, SchemeOfWorkStatus, SchemeDeliveryCatchUpReason } from '@prisma/client';
+import { Prisma, SchemeGenerationMode, SchemeOfWorkStatus, SchemeDeliveryCatchUpReason, SchemeApprovalMode } from '@prisma/client';
 import { AiService } from '../../ai/ai.service';
 import { CloudinaryService } from '../../storage/cloudinary/cloudinary.service';
 import {
@@ -14,6 +14,8 @@ import {
   coverageFromStoredWeeks,
   isCatchUpAssessment,
 } from '../curriculum/scheme-calendar-packer.util';
+import { assertStatusChange } from './scheme-status';
+export { assertStatusChange };
 
 /** Confidence contributions — higher when more proof is attached */
 const CONFIDENCE = {
@@ -76,11 +78,12 @@ export class SchemeOfWorkService {
 
   async updateSchemeStatus(schoolId: string, id: string, dto: UpdateSchemeOfWorkStatusDto, userId: string) {
     const scheme = await this.getSchemeById(schoolId, id);
+    assertStatusChange(scheme.status, dto.status, scheme.weeks.length);
 
     const curriculumPolicy = await this.schoolSettingsService.getCurriculumPolicy(schoolId);
     if (
       dto.status === SchemeOfWorkStatus.PUBLISHED &&
-      curriculumPolicy.schemeApprovalRequired &&
+      curriculumPolicy.schemeApprovalMode === SchemeApprovalMode.ALL &&
       scheme.status !== SchemeOfWorkStatus.APPROVED
     ) {
       throw new BadRequestException('Scheme must be approved before it can be published.');
@@ -90,6 +93,8 @@ export class SchemeOfWorkService {
       where: { id },
       data: {
         status: dto.status,
+        // An archived scheme gives up its slot so a replacement can be set up
+        ...(dto.status === SchemeOfWorkStatus.ARCHIVED && { activeKey: null, archivedAt: new Date(), archivedBy: userId }),
         ...(dto.status === SchemeOfWorkStatus.APPROVED && { approvedAt: new Date(), approvedBy: userId }),
         ...(dto.status === SchemeOfWorkStatus.PUBLISHED && { publishedAt: new Date(), publishedBy: userId }),
       },

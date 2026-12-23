@@ -39,6 +39,16 @@ enum TransferPolicyMode {
   DISABLED
 }
 
+/// Which schemes of work wait for an admin before teachers see them
+enum SchemeApprovalMode {
+  /// Everything goes live as soon as it is made or changed
+  NONE
+  /// Unchanged copies (Bud library, last year's scheme) go live; anything written or edited waits
+  CHANGES
+  /// Nothing goes live until an admin publishes it
+  ALL
+}
+
 enum CurriculumSourceMode {
   AGORA_NATIONAL
   SCHOOL_UPLOAD
@@ -337,7 +347,7 @@ model CurriculumPolicy {
   id                          String               @id @default(cuid())
   schoolId                    String               @unique
   curriculumSource            CurriculumSourceMode @default(MERGED)
-  schemeApprovalRequired      Boolean              @default(false)
+  schemeApprovalMode          SchemeApprovalMode   @default(CHANGES)
   schemeApproverRoles         String[]             @default([])
   /// AI credits one teacher may use per credit period (term); null = no limit
   aiCreditLimitPerTeacher     Int?

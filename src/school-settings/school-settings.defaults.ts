@@ -109,7 +109,7 @@ export const DEFAULT_FINANCE_POLICY: Prisma.FinancePolicyCreateWithoutSchoolInpu
 
 export const DEFAULT_CURRICULUM_POLICY: Prisma.CurriculumPolicyCreateWithoutSchoolInput = {
   curriculumSource: 'MERGED',
-  schemeApprovalRequired: false,
+  schemeApprovalMode: 'CHANGES',
   schemeApproverRoles: [],
 };
 

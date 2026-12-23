@@ -562,6 +562,10 @@ model SchemeOfWork {
   archivedBy  String?
   /// Set while live: "{schoolId}:{subjectId}:{termId}:{classLevelId}". Null when ARCHIVED so a replacement can take the slot.
   activeKey   String?   @unique
+  /// Last year's scheme this one was copied from by Prepare schemes (edits and all; never its taught marks)
+  copiedFromSchemeId String?
+  /// The Prepare schemes run that made it, so the run can be undone
+  prepareRunId       String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
@@ -574,6 +578,7 @@ model SchemeOfWork {
   weeks            SchemeOfWorkWeek[]
   assessments      Assessment[]
 
+  @@index([prepareRunId])
   @@index([schoolId])
   @@index([classLevelId])
   @@index([classArmId])

@@ -12,6 +12,8 @@ import { StaffRepository } from '../domain/repositories/staff.repository';
 import { SchemeOfWorkProcessor } from './scheme-of-work.processor';
 import { SchemeSpineService } from './scheme-spine.service';
 import { SchemeDatesService } from './scheme-dates.service';
+import { SchemePrepareService } from './scheme-prepare.service';
+import { SchemePrepareController } from './scheme-prepare.controller';
 import { SchoolSettingsModule } from '../../school-settings/school-settings.module';
 import { AiCreditLimitsModule } from '../../school-settings/ai-credit-limits.module';
 
@@ -25,7 +27,7 @@ import { AiCreditLimitsModule } from '../../school-settings/ai-credit-limits.mod
     SchoolSettingsModule,
     AiCreditLimitsModule,
   ],
-  controllers: [CurriculumController],
+  controllers: [CurriculumController, SchemePrepareController],
   providers: [
     CurriculumService,
     NerdcCurriculumService,
@@ -34,6 +36,7 @@ import { AiCreditLimitsModule } from '../../school-settings/ai-credit-limits.mod
     SchemeOfWorkProcessor,
     SchemeSpineService,
     SchemeDatesService,
+    SchemePrepareService,
   ],
   exports: [CurriculumService, NerdcCurriculumService, SchemeSpineService],
 })

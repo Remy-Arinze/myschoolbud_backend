@@ -25,13 +25,15 @@ const SECTION_NAME = { PRIMARY: 'Primary', SECONDARY: 'Secondary' } as const;
 /** Results jobs about missing sheets only matter close to the end of term */
 const RESULTS_WINDOW_DAYS = 21;
 const TERM_NOTICE_DAYS = 14;
+/** How early to flag subjects with no scheme for the next term */
+const SCHEME_NOTICE_DAYS = 21;
 const PLAN_NOTICE_DAYS = 7;
 /** Registers are taken in the morning: from this hour (Lagos) an untaken one is worth chasing */
 const REGISTER_CHASE_HOUR = 10;
 
 type Section = keyof typeof SECTION_NAME;
 type PopulatedArm = { id: string; name: string; classLevelId: string; classTeacherId: string | null; classLevel: { name: string }; hasLessons: boolean };
-type ActiveTerm = { id: string; name: string; endDate: Date; examStart: Date | null; sessionId: string; section: Section };
+type ActiveTerm = { id: string; name: string; startDate: Date; endDate: Date; examStart: Date | null; sessionId: string; section: Section };
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const names = (list: string[], max = 3) =>
@@ -55,7 +57,7 @@ export class OverviewTodoService {
       this.access(schoolId, user),
       this.prisma.term.findMany({
         where: { status: 'ACTIVE', academicSession: { schoolId, schoolType: { in: ['PRIMARY', 'SECONDARY'] } } },
-        select: { id: true, name: true, endDate: true, examStart: true, academicSessionId: true, academicSession: { select: { schoolType: true } } },
+        select: { id: true, name: true, startDate: true, endDate: true, examStart: true, academicSessionId: true, academicSession: { select: { schoolType: true } } },
       }),
       this.prisma.term.findMany({
         where: {
@@ -80,6 +82,7 @@ export class OverviewTodoService {
     const active: ActiveTerm[] = terms.map((t) => ({
       id: t.id,
       name: t.name,
+      startDate: t.startDate,
       endDate: t.endDate,
       examStart: t.examStart,
       sessionId: t.academicSessionId,
@@ -102,6 +105,7 @@ export class OverviewTodoService {
     );
 
     const items: TodoItem[] = perTerm.flat();
+    if (can(PermissionResource.SCHEME_OF_WORK)) items.push(...(await this.schemeGaps(schoolId, active, now)));
     const multi = new Set(active.map((t) => t.section)).size > 1;
 
     // School year: terms ending or starting soon
@@ -336,17 +340,114 @@ export class OverviewTodoService {
 
   /** Schemes of work drafted for this term but not yet approved. */
   private async schemeDrafts(schoolId: string, t: ActiveTerm): Promise<TodoItem[]> {
-    const drafts = await this.prisma.schemeOfWork.count({ where: { schoolId, termId: t.id, status: 'DRAFT' } });
-    if (!drafts) return [];
-    return [{
-      key: `scheme-${t.section}`,
-      area: 'scheme',
-      tone: 'info',
-      section: t.section,
-      title: `${plural(drafts, 'scheme of work', 'schemes of work')} waiting for approval`,
-      detail: 'Review and publish them so teachers can start marking weeks.',
-      href: '/dashboard/school/scheme-of-work',
-    }];
+    // The term belongs to one section, so this counts that section's schemes only
+    const where = { schoolId, termId: t.id };
+    const [drafts, approved] = await Promise.all([
+      this.prisma.schemeOfWork.count({ where: { ...where, status: 'DRAFT' } }),
+      this.prisma.schemeOfWork.count({ where: { ...where, status: 'APPROVED' } }),
+    ]);
+    const href = '/dashboard/school/subjects?view=schemes&show=setup';
+    const items: TodoItem[] = [];
+    if (drafts) {
+      items.push({
+        key: `scheme-${t.section}`,
+        area: 'scheme',
+        tone: 'info',
+        section: t.section,
+        title: `${plural(drafts, 'scheme of work', 'schemes of work')} waiting for approval`,
+        detail: 'Review and publish them so teachers can start marking weeks.',
+        href,
+      });
+    }
+    if (approved) {
+      items.push({
+        key: `scheme-approved-${t.section}`,
+        area: 'scheme',
+        tone: 'info',
+        section: t.section,
+        title: `${plural(approved, 'approved scheme', 'approved schemes')} not published yet`,
+        detail: 'Teachers only see a scheme once it is published.',
+        href,
+      });
+    }
+    return items;
+  }
+
+  /**
+   * Subjects on the school's subject plan with no scheme for the running term, or for a term
+   * starting within three weeks, so schemes are ready before teaching starts.
+   */
+  private async schemeGaps(schoolId: string, active: ActiveTerm[], now: Date): Promise<TodoItem[]> {
+    const soon = await this.prisma.term.findMany({
+      where: {
+        status: { not: 'ACTIVE' },
+        startDate: { gte: now, lte: new Date(now.getTime() + SCHEME_NOTICE_DAYS * DAY) },
+        academicSession: { schoolId, schoolType: { in: ['PRIMARY', 'SECONDARY'] } },
+      },
+      select: { id: true, name: true, startDate: true, academicSession: { select: { schoolType: true } } },
+    });
+    const terms = [
+      // An active term that hasn't begun yet reads like an upcoming one
+      ...active.map((t) => ({
+        id: t.id,
+        name: t.name,
+        section: t.section,
+        startsIn: t.startDate > now ? Math.ceil((t.startDate.getTime() - now.getTime()) / DAY) : (null as number | null),
+      })),
+      ...soon.map((t) => ({
+        id: t.id,
+        name: t.name,
+        section: t.academicSession.schoolType as Section,
+        startsIn: Math.max(0, Math.ceil((t.startDate.getTime() - now.getTime()) / DAY)),
+      })),
+    ];
+    if (!terms.length) return [];
+    const sections = [...new Set(terms.map((t) => t.section))];
+    const termIds = terms.map((t) => t.id);
+    // What each level takes: the subject plan, plus anything on that term's timetable (as Prepare schemes reads it)
+    const [planned, lessons, arms, live] = await Promise.all([
+      this.prisma.subjectPlanEntry.findMany({
+        where: { schoolId, classLevel: { type: { in: sections } } },
+        select: { classLevelId: true, subjectId: true, classLevel: { select: { type: true } } },
+      }),
+      this.prisma.timetablePeriod.groupBy({
+        by: ['termId', 'classArmId', 'subjectId'],
+        where: { termId: { in: termIds }, type: 'LESSON', subjectId: { not: null }, classArmId: { not: null } },
+      }),
+      this.prisma.classArm.findMany({
+        where: { classLevel: { schoolId, type: { in: sections } } },
+        select: { id: true, classLevelId: true },
+      }),
+      this.prisma.schemeOfWork.findMany({
+        where: { schoolId, termId: { in: termIds }, status: { notIn: ['ARCHIVED', 'FAILED', 'CANCELLED'] } },
+        select: { termId: true, classLevelId: true, subjectId: true },
+      }),
+    ]);
+    const levelOfArm = new Map(arms.map((a) => [a.id, a.classLevelId]));
+    const has = new Set(live.map((l) => `${l.termId}:${l.classLevelId}:${l.subjectId}`));
+    const items: TodoItem[] = [];
+    for (const t of terms) {
+      const needed = new Set(planned.filter((e) => e.classLevel.type === t.section).map((e) => `${e.classLevelId}:${e.subjectId}`));
+      for (const l of lessons) {
+        const level = l.classArmId ? levelOfArm.get(l.classArmId) : undefined;
+        if (l.termId === t.id && level && l.subjectId) needed.add(`${level}:${l.subjectId}`);
+      }
+      const missing = [...needed].filter((k) => !has.has(`${t.id}:${k}`)).length;
+      if (!missing) continue;
+      items.push({
+        key: `scheme-gaps-${t.id}`,
+        area: 'scheme',
+        tone: t.startsIn == null ? 'normal' : 'info',
+        section: t.section,
+        title: `${plural(missing, 'subject has', 'subjects have')} no scheme of work for ${t.name}`,
+        detail:
+          t.startsIn == null
+            ? 'Teachers have no weekly plan to follow. Prepare them from last year’s schemes and the Bud library.'
+            : `${t.name} starts ${t.startsIn === 0 ? 'today' : `in ${plural(t.startsIn, 'day')}`}. Prepare them from last year’s schemes and the Bud library.`,
+        href: `/dashboard/school/subjects?view=schemes&show=setup&term=${t.id}`,
+      });
+    }
+    return items;
   }
 
   /** Results: classes to check or release, sheets returned, and sheets missing near the end of term. */

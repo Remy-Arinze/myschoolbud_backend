@@ -12,6 +12,7 @@ type Opts = {
   resultArms?: any[];
   arms?: any[];
   plan?: any[];
+  schemes?: any[];
   assigned?: any[];
   proofs?: number;
   subscription?: any;
@@ -45,11 +46,11 @@ function setup(o: Opts = {}) {
     feePriceChange: { count: jest.fn().mockResolvedValue(0) },
     admissionApplication: { count: jest.fn().mockResolvedValue(0) },
     classArm: { findMany: jest.fn().mockResolvedValue(arms) },
-    subjectPlanEntry: { findMany: jest.fn().mockResolvedValue(o.plan ?? []) },
+    subjectPlanEntry: { findMany: jest.fn().mockResolvedValue((o.plan ?? []).map((e) => ({ ...e, classLevel: { type: 'SECONDARY' } }))) },
     classTeacher: { findMany: jest.fn().mockResolvedValue(o.assigned ?? []) },
     timetablePeriod: { groupBy: jest.fn().mockResolvedValue(arms.map((a) => ({ classArmId: a.id }))) },
     enrollment: { groupBy: jest.fn().mockResolvedValue(arms.map((a) => ({ classArmId: a.id }))) },
-    schemeOfWork: { count: jest.fn().mockResolvedValue(0) },
+    schemeOfWork: { count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue(o.schemes ?? []) },
   };
   const results: any = { overview: jest.fn().mockResolvedValue({ arms: o.resultArms ?? [] }) };
   const attendance = { untakenToday: jest.fn().mockResolvedValue({ count: 0, schoolDay: true }) } as any;
@@ -70,6 +71,19 @@ describe('OverviewTodoService', () => {
     expect(t.title).toBe('1 subject without a teacher in 1 class');
     expect(t.detail).toContain('JSS 1 B (1)');
     expect(t.tone).toBe('urgent');
+  });
+
+  it('counts planned subjects with no scheme this term, and links to Set up', async () => {
+    const { service, user } = setup({
+      perms: ['SCHEME_OF_WORK:READ'],
+      tier: 'STAFF' as any,
+      plan: [{ classLevelId: 'L1', subjectId: 'math' }, { classLevelId: 'L1', subjectId: 'eng' }],
+      schemes: [{ termId: 't1', classLevelId: 'L1', subjectId: 'math' }],
+    });
+    const { items } = await service.todo('s', user);
+    const g = items.find((i) => i.key === 'scheme-gaps-t1')!;
+    expect(g.title).toBe('1 subject has no scheme of work for 1st Term');
+    expect(g.href).toBe('/dashboard/school/subjects?view=schemes&show=setup&term=t1');
   });
 
   it('ignores classes with no students this term', async () => {

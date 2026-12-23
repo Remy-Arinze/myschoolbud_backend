@@ -124,20 +124,20 @@ export class SchemeSpineService {
 
   async resolveInitialStatus(schoolId: string, mode: SchemeGenerationMode): Promise<SchemeOfWorkStatus> {
     if (mode !== SchemeGenerationMode.AGORA_ONLY) return SchemeOfWorkStatus.DRAFT;
+    // A library copy is unchanged content: it only waits when the school approves everything
     const policy = await this.schoolSettings.getCurriculumPolicy(schoolId);
-    return policy.schemeApprovalRequired ? SchemeOfWorkStatus.DRAFT : SchemeOfWorkStatus.PUBLISHED;
+    return policy.schemeApprovalMode === 'ALL' ? SchemeOfWorkStatus.DRAFT : SchemeOfWorkStatus.PUBLISHED;
   }
 
   async buildWeekRanges(schoolId: string, termId: string) {
-    const term = await this.prisma.term.findUnique({
-      where: { id: termId },
-      include: { academicSession: { select: { name: true } } },
-    });
+    const [term, school] = await Promise.all([
+      this.prisma.term.findUnique({
+        where: { id: termId },
+        include: { academicSession: { select: { name: true } } },
+      }),
+      this.prisma.school.findUnique({ where: { id: schoolId }, select: { workingDays: true } }),
+    ]);
     if (!term) throw new BadRequestException('Invalid term');
-    const school = await this.prisma.school.findUnique({
-      where: { id: schoolId },
-      select: { workingDays: true },
-    });
     const events = await this.prisma.event.findMany({
       where: {
         schoolId,

@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsBoolean, IsEnum, IsInt, IsObject, IsOptional, IsString, Max, Min, ValidateBy } from 'class-validator';
-import { CurriculumSourceMode } from '@prisma/client';
+import { IsArray, IsEnum, IsInt, IsObject, IsOptional, IsString, Max, Min, ValidateBy } from 'class-validator';
+import { CurriculumSourceMode, SchemeApprovalMode } from '@prisma/client';
 
 export class UpdateCurriculumSettingsDto {
   @ApiPropertyOptional({ enum: CurriculumSourceMode })
@@ -8,10 +8,10 @@ export class UpdateCurriculumSettingsDto {
   @IsEnum(CurriculumSourceMode)
   curriculumSource?: CurriculumSourceMode;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ enum: SchemeApprovalMode, description: 'NONE: publish straight away · CHANGES: unchanged copies publish, edits wait · ALL: everything waits' })
   @IsOptional()
-  @IsBoolean()
-  schemeApprovalRequired?: boolean;
+  @IsEnum(SchemeApprovalMode)
+  schemeApprovalMode?: SchemeApprovalMode;
 
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
