@@ -2,6 +2,7 @@ import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { AiChatPromptService } from './ai-chat-prompt.service';
 import { AiLlmClientService } from './ai-llm-client.service';
+import { stripUnsafeLinks } from './lois-reply-links';
 
 /**
  * Legacy non-streaming chat and conversation CRUD (preserved for backward compatibility).
@@ -85,14 +86,14 @@ export class AiSchoolChatService {
           data: {
             conversationId: finalConversationId!,
             role: 'assistant',
-            content: assistantContent,
+            content: stripUnsafeLinks(assistantContent),
           },
         });
       }
 
       return {
         data: {
-          response: assistantContent,
+          response: stripUnsafeLinks(assistantContent),
           conversationId: finalConversationId || '',
         },
         usage: response.usage,

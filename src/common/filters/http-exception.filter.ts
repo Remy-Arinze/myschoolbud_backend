@@ -97,8 +97,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
         }
       }
     } else if (exception instanceof Error) {
-      // Handle Prisma errors
-      if (exception.message.includes('Unknown field')) {
+      // Body-parser refusals (body too large, broken JSON) carry their own 4xx status and a safe message
+      const parserStatus = (exception as { status?: unknown; expose?: unknown }).status;
+      if (typeof parserStatus === 'number' && parserStatus >= 400 && parserStatus < 500 && (exception as { expose?: unknown }).expose === true) {
+        status = parserStatus;
+        message = parserStatus === 413 ? 'That request is too large.' : 'The request could not be read. Please check it and try again.';
+      } else if (exception.message.includes('Unknown field')) {
         status = HttpStatus.BAD_REQUEST;
         message = 'A system configuration error occurred. Please contact support.';
         this.logger.error(`Prisma field error: ${exception.message}`, exception.stack);

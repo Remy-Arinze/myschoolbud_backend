@@ -1,3 +1,4 @@
+import { stripUnsafeLinks } from './lois-reply-links';
 /** Sentences that send the owner to a dashboard instead of quoting tools. */
 export function isDashboardBrushOffSentence(text: string): boolean {
   const s = (text || '').trim();
@@ -62,7 +63,7 @@ export function scrubBackendWording(text: string): string {
  * The facing agent should already have rewritten; this catches leftovers.
  */
 export function sanitizeUserFacingText(text: string): string {
-  let out = scrubBackendWording(text);
+  let out = stripUnsafeLinks(scrubBackendWording(text));
   out = out.replace(/\s+([,.;:!?])/g, '$1');
   out = out.replace(/[ \t]{2,}/g, ' ');
   out = out.replace(/[ \t]+\n/g, '\n');

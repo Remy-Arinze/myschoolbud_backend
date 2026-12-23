@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { Logger } from '@nestjs/common';
 import { LoisSource } from '../ai-lois-source';
+import { SafeLinkStream } from '../lois-reply-links';
 
 const logger = new Logger('LoisStreamSink');
 
@@ -22,6 +23,15 @@ export function createLoisStreamSink(
   remainingTokens: number,
   abortSignal?: AbortSignal,
 ): LoisStreamSink {
+  const links = new SafeLinkStream();
+  const write = (event: string, data: unknown) => {
+    if (!res || res.writableEnded) return;
+    try {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    } catch (e) {
+      logger.debug(`SSE write skipped: ${e}`);
+    }
+  };
   const sink: LoisStreamSink = {
     remainingTokens,
     abortSignal,
@@ -32,15 +42,19 @@ export function createLoisStreamSink(
     sources: [],
     send(event, data) {
       if (event === 'token' && data && typeof data === 'object' && 'token' in data) {
-        const piece = String((data as { token?: unknown }).token || '');
-        if (piece) sink.assistantText += piece;
+        // Images and links to other sites are taken out before anything is sent or saved
+        const piece = links.push(String((data as { token?: unknown }).token || ''));
+        if (!piece) return;
+        sink.assistantText += piece;
+        write(event, { ...(data as object), token: piece });
+        return;
       }
-      if (!res || res.writableEnded) return;
-      try {
-        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      } catch (e) {
-        logger.debug(`SSE write skipped: ${e}`);
+      const held = links.flush();
+      if (held) {
+        sink.assistantText += held;
+        write('token', { token: held });
       }
+      write(event, data);
     },
     addEstimated(chars: number) {
       sink.estimatedTokens += Math.ceil(chars / 3.5);

@@ -40,6 +40,7 @@ import {
   parseThreadMemory,
   type LoisThreadMemory,
 } from '../lois-thread-memory';
+import { stripUnsafeLinks } from '../lois-reply-links';
 
 function isGraphInterruptError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -892,7 +893,7 @@ export class LoisRuntimeService {
       data: {
         conversationId,
         role: 'assistant',
-        content: assistantContent || 'No response generated.',
+        content: stripUnsafeLinks(assistantContent || 'No response generated.'),
         toolEvents:
           sink.toolEvents.length > 0 || collected.length > 0
             ? ([
