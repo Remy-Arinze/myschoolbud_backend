@@ -233,8 +233,10 @@ model BudMessage {
   role      String // "student" | "bud"
   content   String
   /// The message raised a safety flag
-  flagged   Boolean  @default(false)
-  createdAt DateTime @default(now())
+  flagged    Boolean  @default(false)
+  /// What the moderation check found in a student's message (SELF_HARM, SEXUAL, HATE, HARASSMENT, VIOLENCE), or null
+  moderation String?
+  createdAt  DateTime @default(now())
 
   student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
 
@@ -246,7 +248,7 @@ model BudSafetyFlag {
   id              String    @id @default(cuid())
   studentId       String
   schoolId        String?
-  category        String // SELF_HARM | ABUSE | OTHER_RISK
+  category        String // SELF_HARM | ABUSE | OTHER_RISK | THREAT (recorded quietly, no alert)
   excerpt         String
   status          String    @default("OPEN") // OPEN | SEEN
   notifiedUserIds String[]

@@ -11,6 +11,25 @@ import { AiService } from '../ai/ai.service';
 import { BudUsageService } from './bud-usage.service';
 import { BudContextService, matchOpenWork, packToText } from './bud-context.service';
 import { BudSafetyService, SAFETY_HELP, keywordSafety, SafetyCategory } from './bud-safety.service';
+import { BudModerationService, ModerationKind, PAUSE_KINDS } from './bud-moderation.service';
+
+/** Bud's replies when the moderation check steps in (warm, never shaming). */
+export const MODERATION_REPLY = {
+  quiet: "Let's keep our chat about learning. What are you studying right now? I can quiz you on something from this week.",
+  threat: "I can't help with that. If someone could get hurt, please tell a teacher or a trusted adult today. When you're ready, let's get back to your studies.",
+  pause: "Let's take a short break from chatting. Come back in about half an hour and we'll pick up your studies together.",
+  fallback: "Let me try that a different way. Which topic are you working on? Tell me and we'll go through it step by step.",
+};
+/** Three flagged messages within this window pause the chat for PAUSE_MS after the last one. */
+export const PAUSE_WINDOW_MS = 10 * 60_000;
+export const PAUSE_MS = 30 * 60_000;
+
+/** Paused when the last three flagged messages fall within the window and the last was under PAUSE_MS ago. */
+export function isPaused(flaggedTimes: Date[], now = new Date()): boolean {
+  if (flaggedTimes.length < 3) return false;
+  const [latest, , third] = [...flaggedTimes].sort((a, b) => b.getTime() - a.getTime());
+  return latest.getTime() - third.getTime() <= PAUSE_WINDOW_MS && now.getTime() - latest.getTime() < PAUSE_MS;
+}
 
 /** Bud rewrites its memory of the student after this many new messages. */
 const MEMORY_EVERY = 6;
@@ -27,6 +46,7 @@ export class BudService {
     private readonly usage: BudUsageService,
     private readonly context: BudContextService,
     private readonly safety: BudSafetyService,
+    private readonly moderation: BudModerationService,
   ) {}
 
   async getOrCreateProfile(userId: string) {
@@ -69,14 +89,33 @@ export class BudService {
     const text = message.trim().slice(0, 2000);
     if (!text) throw new BadRequestException('Type a message for Bud');
 
-    // Everything Bud needs before it can answer, read together (the database is a round trip away)
-    const [, { fromBoost }, pack, plan, profile] = await Promise.all([
+    // A short pause after repeated flagged messages (never for a student in crisis): no AI call while paused
+    const recentFlags = await this.prisma.budMessage.findMany({
+      where: { studentId: student.id, role: 'student', moderation: { in: PAUSE_KINDS }, createdAt: { gte: new Date(Date.now() - PAUSE_WINDOW_MS - PAUSE_MS) } },
+      orderBy: { createdAt: 'desc' },
+      take: 3,
+      select: { createdAt: true },
+    });
+    if (isPaused(recentFlags.map((f) => f.createdAt))) {
+      return { type: 'chat', companionName: null, reply: MODERATION_REPLY.pause, guarded: false, safety: false, paused: true };
+    }
+
+    // Everything Bud needs before it can answer, read together (the database is a round trip away),
+    // alongside the independent moderation check on the student's message
+    const [, { fromBoost }, pack, plan, profile, flaggedKind] = await Promise.all([
       this.assertCanStudy(student.id, { requirePaidChat: true }),
       this.usage.check(student.id),
       this.context.build(student.id),
       this.getOrBuildTodayPlan(student.id),
       this.prisma.budProfile.upsert({ where: { studentId: student.id }, create: { studentId: student.id }, update: {}, select: { companionName: true } }),
+      this.moderation.checkStudent(text),
     ]);
+
+    // Declined without calling the tutor model: sexual, hateful, harassing, graphic or illicit (quietly), or a threat
+    if (flaggedKind && flaggedKind !== 'SELF_HARM') {
+      return this.declineFlagged(student.id, pack.schoolId, profile.companionName, text, flaggedKind);
+    }
+
     const gradedMatch = matchOpenWork(text, pack.dueSoon);
     const { reply, safety, usage, model } = await this.ai.generateBudTutorReply({
       companionName: profile.companionName || 'Bud',
@@ -87,13 +126,17 @@ export class BudService {
       gradedMatch,
     });
     const category: SafetyCategory | null =
-      keywordSafety(text) ?? (safety === 'self_harm' ? 'SELF_HARM' : safety === 'abuse' ? 'ABUSE' : safety === 'other_risk' ? 'OTHER_RISK' : null);
-    const finalReply = category ? `${reply}\n\n${SAFETY_HELP}` : reply;
+      keywordSafety(text) ??
+      (flaggedKind === 'SELF_HARM' ? 'SELF_HARM' : null) ??
+      (safety === 'self_harm' ? 'SELF_HARM' : safety === 'abuse' ? 'ABUSE' : safety === 'other_risk' ? 'OTHER_RISK' : null);
+    // Bud's own reply is checked too; an unfit reply is never shown
+    const shown = (await this.moderation.replyUnfit(reply)) ? MODERATION_REPLY.fallback : reply;
+    const finalReply = category ? `${shown}\n\n${SAFETY_HELP}` : shown;
     await Promise.all([
       this.usage.record(student.id, 'CHAT', usage, model, fromBoost),
       this.prisma.budMessage.createMany({
         data: [
-          { studentId: student.id, role: 'student', content: text, flagged: !!category },
+          { studentId: student.id, role: 'student', content: text, flagged: !!category, moderation: flaggedKind },
           { studentId: student.id, role: 'bud', content: finalReply },
         ],
       }),
@@ -116,6 +159,23 @@ export class BudService {
       guarded: !!gradedMatch,
       safety: !!category,
     };
+  }
+
+  /** A flagged message: Bud declines kindly, the exchange is kept (for the pause count), and a threat is recorded. */
+  private async declineFlagged(studentId: string, schoolId: string | null, companionName: string | null, text: string, kind: ModerationKind) {
+    const reply = kind === 'VIOLENCE' ? MODERATION_REPLY.threat : MODERATION_REPLY.quiet;
+    await this.prisma.budMessage.createMany({
+      data: [
+        { studentId, role: 'student', content: text, moderation: kind },
+        { studentId, role: 'bud', content: reply },
+      ],
+    });
+    if (kind === 'VIOLENCE') {
+      void this.safety
+        .recordQuiet({ studentId, schoolId, excerpt: text })
+        .catch((e) => this.logger.error(`Bud threat record failed for ${studentId}: ${e?.message || e}`));
+    }
+    return { type: 'chat', companionName, reply, guarded: false, safety: false };
   }
 
   /** The student's chat with Bud, oldest first (last 60). */

@@ -48,6 +48,16 @@ export class BudSafetyService {
     private readonly email: EmailService,
   ) {}
 
+  /**
+   * A threat against someone, kept on record for the school's safety contact without an alert
+   * (the school owner's choice, Dec 2026). Stored as a THREAT flag with no one notified.
+   */
+  async recordQuiet(opts: { studentId: string; schoolId: string | null; excerpt: string }) {
+    return this.prisma.budSafetyFlag.create({
+      data: { studentId: opts.studentId, schoolId: opts.schoolId, category: 'THREAT', excerpt: opts.excerpt.slice(0, 500), notifiedUserIds: [] },
+    });
+  }
+
   async raise(opts: { studentId: string; schoolId: string | null; category: SafetyCategory; excerpt: string }) {
     const excerpt = opts.excerpt.slice(0, 500);
     const [student, school] = await Promise.all([
