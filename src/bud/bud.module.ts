@@ -11,10 +11,11 @@ import { BudContextService } from './bud-context.service';
 import { BudSafetyService } from './bud-safety.service';
 import { EmailModule } from '../email/email.module';
 import { BudModerationService } from './bud-moderation.service';
+import { BudSafetyController } from './bud-safety.controller';
 
 @Module({
   imports: [DatabaseModule, AiModule, PaymentsModule, NotificationModule, EmailModule],
-  controllers: [BudController],
+  controllers: [BudController, BudSafetyController],
   providers: [BudService, BudReviewScheduler, BudUsageService, BudContextService, BudSafetyService, BudModerationService],
   exports: [BudService],
 })

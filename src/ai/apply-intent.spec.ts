@@ -1,4 +1,4 @@
-import { asksToApply } from './ai-curator-tools.service';
+import { asksToApply } from './apply-intent';
 
 describe('asksToApply', () => {
   it('is true when the person asks to save', () => {

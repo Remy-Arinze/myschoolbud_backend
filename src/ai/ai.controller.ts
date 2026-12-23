@@ -378,7 +378,7 @@ export class AiController {
         @Param('schoolId') schoolId: string,
         @Query('limit') limit?: string,
     ) {
-        const types = await this.staffPermissions.allowedInsightTypes(
+        const types = await this.staffPermissions.insightTypesForViewer(
             req.user?.id,
             schoolId,
             req.user?.role,
@@ -400,7 +400,7 @@ export class AiController {
         @Param('schoolId') schoolId: string,
         @Param('insightId') insightId: string,
     ) {
-        const types = await this.staffPermissions.allowedInsightTypes(
+        const types = await this.staffPermissions.insightTypesForViewer(
             req.user?.id,
             schoolId,
             req.user?.role,
@@ -417,7 +417,7 @@ export class AiController {
         @Param('schoolId') schoolId: string,
         @Param('insightId') insightId: string,
     ) {
-        const types = await this.staffPermissions.allowedInsightTypes(
+        const types = await this.staffPermissions.insightTypesForViewer(
             req.user?.id,
             schoolId,
             req.user?.role,

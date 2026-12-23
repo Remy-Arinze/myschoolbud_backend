@@ -11,6 +11,9 @@ export const LOIS_INSIGHT_TYPES = {
 
 export type LoisInsightType = (typeof LOIS_INSIGHT_TYPES)[keyof typeof LOIS_INSIGHT_TYPES];
 
+/** Bud's safety reports: filed by BudSafetyService, shown only to the safety contact, principals and owner. */
+export const STUDENT_SAFETY_INSIGHT = 'STUDENT_SAFETY';
+
 export const ALL_LOIS_INSIGHT_TYPES = Object.values(LOIS_INSIGHT_TYPES);
 
 /** Overview / Analytics read sees the school-wide digest types. */

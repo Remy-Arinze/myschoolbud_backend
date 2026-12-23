@@ -6,6 +6,7 @@ import { LoisPageContextInput } from './ai-page-context';
 import { toolRoutingBlock } from './lois-workers';
 import { AGORA_TOOLS } from './agora-chat-tools.definition';
 import { DATA_NOT_INSTRUCTIONS_RULE, fenceUntrusted, formatSchoolCustomisation } from './untrusted-text';
+import { STUDENT_SAFETY_INSIGHT } from './lois-insight-access';
 
 export type ChatPromptOptions = {
   attachedToolNames?: readonly string[];
@@ -416,6 +417,10 @@ export class AiChatPromptService {
       });
       if (!row) {
         return `Lois briefing in focus: insightId=${insightId} was not found. Ask the user to reopen the card.`;
+      }
+      // Bud's safety reports hold a child's own words: they stay on the card, never in a Lois conversation
+      if (row.type === STUDENT_SAFETY_INSIGHT) {
+        return 'A student safety report from Bud is in focus. Do not discuss its contents in chat; the report card has the details for the safety contact.';
       }
       const evidence = JSON.stringify(row.evidence ?? {});
       const clipped = evidence.length > 2500 ? `${evidence.slice(0, 2500)}…` : evidence;

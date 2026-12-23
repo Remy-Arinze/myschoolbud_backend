@@ -9,6 +9,7 @@ import {
   looksLikeSlotFill,
   uniqueDesks,
 } from '../lois-turn-plan';
+import { asksToApply } from '../apply-intent';
 
 const CURATOR_WRITE_VERB =
   /\b(generate|generating|create|creating|auto[- ]?fill(?:ing)?|build|building|make|making|draft|drafting|propose|proposing|fill|filling)\b/i;
@@ -144,6 +145,14 @@ export function isCuratorApplyIntent(text?: string | null): boolean {
   return CURATOR_APPLY_VERB.test(t) && CURATOR_APPLY_TARGET.test(t);
 }
 
+/** A go-ahead ("yes, go ahead", "use them") right after the planner desk showed a preview. */
+export function isFollowUpApply(text: string | null | undefined, memory: LoisThreadMemory | null | undefined): boolean {
+  if (memory?.lastJob?.desk !== 'curator' || !memory.lastJob.tool.startsWith('propose_')) return false;
+  const t = normalizeIntentText(text);
+  if (!t || t.length > 160 || isCuratorWriteIntent(t)) return false;
+  return asksToApply(t);
+}
+
 /** Anaphora / pending-clarify desks from thread memory. Empty if this is a new job. */
 export function codedDesksFromAnaphora(params: {
   userMessage?: string | null;
@@ -154,6 +163,12 @@ export function codedDesksFromAnaphora(params: {
   const message = params.userMessage;
   const memory = params.memory;
   if (!message || !memory) return { desks: [], bound: false };
+
+  // "Go ahead", "yes, use them" right after a timetable/scheme preview: back to the planner desk, which can save.
+  // Without this, a short go-ahead fell through to the planner model, which called it out of scope.
+  if (isFollowUpApply(message, memory) && allow.includes('curator')) {
+    return { desks: ['curator'], bound: true };
+  }
 
   const regexDesks = desksRequiredForMessage(message, allow);
   if (regexDesks.length > 0 && !isJobContinuation(message, memory.lastJob)) {

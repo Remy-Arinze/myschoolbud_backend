@@ -6,6 +6,7 @@ import {
   hasPrincipalAccess,
 } from '../schools/dto/permission.dto';
 import { PrismaService } from '../database/prisma.service';
+import { STUDENT_SAFETY_INSIGHT } from './lois-insight-access';
 import {
   ALL_LOIS_INSIGHT_TYPES,
   INSIGHT_ACCESS,
@@ -410,6 +411,22 @@ export class AiStaffPermissionCheckerService {
       }
     }
     return allowed;
+  }
+
+  /**
+   * Heads-up types this person may open on the Overview and in the Lois briefing: the permission-based
+   * types, plus Bud's safety reports for the school's safety contact, principals and owner only.
+   * Not used for Lois chat tools, so a child's words never enter a Lois conversation.
+   */
+  async insightTypesForViewer(userId: string | undefined, schoolId: string | undefined, userRole?: string): Promise<string[]> {
+    const types: string[] = await this.allowedInsightTypes(userId, schoolId, userRole);
+    if (!userId || !schoolId || userRole !== 'SCHOOL_ADMIN') return types;
+    const [school, admin] = await Promise.all([
+      this.prisma.school.findUnique({ where: { id: schoolId }, select: { safeguardingLeadUserId: true } }),
+      this.prisma.schoolAdmin.findFirst({ where: { userId, schoolId }, select: { accessTier: true, isOwner: true } }),
+    ]);
+    const safety = school?.safeguardingLeadUserId === userId || !!admin?.isOwner || (!!admin && hasPrincipalAccess(admin));
+    return safety ? [...types, STUDENT_SAFETY_INSIGHT] : types;
   }
 
   /** School-admin user ids who should be notified for a given insight type. */

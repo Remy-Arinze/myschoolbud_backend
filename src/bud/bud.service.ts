@@ -10,7 +10,7 @@ import { PrismaService } from '../database/prisma.service';
 import { AiService } from '../ai/ai.service';
 import { BudUsageService } from './bud-usage.service';
 import { BudContextService, matchOpenWork, packToText } from './bud-context.service';
-import { BudSafetyService, SAFETY_HELP, keywordSafety, SafetyCategory } from './bud-safety.service';
+import { BudSafetyService, DetectedBy, SAFETY_HELP, keywordSafety, SafetyCategory } from './bud-safety.service';
 import { BudModerationService, ModerationKind, PAUSE_KINDS } from './bud-moderation.service';
 
 /** Bud's replies when the moderation check steps in (warm, never shaming). */
@@ -125,10 +125,12 @@ export class BudService {
       history: pack.history,
       gradedMatch,
     });
+    const byKeywords = keywordSafety(text);
     const category: SafetyCategory | null =
-      keywordSafety(text) ??
+      byKeywords ??
       (flaggedKind === 'SELF_HARM' ? 'SELF_HARM' : null) ??
       (safety === 'self_harm' ? 'SELF_HARM' : safety === 'abuse' ? 'ABUSE' : safety === 'other_risk' ? 'OTHER_RISK' : null);
+    const detectedBy: DetectedBy = byKeywords ? 'keywords' : flaggedKind === 'SELF_HARM' ? 'safety_check' : 'bud';
     // Bud's own reply is checked too; an unfit reply is never shown
     const shown = (await this.moderation.replyUnfit(reply)) ? MODERATION_REPLY.fallback : reply;
     const finalReply = category ? `${shown}\n\n${SAFETY_HELP}` : shown;
@@ -148,7 +150,7 @@ export class BudService {
     // After the reply: the safety alert (logged if it fails) and Bud's memory
     if (category) {
       void this.safety
-        .raise({ studentId: student.id, schoolId: pack.schoolId, category, excerpt: text })
+        .raise({ studentId: student.id, schoolId: pack.schoolId, category, excerpt: text, detectedBy })
         .catch((e) => this.logger.error(`Bud safety flag failed for ${student.id}: ${e?.message || e}`));
     }
     void this.refreshMemory(student.id).catch(() => undefined);

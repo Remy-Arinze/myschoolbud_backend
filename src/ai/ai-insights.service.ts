@@ -7,7 +7,7 @@ import { NotificationService } from '../notification/notification.service';
 import { AiSchoolInsightsService } from './ai-school-insights.service';
 import { AgentToolContext, AgentToolResult, toolSource } from './ai-lois-source';
 import { AiStaffPermissionCheckerService } from './ai-staff-permission-checker.service';
-import { LOIS_INSIGHT_TYPES, isLoisInsightType, type LoisInsightType } from './lois-insight-access';
+import { LOIS_INSIGHT_TYPES, STUDENT_SAFETY_INSIGHT, isLoisInsightType, type LoisInsightType } from './lois-insight-access';
 import {
   isGenericSowHref,
   partitionArmsForWeek,
@@ -135,6 +135,17 @@ export class AiInsightsService {
     return rows.map((r) => this.toDto(r, unreadIds.has(r.id)));
   }
 
+  /** Open Bud safety reports this person may read (a count only; their contents never enter Lois chat). */
+  private async openSafetyReportCount(schoolId: string, userId?: string, userRole?: string): Promise<number> {
+    const types = await this.permissionChecker.insightTypesForViewer(userId, schoolId, userRole);
+    if (!types.includes(STUDENT_SAFETY_INSIGHT)) return 0;
+    const rows = await this.prisma.loisInsight.findMany({
+      where: { schoolId, type: STUDENT_SAFETY_INSIGHT, createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } },
+      select: { evidence: true },
+    });
+    return rows.filter((r) => !(r.evidence as { handled?: boolean } | null)?.handled).length;
+  }
+
   async getById(
     schoolId: string,
     insightId: string,
@@ -194,9 +205,21 @@ export class AiInsightsService {
         };
       }
     }
-    const insights = await this.listForSchool(schoolId, args.limit ?? 8, types, context?.userId);
+    const [insights, safetyWaiting] = await Promise.all([
+      this.listForSchool(schoolId, args.limit ?? 8, types, context?.userId),
+      this.openSafetyReportCount(schoolId, context?.userId, context?.userRole),
+    ]);
     return {
-      data: { count: insights.length, insights },
+      data: {
+        count: insights.length,
+        insights,
+        // Never the contents: only that Bud's safety reports are waiting on the Overview card
+        ...(safetyWaiting
+          ? {
+              studentSafetyReports: `${safetyWaiting} student safety report${safetyWaiting === 1 ? '' : 's'} from Bud ${safetyWaiting === 1 ? 'is' : 'are'} waiting on the Overview "Lois noticed" card. Tell the user to read ${safetyWaiting === 1 ? 'it' : 'them'} there; do not discuss safety reports in chat.`,
+            }
+          : {}),
+      },
       usage: null,
       sources: [
         toolSource(
