@@ -21,6 +21,13 @@ import { NotificationService } from '../notification/notification.service';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
 import { FinancialClearanceService } from '../bursary/financial-clearance.service';
 
+/** Why an enrollment ended that still lets the school issue a leaving code (not a move or a death). */
+const SCHOOL_LEAVER_REASONS = ['GRADUATED', 'LEFT', 'EXPELLED', 'OTHER'];
+/** The ones where the student may get their own leaving code. Null: ended before reasons were recorded. */
+const SELF_SERVE_REASONS = ['GRADUATED', 'LEFT', null];
+/** Leaving codes outlast transfer codes: a graduate may apply to a university months later. */
+const LEAVING_CODE_DAYS = 365;
+
 @Injectable()
 export class TransfersService {
   private readonly logger = new Logger(TransfersService.name);
@@ -94,12 +101,7 @@ export class TransfersService {
       this.prisma.student.findFirst({
       where: {
         id: dto.studentId,
-        enrollments: {
-          some: {
-            schoolId,
-            isActive: true,
-          },
-        },
+        enrollments: { some: { schoolId } },
       },
       include: {
         user: {
@@ -108,11 +110,10 @@ export class TransfersService {
             email: true,
           },
         },
+        // Their latest enrollment at any school: a current student here, or a leaver who has not joined another school
         enrollments: {
-          where: {
-            schoolId,
-            isActive: true,
-          },
+          orderBy: [{ isActive: 'desc' }, { enrollmentDate: 'desc' }],
+          select: { schoolId: true, isActive: true, endReason: true },
           take: 1,
         },
         guardians: {
@@ -141,6 +142,17 @@ export class TransfersService {
     }
     if (!student) {
       throw new NotFoundException('Student not found or not enrolled in this school');
+    }
+    const latest = student.enrollments[0];
+    if (latest?.isActive && latest.schoolId !== schoolId) {
+      throw new ConflictException('This student is now at another school. That school issues their transfer code.');
+    }
+    // Not in school here any more: a leaving code, for a student who graduated or left
+    const leaving = !latest?.isActive;
+    if (leaving && !SCHOOL_LEAVER_REASONS.includes(latest?.endReason ?? 'OTHER')) {
+      throw new BadRequestException(
+        latest?.endReason === 'TRANSFERRED_OUT' ? 'This student has already moved to another school.' : 'A leaving code cannot be issued for this student.',
+      );
     }
 
     // Parents get the code too (many pupils have no email), and the screen offers WhatsApp to them
@@ -178,7 +190,7 @@ export class TransfersService {
     // Bursary gate — only when issuing a new code (an existing code already passed it).
     const financeGate = await this.checkFinanceGate(schoolId, dto.studentId, dto.financeOverrideReason, financePolicy);
 
-    const expiryDays = admissionPolicy.tacExpiryDays ?? 30;
+    const expiryDays = leaving ? LEAVING_CODE_DAYS : (admissionPolicy.tacExpiryDays ?? 30);
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + expiryDays);
 
@@ -227,10 +239,12 @@ export class TransfersService {
           schoolId,
           role: 'STUDENT',
           type: 'TRANSFER_INITIATED',
-          title: 'Transfer started',
-          subtitle: 'A transfer code was sent to your email',
-          body: 'Use the code from your email to complete the transfer. The code is not shown here.',
-          link: '/dashboard/student/applications',
+          title: leaving ? 'Your leaving code is ready' : 'Transfer started',
+          subtitle: leaving ? `From ${school?.name ?? 'your old school'}, valid for 12 months` : 'A transfer code was sent to your email',
+          body: leaving
+            ? 'Give it with your student number to your new school or university. It brings your records with you.'
+            : 'Use the code from your email to complete the transfer. The code is not shown here.',
+          link: leaving ? '/dashboard/student/leaving-code' : '/dashboard/student/applications',
           metadata: { transferId: transfer.id, expiresAt: expiresAt.toISOString() },
         });
       }
@@ -245,8 +259,92 @@ export class TransfersService {
       studentId: student.uid,
       studentName: `${student.firstName} ${student.lastName}`,
       expiresAt: expiresAt.toISOString(),
+      leaving,
       message: 'Share this TAC with the receiving school',
     };
+  }
+
+  /**
+   * The schools a student has left and can take a leaving code from: the latest school, when they are in no
+   * school now and it graduated them or marked them left. Any live code is shown: it is theirs to give.
+   */
+  async getMyLeavingCodes(studentId: string) {
+    const now = new Date();
+    const latest = await this.prisma.enrollment.findFirst({
+      where: { studentId },
+      orderBy: [{ isActive: 'desc' }, { enrollmentDate: 'desc' }],
+      select: {
+        schoolId: true,
+        isActive: true,
+        endReason: true,
+        endedAt: true,
+        updatedAt: true,
+        classLevel: true,
+        school: { select: { name: true } },
+        student: { select: { uid: true } },
+      },
+    });
+    if (!latest || latest.isActive || !SELF_SERVE_REASONS.includes(latest.endReason)) return [];
+    const code = await this.prisma.transfer.findFirst({
+      where: {
+        studentId,
+        fromSchoolId: latest.schoolId,
+        status: { in: ['PENDING', 'APPROVED'] },
+        tacUsedAt: null,
+        OR: [{ tacExpiresAt: null }, { tacExpiresAt: { gt: now } }],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { tac: true, tacExpiresAt: true },
+    });
+    return [
+      {
+        schoolId: latest.schoolId,
+        schoolName: latest.school.name,
+        lastClass: latest.classLevel,
+        studentNumber: latest.student?.uid ?? null,
+        reason: latest.endReason ?? 'LEFT',
+        leftOn: (latest.endedAt ?? latest.updatedAt).toISOString(),
+        code: code?.tac ? { tac: code.tac, expiresAt: code.tacExpiresAt?.toISOString() ?? null } : null,
+      },
+    ];
+  }
+
+  /**
+   * A student who graduated or left gets their own leaving code. Fees are checked the way the school set:
+   * if anything stands in the way the student is sent back to the school, never shown amounts.
+   * `fresh` withdraws a live code and issues a new one (a lost or shared code).
+   */
+  async issueMyLeavingCode(studentId: string, userId: string, schoolId: string, fresh = false) {
+    const [mine] = (await this.getMyLeavingCodes(studentId)).filter((s) => s.schoolId === schoolId);
+    if (!mine) throw new BadRequestException('You can get a leaving code only from the school you last left.');
+
+    const askSchool = () =>
+      new ConflictException({
+        message: `Please contact ${mine.schoolName} to get your code.`,
+        error: { code: 'ASK_SCHOOL' },
+      });
+    const [policy, financePolicy] = await Promise.all([
+      this.schoolSettingsService.getAdmissionPolicy(schoolId),
+      this.prisma.financePolicy.findUnique({ where: { schoolId }, select: { transferClearanceMode: true } }),
+    ]);
+    if (policy.transferPolicy === 'DISABLED') throw askSchool();
+
+    if (mine.code && !fresh) {
+      return this.generateTac(schoolId, userId, { studentId, reason: 'Leaving code requested by the student' });
+    }
+    if (mine.code && fresh) {
+      await this.prisma.transfer.updateMany({
+        where: { studentId, fromSchoolId: schoolId, tac: mine.code.tac, tacUsedAt: null },
+        data: { status: TransferStatus.CANCELLED },
+      });
+    }
+    // Only the school can decide to let a student go with fees unpaid (WARN needs a reason; BLOCK refuses)
+    const mode = financePolicy?.transferClearanceMode ?? 'WARN';
+    if (mode !== 'OFF') {
+      const status = await this.financialClearance.getStatus(studentId, schoolId);
+      if (!status.cleared) throw askSchool();
+    }
+    return this.generateTac(schoolId, userId, { studentId, reason: 'Leaving code requested by the student' });
   }
 
   /** The code email goes out after we answer: the admin never waits on the mail provider. */
@@ -470,13 +568,18 @@ export class TransfersService {
     if (transfer.status === TransferStatus.CANCELLED) {
       throw new BadRequestException('This code was withdrawn by the school that issued it.');
     }
-    const alreadyHere = await this.prisma.enrollment.findFirst({
-      where: { studentId: transfer.studentId, schoolId, isActive: true },
-      select: { id: true },
+    const activeNow = await this.prisma.enrollment.findFirst({
+      where: { studentId: transfer.studentId, isActive: true },
+      select: { schoolId: true },
     });
-    if (alreadyHere) {
+    if (activeNow?.schoolId === schoolId) {
       throw new ConflictException('This student is already enrolled in your school.');
     }
+    if (activeNow && activeNow.schoolId !== transfer.fromSchoolId) {
+      throw new ConflictException('This student is now at another school. Ask that school for a transfer code.');
+    }
+    // A leaving code (graduate or leaver): their old class says nothing about the class here, so never auto-place
+    const leaving = !activeNow;
 
     // Validate TAC and studentId exist
     if (!transfer.tac || !transfer.studentId) {
@@ -501,7 +604,7 @@ export class TransfersService {
       },
     });
 
-    if (destPolicy.transferPolicy === 'AUTO_ACCEPT') {
+    if (destPolicy.transferPolicy === 'AUTO_ACCEPT' && !leaving) {
       // Same level name as at the old school, in this school's running year
       const classLevel = studentData.enrollment?.classLevel;
       if (classLevel) {
@@ -747,10 +850,13 @@ export class TransfersService {
         orderBy: { number: 'desc' },
         select: { id: true, academicSession: { select: { schoolType: true, name: true } } },
       }),
-      this.prisma.enrollment.findFirst({ where: { studentId: transfer.studentId, schoolId, isActive: true }, select: { id: true } }),
+      this.prisma.enrollment.findFirst({ where: { studentId: transfer.studentId, isActive: true }, select: { schoolId: true } }),
     ]);
-    if (alreadyHere) {
+    if (alreadyHere?.schoolId === schoolId) {
       throw new ConflictException('This student is already enrolled in your school.');
+    }
+    if (alreadyHere && alreadyHere.schoolId !== transfer.fromSchoolId) {
+      throw new ConflictException('This student is now at another school. Ask that school for a transfer code.');
     }
     const student = transfer.student;
 
@@ -864,7 +970,7 @@ export class TransfersService {
       // Leave the old school: every place they still held there
       await tx.enrollment.updateMany({
         where: { studentId: student.id, schoolId: transfer.fromSchoolId, isActive: true },
-        data: { isActive: false },
+        data: { isActive: false, endedAt: new Date(), endReason: 'TRANSFERRED_OUT' },
       });
 
       // Only the waiting transfer can finish (stops two admins completing it twice)

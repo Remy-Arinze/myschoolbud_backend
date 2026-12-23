@@ -2,6 +2,11 @@ import { Module, forwardRef } from '@nestjs/common';
 import { StudentsController, SchoolStudentAdmissionController } from './students.controller';
 import { StudentMeController } from './student-me.controller';
 import { CourseRegistrationController } from './course-registration.controller';
+import { StudentHubService } from './student-hub.service';
+import { AdmissionStagesService } from './admission-stages.service';
+import { ApplicationFeeService } from './application-fee.service';
+import { BursaryModule } from '../bursary/bursary.module';
+import { PortalsModule } from '../portals/portals.module';
 import { StudentsService } from './students.service';
 import { StudentAdmissionService } from './student-admission.service';
 import { CourseRegistrationService } from './course-registration.service';
@@ -35,6 +40,8 @@ import { EmailModule } from '../email/email.module';
     CloudinaryModule,
     SubscriptionsModule,
     NotificationModule,
+    BursaryModule,
+    PortalsModule,
     SchoolSettingsModule,
     forwardRef(() => TransfersModule),
     EmailModule,
@@ -45,7 +52,7 @@ import { EmailModule } from '../email/email.module';
     SchoolStudentAdmissionController,
     CourseRegistrationController,
   ],
-  providers: [StudentsService, StudentAdmissionService, CourseRegistrationService],
-  exports: [StudentsService, StudentAdmissionService, CourseRegistrationService],
+  providers: [StudentsService, StudentAdmissionService, CourseRegistrationService, StudentHubService, AdmissionStagesService, ApplicationFeeService],
+  exports: [StudentsService, StudentAdmissionService, CourseRegistrationService, AdmissionStagesService, ApplicationFeeService],
 })
 export class StudentsModule { }

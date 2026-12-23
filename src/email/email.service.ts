@@ -2192,6 +2192,14 @@ ${otp.originLine}
   }
 
   /**
+   * A step in an application (screening invite, offer, a reply to the family), with the school's
+   * branding and a link to the family's status page. bodyHtml must already be escaped.
+   */
+  async sendAdmissionUpdateEmail(to: string, subject: string, heading: string, bodyHtml: string, statusToken?: string | null, schoolId?: string): Promise<void> {
+    await this.sendAdmissionsMail(to, subject, heading, bodyHtml, statusToken ? this.admissionStatusUrl(statusToken) : undefined, schoolId);
+  }
+
+  /**
    * Tell the owner their school is verified and every review lock has lifted.
    */
   async sendSchoolVerifiedEmail(email: string, schoolName: string, principalName: string): Promise<void> {

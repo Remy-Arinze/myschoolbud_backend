@@ -159,6 +159,12 @@ model AdmissionPolicy {
   transferPolicy       TransferPolicyMode @default(MANUAL_REVIEW)
   formFields           Json?
   documentRequirements Json?
+  /// The offer letter, with {{placeholders}}; empty uses Schoolbud's default
+  offerLetterTemplate  String?
+  /// Days a family has to accept an offer
+  offerValidDays       Int                @default(14)
+  /// Naira a family pays online after applying (needs Pro and a live payout account). Null = no fee.
+  applicationFee       Int?
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
 

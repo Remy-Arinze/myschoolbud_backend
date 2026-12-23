@@ -27,6 +27,8 @@ import { Prisma, SessionStatus, TermStatus } from '@prisma/client';
 type MigrationPlan = {
   creates: Array<Omit<Prisma.EnrollmentCreateManyInput, 'termId'>>;
   deactivateIds: string[];
+  /** Students leaving from the top level: their closed enrollments are recorded as graduated */
+  graduates?: string[];
   promotedStudents: Array<{ email: string; name: string; previousClass: string; newClass: string }>;
   count: number;
   /** Where each student goes (promotion only), for the review screen. */
@@ -622,6 +624,12 @@ export class SessionService {
         data: { isActive: false },
       });
     }
+    if (plan.graduates?.length) {
+      await tx.enrollment.updateMany({
+        where: { id: { in: plan.deactivateIds }, studentId: { in: plan.graduates } },
+        data: { endedAt: new Date(), endReason: 'GRADUATED' },
+      });
+    }
   }
 
   /** Last year's arm id -> this year's arm with the same name in the same class level. */
@@ -887,7 +895,7 @@ export class SessionService {
         // Mark enrollment as completed
         await this.prisma.enrollment.update({
           where: { id: enrollment.id },
-          data: { isActive: false },
+          data: { isActive: false, endedAt: new Date(), endReason: 'GRADUATED' },
         });
         promotedCount++;
         continue;
@@ -1063,6 +1071,7 @@ export class SessionService {
 
       if (!destination) {
         // Highest level -> ALUMNI
+        (plan.graduates ??= []).push(enrollment.studentId);
         plan.moves.push(move);
         if (email) {
           plan.promotedStudents.push({ email, name, previousClass: previousClassName, newClass: 'Graduated/Alumni' });

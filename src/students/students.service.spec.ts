@@ -141,6 +141,7 @@ describe('StudentsService', () => {
         pending: 2,
         suspended: 1,
         archived: 0,
+        left: 1,
       });
     });
 
@@ -158,6 +159,7 @@ describe('StudentsService', () => {
         pending: 0,
         suspended: 0,
         archived: 0,
+        left: 0,
       });
     });
   });

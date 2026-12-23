@@ -47,7 +47,7 @@ export class StudentsService {
     pagination: PaginationDto,
     schoolType?: ClassType | string,
     search?: string,
-    status?: 'active' | 'pending' | 'suspended',
+    status?: 'active' | 'pending' | 'suspended' | 'left',
   ): Promise<PaginatedResponseDto<StudentWithEnrollmentDto>> {
     const { page = 1, limit = 20 } = pagination;
     const skip = (page - 1) * limit;
@@ -108,7 +108,7 @@ export class StudentsService {
         emptyResponse.totalPages = 0;
         emptyResponse.hasNext = false;
         emptyResponse.hasPrev = false;
-        emptyResponse.statusCounts = { active: 0, pending: 0, suspended: 0, archived: 0 };
+        emptyResponse.statusCounts = { active: 0, pending: 0, suspended: 0, archived: 0, left: 0 };
         return emptyResponse;
       }
 
@@ -140,9 +140,21 @@ export class StudentsService {
     // Tab counts follow the search but not the status filter, so each tab keeps its own number.
     // One grouped count gives every tab and the total, instead of four separate counts.
     const STATUS_OF = { active: 'ACTIVE', pending: 'SHADOW', suspended: 'SUSPENDED' } as const;
-    const listWhere = status ? { ...whereClause, user: { accountStatus: STATUS_OF[status] } } : whereClause;
+    // "Left": withdrawn, transferred or graduated from this school and not back since
+    const { isActive: _active, ...placeFilter } = enrollmentFilter;
+    const leftEnrollment = { ...placeFilter, isActive: false, endedAt: { not: null } };
+    const leftWhere: any = {
+      ...whereClause,
+      enrollments: { some: leftEnrollment, none: { schoolId: tenantId, isActive: true } },
+    };
+    const listWhere =
+      status === 'left'
+        ? leftWhere
+        : status
+          ? { ...whereClause, user: { accountStatus: STATUS_OF[status] } }
+          : whereClause;
 
-    const [students, byStatus] = await Promise.all([
+    const [students, byStatus, left] = await Promise.all([
       this.prisma.student.findMany({
         where: listWhere,
         include: {
@@ -155,7 +167,7 @@ export class StudentsService {
             },
           },
           enrollments: {
-            where: enrollmentFilter,
+            where: status === 'left' ? leftEnrollment : enrollmentFilter,
             include: {
               classArm: { select: { id: true, name: true } },
               school: {
@@ -179,9 +191,15 @@ export class StudentsService {
         where: { studentProfile: whereClause },
         _count: { _all: true },
       }),
+      this.prisma.student.count({ where: leftWhere }),
     ]);
     const countOf = (st: string) => byStatus.find((g) => g.accountStatus === st)?._count._all ?? 0;
-    const total = status ? countOf(STATUS_OF[status]) : byStatus.reduce((n, g) => n + g._count._all, 0);
+    const total =
+      status === 'left'
+        ? left
+        : status
+          ? countOf(STATUS_OF[status])
+          : byStatus.reduce((n, g) => n + g._count._all, 0);
     const active = countOf('ACTIVE');
     const pending = countOf('SHADOW');
     const suspended = countOf('SUSPENDED');
@@ -218,20 +236,17 @@ export class StudentsService {
     response.totalPages = Math.ceil(total / limit);
     response.hasNext = page < response.totalPages;
     response.hasPrev = page > 1;
-    response.statusCounts = { active, pending, suspended, archived };
+    response.statusCounts = { active, pending, suspended, archived, left };
     return response;
   }
 
-  async findOne(tenantId: string, id: string): Promise<StudentWithEnrollmentDto> {
+  /** includeLeft: also find a student who has left this school (their profile stays readable) */
+  async findOne(tenantId: string, id: string, includeLeft = false): Promise<StudentWithEnrollmentDto> {
+    const enrolled = includeLeft ? { schoolId: tenantId } : { schoolId: tenantId, isActive: true };
     const student = await this.prisma.student.findFirst({
       where: {
         id,
-        enrollments: {
-          some: {
-            schoolId: tenantId,
-            isActive: true,
-          },
-        },
+        enrollments: { some: enrolled },
       },
       include: {
         user: {
@@ -243,10 +258,7 @@ export class StudentsService {
           },
         },
         enrollments: {
-          where: {
-            schoolId: tenantId,
-            isActive: true,
-          },
+          where: enrolled,
           include: {
             school: {
               select: {
@@ -257,7 +269,7 @@ export class StudentsService {
             classArm: { select: { id: true, name: true } },
           },
           take: 1,
-          orderBy: { enrollmentDate: 'desc' },
+          orderBy: [{ isActive: 'desc' }, { enrollmentDate: 'desc' }],
         },
       },
     });

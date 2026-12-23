@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
   Param,
   Query,
   Body,
@@ -38,6 +39,9 @@ import { UpdateStudentDto } from './dto/update-student.dto';
 import { PaginationDto, PaginatedResponseDto } from '../common/dto/pagination.dto';
 import { GetStudentsDto } from './dto/get-students.dto';
 import { ResponseDto } from '../common/dto/response.dto';
+import { StudentHubService } from './student-hub.service';
+import { AdmissionStagesService } from './admission-stages.service';
+import { ApplicationFeeService } from './application-fee.service';
 import { OnboardingService } from '../onboarding/onboarding.service';
 import { ImportSummaryDto } from '../onboarding/dto/bulk-import.dto';
 import { ApiConsumes } from '@nestjs/swagger';
@@ -133,8 +137,44 @@ export class SchoolStudentAdmissionController {
     private readonly studentsService: StudentsService,
     private readonly onboardingService: OnboardingService,
     private readonly authService: AuthService,
-    private readonly prisma: PrismaService
+    private readonly prisma: PrismaService,
+    private readonly studentHub: StudentHubService,
+    private readonly admissionStages: AdmissionStagesService,
+    private readonly applicationFee: ApplicationFeeService,
   ) {}
+
+  @Get(':id/hub')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
+  @ApiOperation({ summary: "A student's profile here: class, attendance, report cards, fees, history" })
+  async getStudentHub(@Param('schoolId') schoolId: string, @Param('id') studentId: string, @CurrentUser() user: UserWithContext) {
+    return ResponseDto.ok(await this.studentHub.hub(schoolId, studentId, user));
+  }
+
+  @Post(':id/withdraw')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Record that a student has left the school (history stays)' })
+  async withdrawStudent(
+    @Param('schoolId') schoolId: string,
+    @Param('id') studentId: string,
+    @Body() body: { reason?: string; date?: string; note?: string },
+    @CurrentUser() user: UserWithContext,
+  ) {
+    return ResponseDto.ok(await this.studentHub.withdraw(schoolId, studentId, user, body), 'Student withdrawn');
+  }
+
+  @Post(':id/undo-withdraw')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Undo a recent withdrawal' })
+  async undoWithdrawStudent(@Param('schoolId') schoolId: string, @Param('id') studentId: string) {
+    return ResponseDto.ok(await this.studentHub.undoWithdraw(schoolId, studentId), 'Student is back');
+  }
+
+  @Delete(':id')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Delete a student entered by mistake (principal only, nothing attached)' })
+  async deleteStudent(@Param('schoolId') schoolId: string, @Param('id') studentId: string, @CurrentUser() user: UserWithContext) {
+    return ResponseDto.ok(await this.studentHub.remove(schoolId, studentId, user), 'Student deleted');
+  }
 
   @Get()
   @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
@@ -189,7 +229,8 @@ export class SchoolStudentAdmissionController {
   ): Promise<ResponseDto<StudentWithEnrollmentDto>> {
     // Teachers open only students in classes they teach
     if (user.role === 'TEACHER') await assertTeacherTeachesStudent(this.prisma, schoolId, user.id, id);
-    const data = await this.studentsService.findOne(schoolId, id);
+    // Admins can still open a student who has left; teachers see only current students
+    const data = await this.studentsService.findOne(schoolId, id, user.role !== 'TEACHER');
     return ResponseDto.ok(data, 'Student retrieved successfully');
   }
 
@@ -215,10 +256,17 @@ export class SchoolStudentAdmissionController {
   @ApiOperation({ summary: 'Get admission applications for the school' })
   async getApplications(
     @Param('schoolId') schoolId: string,
-    @Query('status') status?: AdmissionStatus
+    @Query('status') status?: string
   ): Promise<ResponseDto<any[]>> {
     const data = await this.studentAdmissionService.getApplications(schoolId, status);
     return ResponseDto.ok(data, 'Applications retrieved successfully');
+  }
+
+  @Get('admissions/application-fee')
+  @RequirePermission(PermissionResource.ADMISSIONS, PermissionType.READ)
+  @ApiOperation({ summary: 'Whether this school can charge an application fee, and the amount set' })
+  async applicationFeeAvailability(@Param('schoolId') schoolId: string) {
+    return ResponseDto.ok(await this.applicationFee.availability(schoolId));
   }
 
   @Get('admissions/fee-preview')
@@ -230,6 +278,56 @@ export class SchoolStudentAdmissionController {
   ): Promise<ResponseDto<any>> {
     const data = await this.studentAdmissionService.feePreview(schoolId, classArmId);
     return ResponseDto.ok(data, 'Fee preview');
+  }
+
+  @LockedUntilVerified(REVIEW_LOCKS.admissions)
+  @Post('admissions/applications/:applicationId/screening')
+  @RequirePermission(PermissionResource.ADMISSIONS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Invite the applicant to an entrance exam or interview (or move it)' })
+  async inviteToScreening(
+    @Param('schoolId') schoolId: string,
+    @Param('applicationId') applicationId: string,
+    @Body() body: { type?: string; at?: string; venue?: string; note?: string },
+    @CurrentUser() user: UserWithContext,
+  ) {
+    return ResponseDto.ok(await this.admissionStages.inviteToScreening(schoolId, applicationId, user, body), 'Invitation sent');
+  }
+
+  @Post('admissions/applications/:applicationId/screening-result')
+  @RequirePermission(PermissionResource.ADMISSIONS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Record how the exam or interview went' })
+  async recordScreening(
+    @Param('schoolId') schoolId: string,
+    @Param('applicationId') applicationId: string,
+    @Body() body: { result?: string; score?: string; remarks?: string },
+    @CurrentUser() user: UserWithContext,
+  ) {
+    return ResponseDto.ok(await this.admissionStages.recordScreening(schoolId, applicationId, user, body), 'Result recorded');
+  }
+
+  @Get('admissions/applications/:applicationId/offer-draft')
+  @RequirePermission(PermissionResource.ADMISSIONS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'The offer letter as it would be sent' })
+  async offerDraft(
+    @Param('schoolId') schoolId: string,
+    @Param('applicationId') applicationId: string,
+    @Query('classArmId') classArmId?: string,
+    @Query('expires') expires?: string,
+  ) {
+    return ResponseDto.ok(await this.admissionStages.offerDraft(schoolId, applicationId, classArmId, expires));
+  }
+
+  @LockedUntilVerified(REVIEW_LOCKS.admissions)
+  @Post('admissions/applications/:applicationId/offer')
+  @RequirePermission(PermissionResource.ADMISSIONS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Send the family an offer of a place' })
+  async sendOffer(
+    @Param('schoolId') schoolId: string,
+    @Param('applicationId') applicationId: string,
+    @Body() body: { classArmId?: string; expires?: string; letter?: string },
+    @CurrentUser() user: UserWithContext,
+  ) {
+    return ResponseDto.ok(await this.admissionStages.sendOffer(schoolId, applicationId, user, body), 'Offer sent');
   }
 
   @LockedUntilVerified(REVIEW_LOCKS.admissions)
@@ -258,6 +356,15 @@ export class SchoolStudentAdmissionController {
   ): Promise<ResponseDto<any>> {
     const data = await this.studentAdmissionService.rejectApplication(schoolId, applicationId, rejectDto.reason, user.id);
     return ResponseDto.ok(data, 'Application rejected successfully');
+  }
+
+  @Post('bulk-import/preview')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } }))
+  @ApiOperation({ summary: 'Check an import file row by row without adding anyone' })
+  @ApiConsumes('multipart/form-data')
+  async previewStudentImport(@Param('schoolId') schoolId: string, @UploadedFile() file: Express.Multer.File) {
+    return ResponseDto.ok(await this.onboardingService.previewImport(file, schoolId));
   }
 
   @LockedUntilVerified(REVIEW_LOCKS.bulkImport)

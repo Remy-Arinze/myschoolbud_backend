@@ -11,10 +11,16 @@ enum TransferKind {
   SCHOOL_CLOSURE
 }
 
+/// PENDING (applied) → SCREENING (exam or interview) → OFFERED → OFFER_ACCEPTED → ACCEPTED (enrolled).
+/// Any step can go straight to ACCEPTED; DECLINED is the school saying no, WITHDRAWN the family.
 enum AdmissionStatus {
   PENDING
+  SCREENING
+  OFFERED
+  OFFER_ACCEPTED
   ACCEPTED
   DECLINED
+  WITHDRAWN
 }
 
 model Student {
@@ -114,6 +120,12 @@ model Enrollment {
   academicYear   String // Keep for backward compatibility
   enrollmentDate DateTime            @default(now())
   isActive       Boolean             @default(true)
+  /// Set when the student left this school for good: the day, why (LEFT, TRANSFERRED_OUT,
+  /// GRADUATED, EXPELLED, DECEASED, OTHER), a note, and who recorded it. Moving up a level leaves these empty.
+  endedAt        DateTime?
+  endReason      String?
+  endNote        String?
+  endedById      String?
   /// Set only by subscription downgrade — cannot be cleared by admin UI; renewed payments unlock.
   billingLocked  Boolean             @default(false)
   debtBalance    Decimal             @default(0)
@@ -246,6 +258,32 @@ model AdmissionApplication {
   reviewedBy      String? // SchoolAdmin ID
   reviewedAt      DateTime?
   rejectionReason String?
+
+  /// Screening: an entrance exam or interview, when and where, what to bring, then the result
+  screeningType    String? // EXAM | INTERVIEW
+  screeningAt      DateTime?
+  screeningVenue   String?
+  screeningNote    String? // shown to the family
+  screeningResult  String? // PASSED | FAILED
+  screeningScore   String?
+  screeningRemarks String? // staff only
+
+  /// The offer: the class it is for, the letter as sent, and how long the family has to answer
+  offerClassArmId String?
+  offeredAt       DateTime?
+  offerExpiresAt  DateTime?
+  offerLetter     String?
+  respondedAt     DateTime?
+  familyNote      String?
+
+  /// Every step taken: [{ at, stage, by?, note? }]
+  timeline Json?
+
+  // Application fee, paid online through the school's payout account
+  /// Naira asked for when they applied (the school's fee then); null = no fee
+  feeAmount    Int?
+  feeReference String?   @unique
+  feePaidAt    DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

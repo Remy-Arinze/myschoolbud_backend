@@ -29,6 +29,13 @@ const PAYSTACK = 'https://api.paystack.co';
 const REF_PREFIX = 'msb_fee_';
 /** Event the subscription webhook re-emits for school-fee charges (Paystack allows one webhook URL). */
 export const SCHOOL_FEE_PAYSTACK_EVENT = 'paystack.school-fee';
+/**
+ * Admission application fees ride the school-fee route (same prefix, so the webhook sends them
+ * here) but never touch Payment rows: a paid one is handed to admissions by this event.
+ */
+export const APPLICATION_FEE_REF_PREFIX = `${REF_PREFIX}app_`;
+export const APPLICATION_FEE_PAID_EVENT = 'admission.application-fee.paid';
+export type ApplicationFeePaid = { reference: string; applicationId: string; paidKobo: number; paidAt: Date };
 const MIN_PAYMENT = 100; // naira
 
 type PaystackEnvelope<T> = { status: boolean; message: string; data: T };
@@ -805,10 +812,70 @@ export class FeeOnlineService {
     };
   }
 
+  // ------------------------------------------------------------------ admission application fee
+
+  /** Start paying an application fee: settles to the school's subaccount like fees, payer covers the charges. */
+  async startApplicationFee(
+    schoolId: string,
+    dto: { applicationId: string; amount: number; email: string; payer: string; callbackUrl: string },
+  ) {
+    if (!(await this.isEnabled(schoolId))) throw new BadRequestException('This school can’t take payments online right now. Please contact them.');
+    const [acc, school, platformKobo] = await Promise.all([
+      this.prisma.schoolPaymentAccount.findUnique({ where: { schoolId }, select: { subaccountCode: true } }),
+      this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } }),
+      this.fees.resolveFeeKobo(schoolId),
+    ]);
+    const { totalKobo, feeKobo } = onlineCharge(Math.round(dto.amount * 100), platformKobo, this.rate);
+    const reference = `${APPLICATION_FEE_REF_PREFIX}${randomBytes(9).toString('hex')}`;
+    const init = await this.call<{ authorization_url: string; access_code: string }>('POST', '/transaction/initialize', {
+      email: dto.email,
+      amount: totalKobo,
+      currency: 'NGN',
+      reference,
+      subaccount: acc!.subaccountCode,
+      transaction_charge: feeKobo,
+      bearer: 'account',
+      callback_url: dto.callbackUrl,
+      channels: ['card', 'bank', 'ussd', 'bank_transfer'],
+      metadata: {
+        product: 'APPLICATION_FEE',
+        schoolId,
+        applicationId: dto.applicationId,
+        amountKobo: Math.round(dto.amount * 100),
+        custom_fields: [
+          { display_name: 'School', variable_name: 'school', value: school?.name ?? '' },
+          { display_name: 'Application for', variable_name: 'applicant', value: dto.payer },
+        ],
+      },
+    });
+    return { reference, authorizationUrl: init.authorization_url, amount: dto.amount, fee: feeKobo / 100, total: totalKobo / 100 };
+  }
+
+  /**
+   * Ask Paystack about an application-fee charge (never trusts the caller). When it is paid in
+   * full, admissions hears about it; safe to call any number of times.
+   */
+  async confirmApplicationFee(reference: string): Promise<ApplicationFeePaid | null> {
+    if (!reference.startsWith(APPLICATION_FEE_REF_PREFIX)) return null;
+    const tx = await this.call<PaystackTx>('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
+    const applicationId = typeof tx.metadata?.applicationId === 'string' ? tx.metadata.applicationId : null;
+    const wanted = Number(tx.metadata?.amountKobo ?? 0);
+    if (tx.status !== 'success' || tx.currency !== 'NGN' || !applicationId || !(tx.amount >= wanted)) return null;
+    const paid: ApplicationFeePaid = { reference, applicationId, paidKobo: wanted, paidAt: tx.paid_at ? new Date(tx.paid_at) : new Date() };
+    await this.events.emitAsync(APPLICATION_FEE_PAID_EVENT, paid);
+    return paid;
+  }
+
   // ------------------------------------------------------------------ webhook
 
   @OnEvent(SCHOOL_FEE_PAYSTACK_EVENT, { async: true, promisify: true })
   async onPaystackEvent(payload: { event: string; data: PaystackTx }) {
+    // Admission application fees: no Payment row, no ledger; admissions records them
+    if (String(payload.data?.reference ?? '').startsWith(APPLICATION_FEE_REF_PREFIX)) {
+      if (payload.event === 'charge.success') await this.confirmApplicationFee(payload.data.reference);
+      else if (payload.event === 'refund.processed') this.logger.warn(`Application fee ${payload.data.reference} was refunded on Paystack`);
+      return;
+    }
     try {
       if (payload.event === 'charge.success') {
         // Never trust the webhook body alone: re-read the transaction from Paystack.

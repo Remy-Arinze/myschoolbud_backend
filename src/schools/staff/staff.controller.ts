@@ -18,6 +18,7 @@ import {
   Req,
   Ip,
 } from '@nestjs/common';
+import { TeacherHubService } from './teacher-hub.service';
 import { Request } from 'express';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../../auth/types/user-with-context.type';
@@ -79,7 +80,8 @@ export class StaffController {
     private readonly permissionService: PermissionService,
     private readonly roleTemplateService: RoleTemplateService,
     private readonly staffImportService: StaffImportService,
-    private readonly authService: AuthService
+    private readonly authService: AuthService,
+    private readonly teacherHub: TeacherHubService,
   ) { }
 
   // Admin endpoints
@@ -714,6 +716,27 @@ export class StaffController {
     }
 
     throw new NotFoundException('Staff member not found');
+  }
+
+  // A teacher's term: timetable, score sheets, scheme progress, form-class registers
+  @Get('staff/:staffId/teaching-hub')
+  @RequirePermission(PermissionResource.STAFF, PermissionType.READ)
+  @ApiOperation({ summary: "A teacher's term at a glance for their profile" })
+  async getTeacherHub(@Param('schoolId') schoolId: string, @Param('staffId') staffId: string) {
+    return ResponseDto.ok(await this.teacherHub.forTeacher(schoolId, staffId));
+  }
+
+  // Check a staff import file row by row, adding no one
+  @Post('staff/bulk-import/preview')
+  @RequirePermission(PermissionResource.STAFF, PermissionType.WRITE)
+  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } }))
+  @ApiOperation({ summary: 'Check a staff import file without adding anyone' })
+  async previewStaffImport(
+    @Param('schoolId') schoolId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Query('schoolType') schoolType?: string,
+  ) {
+    return ResponseDto.ok(await this.staffImportService.previewStaffImport(schoolId, file, schoolType));
   }
 
   // Bulk import staff

@@ -58,6 +58,6 @@ import { BudBundleService } from '../bud/bud-bundle.service';
     InvoicesService,
     PlatformFeeService,
   ],
-  exports: [SchoolbudLineService, FinanceInsightsService, BursaryAccessService, FinancialClearanceService, PlatformFeeService, BursaryLedgerService],
+  exports: [SchoolbudLineService, FinanceInsightsService, BursaryAccessService, FinancialClearanceService, PlatformFeeService, BursaryLedgerService, FeeOnlineService],
 })
 export class BursaryModule {}

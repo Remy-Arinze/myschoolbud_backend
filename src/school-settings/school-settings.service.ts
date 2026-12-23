@@ -1,4 +1,5 @@
 import { runtimePoliciesCache } from './runtime-policies-cache';
+import { DEFAULT_OFFER_LETTER, LETTER_FIELDS } from '../students/offer-letter';
 import { planAccess, PlanPausedException } from '../subscriptions/plan-access';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
@@ -198,7 +199,11 @@ export class SchoolSettingsService {
         knowledgeChunks: { orderBy: { createdAt: 'desc' }, take: 50 },
       },
     });
-    return school;
+    // The default offer letter rides along, so the settings page can show it and start from it
+    return {
+      ...school,
+      admissionPolicy: school.admissionPolicy && { ...school.admissionPolicy, defaultOfferLetter: DEFAULT_OFFER_LETTER, offerLetterFields: LETTER_FIELDS },
+    };
   }
 
   async getSection(schoolId: string, section: SettingsSection) {
@@ -230,7 +235,8 @@ export class SchoolSettingsService {
           }),
         };
       case 'admissions':
-        return this.prisma.admissionPolicy.findUniqueOrThrow({ where: { schoolId } });
+        // The default letter comes along so the settings page can show and start from it
+        return { ...(await this.prisma.admissionPolicy.findUniqueOrThrow({ where: { schoolId } })), defaultOfferLetter: DEFAULT_OFFER_LETTER, offerLetterFields: LETTER_FIELDS };
       case 'timetable':
         return {
           policy: await this.prisma.timetablePolicy.findUniqueOrThrow({ where: { schoolId } }),
@@ -353,6 +359,9 @@ export class SchoolSettingsService {
         applicationsOpen: dto.applicationsOpen,
         tacExpiryDays: dto.tacExpiryDays,
         transferPolicy: dto.transferPolicy,
+        offerValidDays: dto.offerValidDays,
+        applicationFee: dto.applicationFee === undefined ? undefined : dto.applicationFee || null,
+        offerLetterTemplate: dto.offerLetterTemplate === undefined ? undefined : dto.offerLetterTemplate?.trim() || null,
         formFields: dto.formFields as Prisma.InputJsonValue | undefined,
         documentRequirements: dto.documentRequirements as Prisma.InputJsonValue | undefined,
         applicationDeadline: dto.applicationDeadline

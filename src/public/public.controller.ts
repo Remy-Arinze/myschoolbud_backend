@@ -7,6 +7,8 @@ import { PublicService, PublicSchool, PlatformStats } from './public.service';
 import { ResponseDto } from '../common/dto/response.dto';
 import { SubmitAdmissionApplicationDto } from '../students/dto/admission-application.dto';
 import { StudentAdmissionService } from '../students/student-admission.service';
+import { AdmissionStagesService } from '../students/admission-stages.service';
+import { ApplicationFeeService } from '../students/application-fee.service';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
 
 @ApiTags('public')
@@ -17,6 +19,8 @@ export class PublicController {
     private readonly studentAdmissionService: StudentAdmissionService,
     private readonly schoolSettingsService: SchoolSettingsService,
     private readonly prisma: PrismaService,
+    private readonly admissionStages: AdmissionStagesService,
+    private readonly applicationFee: ApplicationFeeService,
   ) {}
 
   @Get('schools')
@@ -83,6 +87,28 @@ export class PublicController {
   ): Promise<ResponseDto<any>> {
     const data = await this.studentAdmissionService.submitApplication(schoolId, dto);
     return ResponseDto.ok(data, 'Application submitted successfully');
+  }
+
+  @Post('applications/:token/fee')
+  @Throttle({ standard: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Start paying the application fee online' })
+  async startApplicationFee(@Param('token') token: string): Promise<ResponseDto<any>> {
+    return ResponseDto.ok(await this.applicationFee.start(token), 'Payment started');
+  }
+
+  @Post('applications/:token/fee/verify')
+  @Throttle({ standard: { limit: 20, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Back from paying: check the application fee with Paystack' })
+  async verifyApplicationFee(@Param('token') token: string, @Body() body: { reference?: string }): Promise<ResponseDto<any>> {
+    return ResponseDto.ok(await this.applicationFee.verify(token, String(body?.reference ?? '')), 'Checked');
+  }
+
+  @Post('applications/:token/respond')
+  @Throttle({ standard: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'The family accepts or declines an offer of a place' })
+  async respondToOffer(@Param('token') token: string, @Body() body: { accept?: boolean; note?: string }): Promise<ResponseDto<any>> {
+    const data = await this.admissionStages.familyRespond(token, body);
+    return ResponseDto.ok(data, data.status === 'OFFER_ACCEPTED' ? 'Offer accepted' : 'Offer declined');
   }
 
   @Get('applications/:token')

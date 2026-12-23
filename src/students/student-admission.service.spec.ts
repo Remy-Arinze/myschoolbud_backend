@@ -37,7 +37,7 @@ describe('StudentAdmissionService', () => {
     prisma.admissionApplication.findUnique.mockResolvedValue(app);
     jest.spyOn(service, 'addStudent').mockRejectedValue(new BadRequestException('JSS 1A is full'));
     await expect(service.approveApplication('s1', 'a1', { classArmId: 'arm1' }, 'admin')).rejects.toThrow('JSS 1A is full');
-    expect(prisma.admissionApplication.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'a1', status: 'PENDING' } }));
+    expect(prisma.admissionApplication.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: 'a1', status: 'PENDING' }) }));
     expect(prisma.admissionApplication.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'PENDING' }) }));
   });
 
@@ -69,7 +69,7 @@ describe('StudentAdmissionService', () => {
     const { service, prisma } = make();
     const res: any = await service.submitApplication('s1', { firstName: 'Ada', lastName: 'Obi', parentEmail: 'mum@x.com' } as any);
     expect(prisma.admissionApplication.create.mock.calls[0][0].data.statusToken).toEqual(expect.any(String));
-    expect(Object.keys(res).sort()).toEqual(['id', 'status', 'statusToken']);
+    expect(Object.keys(res).sort()).toEqual(['feeAmount', 'id', 'status', 'statusToken']);
     await expect(service.submitApplication('s1', { firstName: 'Ada', lastName: 'Obi' } as any)).rejects.toThrow(/parent's email/);
   });
 

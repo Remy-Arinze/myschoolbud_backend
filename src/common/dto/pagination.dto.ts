@@ -62,6 +62,9 @@ export class AccountStatusCountsDto {
 
   @ApiProperty({ description: 'Accounts with status ARCHIVED' })
   archived: number;
+
+  @ApiProperty({ description: 'Students who have left this school (students list only)', required: false })
+  left?: number;
 }
 
 export class PaginatedResponseDto<T> {

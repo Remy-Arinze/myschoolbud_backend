@@ -25,6 +25,8 @@ import { assertReviewRoom } from '../common/review/school-review';
 import { randomBytes } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { lineApplies } from '../bursary/fee-structures.service';
+import { AdmissionStagesService, OPEN_STAGES } from './admission-stages.service';
+import { ApplicationFeeService } from './application-fee.service';
 @Injectable()
 export class StudentAdmissionService {
   constructor(
@@ -36,6 +38,7 @@ export class StudentAdmissionService {
     private readonly notificationService: NotificationService,
     private readonly schoolSettingsService: SchoolSettingsService,
     private readonly emailService: EmailService,
+    private readonly applicationFee?: ApplicationFeeService,
   ) { }
 
   /**
@@ -352,9 +355,13 @@ export class StudentAdmissionService {
       throw new ConflictException('An application for this child is already waiting for review at this school.');
     }
 
+    // The school's application fee at the time they apply (paid afterwards from the status page)
+    const feeAmount = this.applicationFee ? await this.applicationFee.feeForNewApplication(schoolId).catch(() => null) : null;
+
     const application = await this.prisma.admissionApplication.create({
       data: {
         schoolId,
+        feeAmount,
         firstName: dto.firstName,
         middleName: dto.middleName,
         lastName: dto.lastName,
@@ -404,7 +411,7 @@ export class StudentAdmissionService {
     }
 
     // The public caller gets only what it needs: no echo of the child's details
-    return { id: application.id, statusToken: application.statusToken, status: application.status };
+    return { id: application.id, statusToken: application.statusToken, status: application.status, feeAmount };
   }
 
   /** Where emails about an application go: the child's email and the parent's, without repeats. */
@@ -424,17 +431,51 @@ export class StudentAdmissionService {
         createdAt: true,
         reviewedAt: true,
         rejectionReason: true,
+        screeningType: true,
+        screeningAt: true,
+        screeningVenue: true,
+        screeningNote: true,
+        offerClassArmId: true,
+        offeredAt: true,
+        offerExpiresAt: true,
+        offerLetter: true,
+        respondedAt: true,
+        feeAmount: true,
+        feePaidAt: true,
         school: { select: { id: true, name: true, logo: true, email: true, phone: true } },
       },
     });
     if (!a) throw new NotFoundException('We could not find that application. Check the link in your email.');
+    const offerArm = a.offerClassArmId
+      ? await this.prisma.classArm.findUnique({ where: { id: a.offerClassArmId }, select: { name: true, classLevel: { select: { name: true } } } })
+      : null;
+    const offered = a.offeredAt !== null;
+    const final = a.status === AdmissionStatus.ACCEPTED || a.status === AdmissionStatus.DECLINED;
     return {
       applicant: `${a.firstName} ${a.lastName}`,
       classLevel: a.classLevel,
       status: a.status,
       submittedAt: a.createdAt,
-      decidedAt: a.status === AdmissionStatus.PENDING ? null : a.reviewedAt,
+      decidedAt: final ? a.reviewedAt : null,
       reason: a.status === AdmissionStatus.DECLINED ? a.rejectionReason : null,
+      // Shown to the family while it's coming up (the result stays with the school)
+      screening: a.screeningAt
+        ? { type: a.screeningType, at: a.screeningAt, venue: a.screeningVenue, note: a.screeningNote }
+        : null,
+      offer: offered
+        ? {
+            className: offerArm ? `${offerArm.classLevel.name} ${offerArm.name}` : a.classLevel,
+            offeredAt: a.offeredAt,
+            expiresAt: a.offerExpiresAt,
+            letter: a.offerLetter,
+            respondedAt: a.respondedAt,
+            canRespond: a.status === AdmissionStatus.OFFERED && (!a.offerExpiresAt || a.offerExpiresAt.getTime() > Date.now()),
+            expired: a.status === AdmissionStatus.OFFERED && !!a.offerExpiresAt && a.offerExpiresAt.getTime() <= Date.now(),
+          }
+        : null,
+      fee: a.feeAmount
+        ? { amount: a.feeAmount, paidAt: a.feePaidAt, canPay: !a.feePaidAt && !final && a.status !== AdmissionStatus.WITHDRAWN }
+        : null,
       school: a.school,
     };
   }
@@ -504,11 +545,16 @@ export class StudentAdmissionService {
   /**
    * Get applications for a school
    */
-  async getApplications(schoolId: string, status?: AdmissionStatus) {
+  /** status may list several, comma-separated (e.g. the open steps: PENDING,SCREENING,OFFERED,OFFER_ACCEPTED) */
+  async getApplications(schoolId: string, status?: string) {
+    const wanted = (status ?? '')
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter((s): s is AdmissionStatus => (Object.values(AdmissionStatus) as string[]).includes(s));
     return this.prisma.admissionApplication.findMany({
       where: {
         schoolId,
-        ...(status ? { status } : {}),
+        ...(wanted.length ? { status: { in: wanted } } : {}),
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -526,15 +572,21 @@ export class StudentAdmissionService {
       throw new NotFoundException('Application not found');
     }
 
-    // Claim it first, so a double click or a second admin can't admit the same child twice
+    // Claim it first, so a double click or a second admin can't admit the same child twice.
+    // Any open step can go to enrolled: applied, screened, offered (e.g. accepted in person) or accepted.
     const claimed = await this.prisma.admissionApplication.updateMany({
-      where: { id: applicationId, status: AdmissionStatus.PENDING },
-      data: { status: AdmissionStatus.ACCEPTED, reviewedBy: reviewerId, reviewedAt: new Date() },
+      where: { id: applicationId, status: application.status, AND: { status: { in: OPEN_STAGES } } },
+      data: {
+        status: AdmissionStatus.ACCEPTED,
+        reviewedBy: reviewerId,
+        reviewedAt: new Date(),
+        timeline: AdmissionStagesService.add(application.timeline, { stage: 'ENROLLED' }),
+      },
     });
     if (!claimed.count) {
       throw new BadRequestException('This application has already been dealt with.');
     }
-    const armId = approvalDto.classArmId || application.classArmId || undefined;
+    const armId = approvalDto.classArmId || application.offerClassArmId || application.classArmId || undefined;
 
     // Convert application data to AddStudentDto
     const studentData: AddStudentDto = {
@@ -565,7 +617,7 @@ export class StudentAdmissionService {
     } catch (e) {
       await this.prisma.admissionApplication.update({
         where: { id: applicationId },
-        data: { status: AdmissionStatus.PENDING, reviewedBy: null, reviewedAt: null },
+        data: { status: application.status, reviewedBy: null, reviewedAt: null, timeline: application.timeline ?? undefined },
       });
       throw e;
     }
@@ -625,12 +677,13 @@ export class StudentAdmissionService {
     }
 
     const done = await this.prisma.admissionApplication.updateMany({
-      where: { id: applicationId, status: AdmissionStatus.PENDING },
+      where: { id: applicationId, status: { in: OPEN_STAGES } },
       data: {
         status: AdmissionStatus.DECLINED,
         rejectionReason: reason,
         reviewedBy: reviewerId,
         reviewedAt: new Date(),
+        timeline: AdmissionStagesService.add(application.timeline, { stage: 'DECLINED', note: reason }),
       },
     });
     if (!done.count) {

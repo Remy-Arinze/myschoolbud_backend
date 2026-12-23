@@ -32,6 +32,7 @@ import { StaffImportService } from './staff/staff-import.service';
 import { ClassController } from './classes/class.controller';
 import { ClassService } from './classes/class.service';
 import { ClassTeachingService } from './classes/class-teaching.service';
+import { TeacherHubService } from './staff/teacher-hub.service';
 import { ClassHubService } from './classes/class-hub.service';
 import { AttendanceModule } from '../attendance/attendance.module';
 import { ClassResourceController } from './classes/class-resource.controller';
@@ -112,6 +113,7 @@ import { SchoolLifecycleModule } from './lifecycle/school-lifecycle.module';
     ClassService,
     ClassTeachingService,
     ClassHubService,
+    TeacherHubService,
     ClassResourceService,
     FacultyService,
     // Repositories
