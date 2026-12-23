@@ -50,6 +50,7 @@ import { UserWithContext } from '../../auth/types/user-with-context.type';
 import { Throttle } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { UploadedFile, UseInterceptors } from '@nestjs/common';
+import { singleUpload } from '../../common/uploads/upload-limits';
 
 @ApiTags('curriculum')
 @Controller('schools/:schoolId/curriculum')
@@ -596,7 +597,7 @@ export class CurriculumController {
   @Post('documents/upload')
   @Throttle({ 'heavy-ai': { limit: 5, ttl: 60000 } })
   @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', singleUpload(20)))
   @ApiOperation({ summary: "Upload a school's own curriculum document for Lois to parse" })
   @ApiResponse({ status: 201, description: 'Document uploaded and parsing initiated' })
   async uploadDocument(

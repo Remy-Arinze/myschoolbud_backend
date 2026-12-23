@@ -18,6 +18,7 @@ import {
   MarkWeekDeliveredDto,
 } from './dto/scheme-of-work.dto';
 import { SchoolDataAccessGuard } from '../../common/guards/school-data-access.guard';
+import { singleUpload } from '../../common/uploads/upload-limits';
 
 @ApiTags('Scheme of Work')
 @Controller('schools/:schoolId/scheme-of-work')
@@ -110,7 +111,7 @@ export class SchemeOfWorkController {
 
   @Post('week/:weekId/lesson-note')
   @Roles(UserRole.TEACHER, UserRole.SCHOOL_ADMIN, UserRole.SUPER_ADMIN)
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', singleUpload(20)))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Upload optional lesson note to raise delivery confidence' })
   async uploadLessonNote(

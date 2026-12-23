@@ -30,6 +30,7 @@ import { StudentsService } from './students.service';
 import { TransfersService } from '../transfers/transfers.service';
 import { AuthService } from '../auth/auth.service';
 import { Response } from 'express';
+import { singleUpload } from '../common/uploads/upload-limits';
 
 @ApiTags('students')
 @Controller('students')
@@ -368,7 +369,7 @@ export class StudentMeController {
   }
 
   @Post('me/personal-resources/upload')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', singleUpload(50)))
   @ApiOperation({ summary: 'Upload a personal resource' })
   @ApiConsumes('multipart/form-data')
   @ApiResponse({

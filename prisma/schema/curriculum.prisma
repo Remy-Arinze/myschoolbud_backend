@@ -64,6 +64,7 @@ model Subject {
   planEntries        SubjectPlanEntry[]
   studentChoices     StudentSubjectChoice[]
   optionBlockOptions OptionBlockOption[]
+  classResources     ClassResource[]
 
   @@unique([schoolId, code, schoolType])
   @@index([schoolId])

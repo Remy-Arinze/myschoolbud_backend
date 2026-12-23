@@ -11,6 +11,7 @@ import { ResponseDto } from '../common/dto/response.dto';
 import { AgoraCurriculumService } from './agora-curriculum.service';
 import { CreateAgoraCurriculumSourceDto, UploadMultipleCurriculumSourcesDto, ConsolidateCurriculumDto, PublishCurriculumDto, CreateAgoraSubjectDto, UpdateAgoraSubjectDto } from './dto/agora-curriculum.dto';
 import { Throttle } from '@nestjs/throttler';
+import { singleUpload } from '../common/uploads/upload-limits';
 
 /**
  * heavy-ai tier: Protects resource-intensive document parsing and consolidation endpoints.
@@ -92,7 +93,7 @@ export class AgoraCurriculumController {
   @Post('sources/upload')
   @Throttle({ 'heavy-ai': { limit: 5, ttl: 60000 } })
   @ApiOperation({ summary: 'Upload an Agora Curriculum Source document' })
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', singleUpload(20)))
   async uploadSource(
     @UploadedFile() file: Express.Multer.File,
     @Body() dto: CreateAgoraCurriculumSourceDto,

@@ -165,6 +165,7 @@ model ClassLevel {
 
   subjectPlan  SubjectPlanEntry[]
   optionBlocks OptionBlock[]
+  resources    ClassResource[]
 
   @@unique([schoolId, code])
   @@index([schoolId])

@@ -10,6 +10,7 @@ import sharp from 'sharp';
 import { Readable } from 'stream';
 import { v4 as uuidv4 } from 'uuid';
 import { IStorageService } from '../storage.interface';
+import { isRealImage, signatureMatches } from '../file-signature';
 
 // ─── allowed raw file types ─────────────────────────────────────────────────
 const ALLOWED_RAW_EXTENSIONS = [
@@ -186,6 +187,11 @@ export class S3StorageService implements IStorageService {
     if (!file?.buffer) {
       throw new Error('File buffer is not available. Ensure FileInterceptor uses memoryStorage.');
     }
+    // Check the bytes, not the name: a page or script renamed to .jpg is refused here (file-type is ESM-only)
+    const { fileTypeFromBuffer } = await (eval('import("file-type")') as Promise<any>);
+    if (!isRealImage(await fileTypeFromBuffer(file.buffer))) {
+      throw new BadRequestException('That file is not a real photo. Upload a JPG, PNG, GIF or WEBP image.');
+    }
 
     // Process image: resize + convert to webp
     const processedBuffer = await this.processImage(file.buffer);
@@ -235,7 +241,7 @@ export class S3StorageService implements IStorageService {
     // Magic-number check
     const { fileTypeFromBuffer } = await (eval('import("file-type")') as Promise<any>);
     const detected = await fileTypeFromBuffer(file.buffer);
-    if (!detected || !ALLOWED_RAW_MIMETYPES.includes(detected.mime.toLowerCase())) {
+    if (!signatureMatches(ext, file.buffer, detected, ALLOWED_RAW_MIMETYPES)) {
       throw new BadRequestException(
         `File signature mismatch. The content does not match .${ext?.toUpperCase()}. Possible malicious upload.`,
       );

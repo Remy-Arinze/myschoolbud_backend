@@ -21,6 +21,21 @@ export interface EmailBrand {
 
 const BRAND_CACHE_MS = 5 * 60_000;
 
+/**
+ * Escape text a person typed (a name, a school name, a note) before it goes into email HTML, so
+ * "<a href=…>Pay here</a>" in a name shows as text instead of becoming a link in an email from Schoolbud.
+ * Use only on HTML; subjects and plain-text bodies take the raw text.
+ */
+export function htmlEsc(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
@@ -320,12 +335,12 @@ export class EmailService {
    */
   private getEmailHeaderHtml(title: string = 'Schoolbud', brand: EmailBrand = this.schoolbudBrand()): string {
     const logoUrl = brand.logoUrl;
-    const alt = brand.name.replace(/"/g, '&quot;');
+    const alt = htmlEsc(brand.name);
     return `<div style="background-color: #f9fafb; padding: 16px 20px; text-align: center; border-radius: 8px 8px 0 0; border-bottom: 2px solid #e5e7eb;">
 <table cellpadding="0" cellspacing="0" border="0" style="margin: 0 auto;">
 <tr>
-<td style="vertical-align: middle; padding-right: 12px;"><img src="${logoUrl}" alt="${alt}" width="36" height="36" style="display: block; width: 36px; height: 36px; object-fit: contain; border: 0; outline: none; text-decoration: none;" /></td>
-<td style="vertical-align: middle;"><h1 style="color: #1f2937; margin: 0; font-size: 24px;">${title}</h1></td>
+<td style="vertical-align: middle; padding-right: 12px;"><img src="${htmlEsc(logoUrl)}" alt="${alt}" width="36" height="36" style="display: block; width: 36px; height: 36px; object-fit: contain; border: 0; outline: none; text-decoration: none;" /></td>
+<td style="vertical-align: middle;"><h1 style="color: #1f2937; margin: 0; font-size: 24px;">${htmlEsc(title)}</h1></td>
 </tr>
 </table>
 </div>`;
@@ -368,9 +383,9 @@ export class EmailService {
         // Single school - show simple format
         schoolsSection = `
           <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
-            <p style="margin: 0; color: #1e40af; font-weight: bold;">School: <strong>${schools[0].name}</strong></p>
-            <p style="margin: 10px 0 0 0; color: #1e40af; font-weight: bold;">Your Public ID: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${schools[0].publicId}</code></p>
-            <p style="margin: 10px 0 0 0; color: #1e40af; font-weight: bold;">Login Email: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${email}</code></p>
+            <p style="margin: 0; color: #1e40af; font-weight: bold;">School: <strong>${htmlEsc(schools[0].name)}</strong></p>
+            <p style="margin: 10px 0 0 0; color: #1e40af; font-weight: bold;">Your Public ID: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${htmlEsc(schools[0].publicId)}</code></p>
+            <p style="margin: 10px 0 0 0; color: #1e40af; font-weight: bold;">Login Email: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${htmlEsc(email)}</code></p>
             <p style="margin: 10px 0 0 0; color: #1e40af; font-size: 14px;">You can log in using either your email address or this Public ID, along with your password.</p>
           </div>
         `;
@@ -380,8 +395,8 @@ export class EmailService {
           .map(
             (school) => `
           <div style="background-color: white; padding: 12px; margin: 8px 0; border-radius: 4px; border: 1px solid #dbeafe;">
-            <p style="margin: 0; color: #1e40af; font-weight: bold;">${school.name} (${school.role})</p>
-            <p style="margin: 5px 0 0 0; color: #1e40af; font-size: 14px;">Public ID: <code style="background-color: #f3f4f6; padding: 2px 6px; border-radius: 3px; font-size: 14px;">${school.publicId}</code></p>
+            <p style="margin: 0; color: #1e40af; font-weight: bold;">${htmlEsc(school.name)} (${htmlEsc(school.role)})</p>
+            <p style="margin: 5px 0 0 0; color: #1e40af; font-size: 14px;">Public ID: <code style="background-color: #f3f4f6; padding: 2px 6px; border-radius: 3px; font-size: 14px;">${htmlEsc(school.publicId)}</code></p>
           </div>
         `
           )
@@ -391,7 +406,7 @@ export class EmailService {
           <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
             <p style="margin: 0; color: #1e40af; font-weight: bold; font-size: 16px;">Your Schools & Public IDs:</p>
             <p style="margin: 10px 0; color: #1e40af; font-size: 14px;">You have accounts at multiple schools. After resetting your password, you can log in using:</p>
-            <p style="margin: 10px 0; color: #1e40af; font-weight: bold;">Login Email: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 14px;">${email}</code></p>
+            <p style="margin: 10px 0; color: #1e40af; font-weight: bold;">Login Email: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 14px;">${htmlEsc(email)}</code></p>
             <div style="margin-top: 15px;">
               ${schoolsList}
             </div>
@@ -405,8 +420,8 @@ export class EmailService {
       // Legacy format for backward compatibility (new admin/teacher/student account)
       schoolsSection = `
         <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
-          <p style="margin: 0; color: #1e40af; font-weight: bold;">Your Public ID: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${publicId}</code></p>
-          <p style="margin: 10px 0 0 0; color: #1e40af; font-weight: bold;">Login Email: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${email}</code></p>
+          <p style="margin: 0; color: #1e40af; font-weight: bold;">Your Public ID: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${htmlEsc(publicId)}</code></p>
+          <p style="margin: 10px 0 0 0; color: #1e40af; font-weight: bold;">Login Email: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${htmlEsc(email)}</code></p>
           <p style="margin: 10px 0 0 0; color: #1e40af; font-size: 14px;">You can log in using either your email address or this Public ID, along with your password.</p>
         </div>
       `;
@@ -417,7 +432,7 @@ export class EmailService {
     if (studentUid && role === 'Student') {
       studentUidSection = `
         <div style="background-color: #f0fdf4; border-left: 4px solid #22c55e; padding: 15px; margin: 20px 0; border-radius: 4px;">
-          <p style="margin: 0; color: #166534; font-weight: bold;">Your Student ID (for your records): <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${studentUid}</code></p>
+          <p style="margin: 0; color: #166534; font-weight: bold;">Your Student ID (for your records): <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${htmlEsc(studentUid)}</code></p>
         </div>
       `;
     }
@@ -446,13 +461,13 @@ export class EmailService {
             ${isPasswordReset
           ? `
             <h2 style="color: #1f2937; margin-top: 0;">Password Reset Request</h2>
-            <p>Hi ${name},</p>
-            <p>We received a request to reset your password for your <strong>${role}</strong> account on Schoolbud.</p>
+            <p>Hi ${htmlEsc(name)},</p>
+            <p>We received a request to reset your password for your <strong>${htmlEsc(role)}</strong> account on Schoolbud.</p>
             <p>If you didn't make this request, you can safely ignore this email. Your password will remain unchanged.</p>
             `
           : `
-            <h2 style="color: #1f2937; margin-top: 0;">Welcome, ${name}!</h2>
-            <p>Your account has been created${schoolName ? ` at <strong>${schoolName}</strong>` : ''} on Schoolbud as a <strong>${role}</strong>.</p>
+            <h2 style="color: #1f2937; margin-top: 0;">Welcome, ${htmlEsc(name)}!</h2>
+            <p>Your account has been created${schoolName ? ` at <strong>${htmlEsc(schoolName)}</strong>` : ''} on Schoolbud as a <strong>${htmlEsc(role)}</strong>.</p>
             <p>To get started, please set your password using the link below.</p>
             `
         }
@@ -550,12 +565,12 @@ export class EmailService {
           ${this.getEmailHeaderHtml()}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Password Successfully Changed</h2>
-            <p>Hi ${name},</p>
-            <p>Your password has been successfully changed${schoolName ? ` for your account at <strong>${schoolName}</strong>` : ''} on <strong>${new Date().toLocaleString()}</strong>.</p>
+            <p>Hi ${htmlEsc(name)},</p>
+            <p>Your password has been successfully changed${schoolName ? ` for your account at <strong>${htmlEsc(schoolName)}</strong>` : ''} on <strong>${new Date().toLocaleString()}</strong>.</p>
             ${publicId
           ? `
             <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
-              <p style="margin: 0; color: #1e40af; font-weight: bold;">Your Public ID: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${publicId}</code></p>
+              <p style="margin: 0; color: #1e40af; font-weight: bold;">Your Public ID: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${htmlEsc(publicId)}</code></p>
               <p style="margin: 10px 0 0 0; color: #1e40af; font-size: 14px;">You can log in using either your email address or this Public ID, along with your password.</p>
             </div>
             `
@@ -641,16 +656,16 @@ export class EmailService {
           ${this.getEmailHeaderHtml()}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Role Change Notification</h2>
-            <p>Hi ${name},</p>
-            ${schoolName ? `<p>Your role at <strong>${schoolName}</strong> has been updated.</p>` : '<p>Your role has been updated.</p>'}
+            <p>Hi ${htmlEsc(name)},</p>
+            ${schoolName ? `<p>Your role at <strong>${htmlEsc(schoolName)}</strong> has been updated.</p>` : '<p>Your role has been updated.</p>'}
             <div style="background-color: #fef3c7; border-left: 4px solid #f59e0b; padding: 15px; margin: 20px 0; border-radius: 4px;">
-              <p style="margin: 0; color: #92400e; font-weight: bold;">Previous Role: ${oldRole}</p>
-              <p style="margin: 10px 0 0 0; color: #92400e; font-weight: bold;">New Role: <span style="color: #059669;">${newRole}</span></p>
+              <p style="margin: 0; color: #92400e; font-weight: bold;">Previous Role: ${htmlEsc(oldRole)}</p>
+              <p style="margin: 10px 0 0 0; color: #92400e; font-weight: bold;">New Role: <span style="color: #059669;">${htmlEsc(newRole)}</span></p>
             </div>
             ${publicId
           ? `
             <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
-              <p style="margin: 0; color: #1e40af; font-weight: bold;">Your Public ID: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${publicId}</code></p>
+              <p style="margin: 0; color: #1e40af; font-weight: bold;">Your Public ID: <code style="background-color: white; padding: 4px 8px; border-radius: 4px; font-size: 16px;">${htmlEsc(publicId)}</code></p>
               <p style="margin: 10px 0 0 0; color: #1e40af; font-size: 14px;">You can log in using either your email address or this Public ID, along with your password.</p>
             </div>
             `
@@ -731,18 +746,18 @@ export class EmailService {
           ${this.getEmailHeaderHtml()}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Transfer Access Code Generated</h2>
-            <p>Hi ${studentName},</p>
-            <p>A Transfer Access Code (TAC) has been generated for your transfer from <strong>${schoolName}</strong>.</p>
+            <p>Hi ${htmlEsc(studentName)},</p>
+            <p>A Transfer Access Code (TAC) has been generated for your transfer from <strong>${htmlEsc(schoolName)}</strong>.</p>
             <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; color: #1e40af; font-weight: bold; font-size: 14px;">Transfer Access Code (TAC):</p>
               <p style="margin: 10px 0 0 0; color: #1e40af;">
-                <code style="background-color: white; padding: 8px 12px; border-radius: 4px; font-size: 18px; font-weight: bold; letter-spacing: 1px;">${tac}</code>
+                <code style="background-color: white; padding: 8px 12px; border-radius: 4px; font-size: 18px; font-weight: bold; letter-spacing: 1px;">${htmlEsc(tac)}</code>
               </p>
             </div>
             <div style="background-color: #fef3c7; border-left: 4px solid #f59e0b; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; color: #92400e; font-weight: bold; font-size: 14px;">Student ID:</p>
               <p style="margin: 10px 0 0 0; color: #92400e;">
-                <code style="background-color: white; padding: 8px 12px; border-radius: 4px; font-size: 16px;">${studentId}</code>
+                <code style="background-color: white; padding: 8px 12px; border-radius: 4px; font-size: 16px;">${htmlEsc(studentId)}</code>
               </p>
             </div>
             <p style="color: #1f2937; margin-top: 20px;">
@@ -758,7 +773,7 @@ export class EmailService {
               <strong>Next Steps:</strong> The receiving school will use this TAC along with your Student ID to initiate the transfer process. Once the transfer is completed, you will be enrolled in your new school.
             </p>
             <p style="color: #6b7280; font-size: 14px; margin-top: 20px;">
-              <strong>Note:</strong> If you did not request this transfer, please contact <strong>${schoolName}</strong> immediately.
+              <strong>Note:</strong> If you did not request this transfer, please contact <strong>${htmlEsc(schoolName)}</strong> immediately.
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
@@ -825,8 +840,8 @@ export class EmailService {
           ${this.getEmailHeaderHtml()}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Transfer Access Code Revoked</h2>
-            <p>Hi ${studentName},</p>
-            <p>The Transfer Access Code (TAC) that was previously generated for your transfer from <strong>${schoolName}</strong> has been revoked.</p>
+            <p>Hi ${htmlEsc(studentName)},</p>
+            <p>The Transfer Access Code (TAC) that was previously generated for your transfer from <strong>${htmlEsc(schoolName)}</strong> has been revoked.</p>
             <div style="background-color: #fee2e2; border-left: 4px solid #ef4444; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; color: #991b1b; font-weight: bold;">What this means:</p>
               <ul style="margin: 10px 0 0 20px; color: #991b1b; padding-left: 0;">
@@ -836,10 +851,10 @@ export class EmailService {
               </ul>
             </div>
             <p style="color: #6b7280; font-size: 14px; margin-top: 30px;">
-              <strong>Next Steps:</strong> If you still need to transfer, please contact <strong>${schoolName}</strong> to request a new Transfer Access Code.
+              <strong>Next Steps:</strong> If you still need to transfer, please contact <strong>${htmlEsc(schoolName)}</strong> to request a new Transfer Access Code.
             </p>
             <p style="color: #6b7280; font-size: 14px; margin-top: 20px;">
-              <strong>Note:</strong> If you did not expect this revocation, please contact <strong>${schoolName}</strong> for more information.
+              <strong>Note:</strong> If you did not expect this revocation, please contact <strong>${htmlEsc(schoolName)}</strong> for more information.
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
@@ -904,7 +919,7 @@ export class EmailService {
     const assignmentDescription = schoolType === 'SECONDARY' && isPrimary
       ? 'As a <strong>Form Teacher</strong>, you are responsible for managing student welfare, attendance, and the overall administrative context of your class.'
       : schoolType === 'SECONDARY' && !isPrimary
-      ? `You have been assigned to teach <strong>${subject}</strong>. You can now manage the curriculum, grades, and resources for this subject.`
+      ? `You have been assigned to teach <strong>${htmlEsc(subject)}</strong>. You can now manage the curriculum, grades, and resources for this subject.`
       : 'You can now access your class dashboard to manage students, grades, curriculum, and all class activities.';
 
     const mailOptions = {
@@ -925,16 +940,16 @@ export class EmailService {
           ${this.getEmailHeaderHtml()}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Class Assignment Notification</h2>
-            <p>Hi ${teacherName},</p>
-            <p>You have been assigned to a class at <strong>${schoolName}</strong>.</p>
+            <p>Hi ${htmlEsc(teacherName)},</p>
+            <p>You have been assigned to a class at <strong>${htmlEsc(schoolName)}</strong>.</p>
             <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; color: #1e40af; font-weight: bold; font-size: 14px;">Class Details:</p>
               <p style="margin: 10px 0 0 0; color: #1e40af;">
-                <strong>Class Name:</strong> ${className}<br>
-                ${classLevel ? `<strong>Class Level:</strong> ${classLevel}<br>` : ''}
-                ${subject ? `<strong>Subject:</strong> ${subject}<br>` : ''}
-                <strong>Academic Year:</strong> ${academicYear}<br>
-                <strong>Role:</strong> ${roleTitle}
+                <strong>Class Name:</strong> ${htmlEsc(className)}<br>
+                ${classLevel ? `<strong>Class Level:</strong> ${htmlEsc(classLevel)}<br>` : ''}
+                ${subject ? `<strong>Subject:</strong> ${htmlEsc(subject)}<br>` : ''}
+                <strong>Academic Year:</strong> ${htmlEsc(academicYear)}<br>
+                <strong>Role:</strong> ${htmlEsc(roleTitle)}
               </p>
             </div>
             <p style="color: #6b7280; font-size: 14px; margin-top: 30px;">
@@ -1016,21 +1031,21 @@ export class EmailService {
           ${this.getEmailHeaderHtml()}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Class Assignment Removed</h2>
-            <p>Hi ${teacherName},</p>
-            <p>Your assignment to a class at <strong>${schoolName}</strong> has been removed.</p>
+            <p>Hi ${htmlEsc(teacherName)},</p>
+            <p>Your assignment to a class at <strong>${htmlEsc(schoolName)}</strong> has been removed.</p>
             <div style="background-color: #fee2e2; border-left: 4px solid #ef4444; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; color: #991b1b; font-weight: bold; font-size: 14px;">Removed Assignment:</p>
               <p style="margin: 10px 0 0 0; color: #991b1b;">
-                <strong>Class Name:</strong> ${className}<br>
-                ${classLevel ? `<strong>Class Level:</strong> ${classLevel}<br>` : ''}
-                ${subject ? `<strong>Subject:</strong> ${subject}` : ''}
+                <strong>Class Name:</strong> ${htmlEsc(className)}<br>
+                ${classLevel ? `<strong>Class Level:</strong> ${htmlEsc(classLevel)}<br>` : ''}
+                ${subject ? `<strong>Subject:</strong> ${htmlEsc(subject)}` : ''}
               </p>
             </div>
             <p style="color: #6b7280; font-size: 14px; margin-top: 30px;">
               You will no longer have access to manage this class. If you believe this is an error, please contact your school administrator.
             </p>
             <p style="color: #6b7280; font-size: 14px; margin-top: 20px;">
-              <strong>Note:</strong> If you have any questions about this change, please contact <strong>${schoolName}</strong>.
+              <strong>Note:</strong> If you have any questions about this change, please contact <strong>${htmlEsc(schoolName)}</strong>.
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
@@ -1097,7 +1112,7 @@ export class EmailService {
     const permissionsList = Object.entries(permissionsByResource)
       .map(([resource, perms]) => {
         const types = perms.map((p) => p.type).join(', ');
-        return `<li><strong>${resource}:</strong> ${types}</li>`;
+        return `<li><strong>${htmlEsc(resource)}:</strong> ${htmlEsc(types)}</li>`;
       })
       .join('');
 
@@ -1119,8 +1134,8 @@ export class EmailService {
           ${this.getEmailHeaderHtml()}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Permissions Updated</h2>
-            <p>Hi ${adminName},</p>
-            <p>Your permissions have been updated at <strong>${schoolName}</strong>.</p>
+            <p>Hi ${htmlEsc(adminName)},</p>
+            <p>Your permissions have been updated at <strong>${htmlEsc(schoolName)}</strong>.</p>
             <div style="background-color: #f3e8ff; border-left: 4px solid #8b5cf6; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; color: #6b21a8; font-weight: bold; font-size: 14px;">Your Updated Permissions:</p>
               <ul style="margin: 10px 0 0 20px; color: #6b21a8; padding-left: 0;">
@@ -1348,19 +1363,19 @@ export class EmailService {
         <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
           ${this.getEmailHeaderHtml('🎓 New Session Started!')}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
-            <h2 style="color: #1f2937; margin-top: 0;">Welcome to ${sessionName}</h2>
-            <p>Hi ${recipientName},</p>
-            <p>A new academic session has begun at <strong>${schoolName}</strong>. We're excited to have you as part of this journey!</p>
+            <h2 style="color: #1f2937; margin-top: 0;">Welcome to ${htmlEsc(sessionName)}</h2>
+            <p>Hi ${htmlEsc(recipientName)},</p>
+            <p>A new academic session has begun at <strong>${htmlEsc(schoolName)}</strong>. We're excited to have you as part of this journey!</p>
             <div style="background-color: #d1fae5; border-left: 4px solid #10b981; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; color: #065f46; font-weight: bold; font-size: 16px;">📅 Session Details</p>
               <table style="margin-top: 10px; color: #065f46;">
-                <tr><td style="padding: 5px 15px 5px 0;"><strong>Session:</strong></td><td>${sessionName}</td></tr>
-                <tr><td style="padding: 5px 15px 5px 0;"><strong>Current Term:</strong></td><td>${termName}</td></tr>
+                <tr><td style="padding: 5px 15px 5px 0;"><strong>Session:</strong></td><td>${htmlEsc(sessionName)}</td></tr>
+                <tr><td style="padding: 5px 15px 5px 0;"><strong>Current Term:</strong></td><td>${htmlEsc(termName)}</td></tr>
                 <tr><td style="padding: 5px 15px 5px 0;"><strong>Start Date:</strong></td><td>${startDate.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</td></tr>
                 <tr><td style="padding: 5px 15px 5px 0;"><strong>End Date:</strong></td><td>${endDate.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</td></tr>
               </table>
             </div>
-            <p>As a <strong>${role}</strong>, you can now access your dashboard for the new session.</p>
+            <p>As a <strong>${htmlEsc(role)}</strong>, you can now access your dashboard for the new session.</p>
             <div style="text-align: center; margin: 30px 0;">
               <a href="${loginUrl}" style="background-color: #10b981; color: white; padding: 12px 30px; text-decoration: none; border-radius: 6px; display: inline-block; font-weight: bold;">Go to Dashboard</a>
             </div>
@@ -1432,18 +1447,18 @@ export class EmailService {
           ${this.getEmailHeaderHtml(`📚 ${termName} Has Started!`)}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Welcome Back!</h2>
-            <p>Hi ${recipientName},</p>
-            <p>A new term has begun at <strong>${schoolName}</strong>. Get ready for an exciting period of learning and growth!</p>
+            <p>Hi ${htmlEsc(recipientName)},</p>
+            <p>A new term has begun at <strong>${htmlEsc(schoolName)}</strong>. Get ready for an exciting period of learning and growth!</p>
             <div style="background-color: #dbeafe; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; color: #1e40af; font-weight: bold; font-size: 16px;">📅 Term Details</p>
               <table style="margin-top: 10px; color: #1e40af;">
-                <tr><td style="padding: 5px 15px 5px 0;"><strong>Session:</strong></td><td>${sessionName}</td></tr>
-                <tr><td style="padding: 5px 15px 5px 0;"><strong>Term:</strong></td><td>${termName}</td></tr>
+                <tr><td style="padding: 5px 15px 5px 0;"><strong>Session:</strong></td><td>${htmlEsc(sessionName)}</td></tr>
+                <tr><td style="padding: 5px 15px 5px 0;"><strong>Term:</strong></td><td>${htmlEsc(termName)}</td></tr>
                 <tr><td style="padding: 5px 15px 5px 0;"><strong>Start Date:</strong></td><td>${startDate.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</td></tr>
                 <tr><td style="padding: 5px 15px 5px 0;"><strong>End Date:</strong></td><td>${endDate.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</td></tr>
               </table>
             </div>
-            <p>As a <strong>${role}</strong>, you can now access your dashboard for the new term.</p>
+            <p>As a <strong>${htmlEsc(role)}</strong>, you can now access your dashboard for the new term.</p>
             <div style="text-align: center; margin: 30px 0;">
               <a href="${loginUrl}" style="background-color: #3b82f6; color: white; padding: 12px 30px; text-decoration: none; border-radius: 6px; display: inline-block; font-weight: bold;">Go to Dashboard</a>
             </div>
@@ -1514,14 +1529,14 @@ export class EmailService {
           ${this.getEmailHeaderHtml(brand.isSchool ? brand.name : '🎉 Congratulations!', brand)}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">You've Been Promoted!</h2>
-            <p>Dear ${studentName},</p>
-            <p>We are thrilled to inform you that you have been successfully promoted to the next class level at <strong>${schoolName}</strong>!</p>
+            <p>Dear ${htmlEsc(studentName)},</p>
+            <p>We are thrilled to inform you that you have been successfully promoted to the next class level at <strong>${htmlEsc(schoolName)}</strong>!</p>
             <div style="background-color: #f3e8ff; border-left: 4px solid #8b5cf6; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; color: #6b21a8; font-weight: bold; font-size: 16px;">🏆 Your Promotion Details</p>
               <table style="margin-top: 10px; color: #6b21a8;">
-                <tr><td style="padding: 5px 15px 5px 0;"><strong>Previous Class:</strong></td><td>${previousClass}</td></tr>
-                <tr><td style="padding: 5px 15px 5px 0;"><strong>New Class:</strong></td><td style="font-weight: bold; color: #059669;">${newClass}</td></tr>
-                <tr><td style="padding: 5px 15px 5px 0;"><strong>Session:</strong></td><td>${sessionName}</td></tr>
+                <tr><td style="padding: 5px 15px 5px 0;"><strong>Previous Class:</strong></td><td>${htmlEsc(previousClass)}</td></tr>
+                <tr><td style="padding: 5px 15px 5px 0;"><strong>New Class:</strong></td><td style="font-weight: bold; color: #059669;">${htmlEsc(newClass)}</td></tr>
+                <tr><td style="padding: 5px 15px 5px 0;"><strong>Session:</strong></td><td>${htmlEsc(sessionName)}</td></tr>
               </table>
             </div>
             <div style="background-color: #fef3c7; border-left: 4px solid #f59e0b; padding: 15px; margin: 20px 0; border-radius: 4px;">
@@ -1537,7 +1552,7 @@ export class EmailService {
             </p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
             <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">
-              Sent by ${schoolName}
+              Sent by ${htmlEsc(schoolName)}
             </p>
             ${this.sentThroughSchoolbudHtml()}
           </div>
@@ -1670,7 +1685,7 @@ export class EmailService {
 <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e5e7eb;">
   <div style="padding:16px 24px;border-bottom:1px solid #f1f5f9;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
     <td style="vertical-align:middle;padding-right:10px;"><img src="${esc(brand.logoUrl)}" alt="${esc(brand.name)}" width="${brand.isSchool ? 40 : 28}" height="${brand.isSchool ? 40 : 28}" style="display:block;width:${brand.isSchool ? 40 : 28}px;height:${brand.isSchool ? 40 : 28}px;border:0;border-radius:6px;" /></td>
-    <td style="vertical-align:middle;font-size:13px;font-weight:600;color:#6b7280;letter-spacing:.02em;">${esc(opts.label ?? `${opts.schoolName} · Bursary`)}</td>
+    <td style="vertical-align:middle;font-size:13px;font-weight:600;color:#6b7280;letter-spacing:.02em;">${esc(opts.label ?? `${htmlEsc(opts.schoolName)} · Bursary`)}</td>
   </tr></table></div>
   <div style="padding:28px 24px 8px;">
     <div style="width:40px;height:4px;border-radius:4px;background:${accent};margin-bottom:18px;"></div>
@@ -1681,7 +1696,7 @@ export class EmailService {
     ${opts.cta ? `<div style="margin:8px 0 22px;"><a href="${esc(base + opts.cta.path)}" style="display:inline-block;background:${accent};color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:12px 22px;border-radius:10px;">${esc(opts.cta.label)}</a></div>` : ''}
     ${opts.note ? `<p style="margin:0 0 20px;font-size:13px;line-height:1.6;color:#6b7280;">${para(opts.note)}</p>` : ''}
   </div>
-  <div style="padding:16px 24px;background:#f9fafb;font-size:12px;color:#9ca3af;line-height:1.5;">${esc(opts.footer ?? `Sent by ${opts.schoolName}. Questions about this? Reply to the school's bursary directly.`)}${opts.fromPlatform ? '' : this.sentThroughSchoolbudHtml()}</div>
+  <div style="padding:16px 24px;background:#f9fafb;font-size:12px;color:#9ca3af;line-height:1.5;">${esc(opts.footer ?? `Sent by ${htmlEsc(opts.schoolName)}. Questions about this? Reply to the school's bursary directly.`)}${opts.fromPlatform ? '' : this.sentThroughSchoolbudHtml()}</div>
 </div></body></html>`;
 
     await this.dispatchMail({
@@ -1779,13 +1794,13 @@ export class EmailService {
           ${this.getEmailHeaderHtml()}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Verify School Profile Changes</h2>
-            <p>Hi ${name},</p>
-            <p>A request has been made to update the profile information for <strong>${schoolName}</strong>.</p>
+            <p>Hi ${htmlEsc(name)},</p>
+            <p>A request has been made to update the profile information for <strong>${htmlEsc(schoolName)}</strong>.</p>
             
             <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
               <h3 style="margin-top: 0; color: #1e40af;">Proposed Changes:</h3>
               <ul style="margin: 0; padding-left: 20px; color: #1e40af;">
-                ${changesList.map((change) => `<li>${change}</li>`).join('')}
+                ${changesList.map((change) => `<li>${htmlEsc(change)}</li>`).join('')}
               </ul>
             </div>
 
@@ -1889,7 +1904,7 @@ ${otp.originLine}
           ${this.getEmailHeaderHtml()}
           <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
             <h2 style="color: #1f2937; margin-top: 0;">Login Verification Code</h2>
-            <p>Hi ${name},</p>
+            <p>Hi ${htmlEsc(name)},</p>
             <p>You've requested to log in to your Schoolbud account. Use the verification code below to complete your login:</p>
             <p>${otp.verificationSentence}</p>
             ${otp.codeBlockHtml}
@@ -1958,7 +1973,7 @@ ${otp.originLine}
         ${this.getEmailHeaderHtml()}
         <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
           <h2 style="color: #1f2937; margin-top: 0;">Verify Your Password Change</h2>
-          <p>Hi ${name},</p>
+          <p>Hi ${htmlEsc(name)},</p>
           <p>You requested to change your password. Use the verification code below to complete the change:</p>
           <p>${otp.verificationSentence}</p>
           ${otp.codeBlockHtml}
@@ -2019,7 +2034,7 @@ ${otp.originLine}
         ${this.getEmailHeaderHtml()}
         <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
           <h2 style="color: #1f2937; margin-top: 0;">Reset Your Password</h2>
-          <p>Hi ${name},</p>
+          <p>Hi ${htmlEsc(name)},</p>
           <p>We received a request to reset your password. Enter this 6-digit code on the Schoolbud reset page, then choose a new password:</p>
           <p>${otp.verificationSentence}</p>
           ${otp.codeBlockHtml}
@@ -2077,8 +2092,8 @@ ${otp.originLine}
         ${this.getEmailHeaderHtml('Registration Received')}
         <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
           <h2 style="color: #1f2937; margin-top: 0;">We've Received Your Registration</h2>
-          <p>Hi ${principalName},</p>
-          <p>Thank you for registering <strong>${schoolName}</strong> on Schoolbud.</p>
+          <p>Hi ${htmlEsc(principalName)},</p>
+          <p>Thank you for registering <strong>${htmlEsc(schoolName)}</strong> on Schoolbud.</p>
           <p>You can start setting up your school today. We've sent a separate email with a link to set your password. While our team reviews your registration, your dashboard is open for setting up: classes, subjects, staff, students, timetables and results.</p>
           <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 15px; margin: 20px 0; border-radius: 4px;">
             <p style="margin: 0; color: #1e40af;"><strong>Open once you're verified</strong></p>
@@ -2111,11 +2126,11 @@ ${otp.originLine}
     const html = `
       <!DOCTYPE html>
       <html>
-      <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${heading}</title></head>
+      <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${htmlEsc(heading)}</title></head>
       <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
         ${this.getEmailHeaderHtml(brand.isSchool ? brand.name : 'Admissions', brand)}
         <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
-          <h2 style="color: #1f2937; margin-top: 0;">${heading}</h2>
+          <h2 style="color: #1f2937; margin-top: 0;">${htmlEsc(heading)}</h2>
           ${bodyHtml}
           ${
             statusUrl
@@ -2345,20 +2360,20 @@ ${otp.originLine}
         ${this.getEmailHeaderHtml('New Registration')}
         <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
           <h2 style="color: #1f2937; margin-top: 0;">New School Registration</h2>
-          <p>Hi ${adminName},</p>
+          <p>Hi ${htmlEsc(adminName)},</p>
           <p>A new school has registered on the platform and is pending verification.</p>
           <table style="width: 100%; border-collapse: collapse; margin: 20px 0; border: 1px solid #e5e7eb;">
             <tr style="border-bottom: 1px solid #e5e7eb;">
               <td style="padding: 10px; font-weight: bold; background-color: #f3f4f6; width: 30%;">School Name:</td>
-              <td style="padding: 10px; background-color: #fff;">${schoolName}</td>
+              <td style="padding: 10px; background-color: #fff;">${htmlEsc(schoolName)}</td>
             </tr>
             <tr style="border-bottom: 1px solid #e5e7eb;">
               <td style="padding: 10px; font-weight: bold; background-color: #f3f4f6;">Principal:</td>
-              <td style="padding: 10px; background-color: #fff;">${principalName}</td>
+              <td style="padding: 10px; background-color: #fff;">${htmlEsc(principalName)}</td>
             </tr>
             <tr>
               <td style="padding: 10px; font-weight: bold; background-color: #f3f4f6;">Email:</td>
-              <td style="padding: 10px; background-color: #fff;">${principalEmail}</td>
+              <td style="padding: 10px; background-color: #fff;">${htmlEsc(principalEmail)}</td>
             </tr>
           </table>
           <div style="text-align: center; margin: 30px 0;">
@@ -2401,27 +2416,27 @@ ${otp.originLine}
       scheduled: {
         subject: `${schoolName} is scheduled to close`,
         title: 'School close scheduled',
-        body: `A close has been scheduled for <strong>${schoolName}</strong>. The school stays fully available until ${deactivatesAt ? deactivatesAt.toUTCString() : 'the scheduled date'} (7 days). You can cancel the close from settings before then.`,
+        body: `A close has been scheduled for <strong>${htmlEsc(schoolName)}</strong>. The school stays fully available until ${deactivatesAt ? deactivatesAt.toUTCString() : 'the scheduled date'} (7 days). You can cancel the close from settings before then.`,
       },
       cancelled: {
         subject: `${schoolName} close was cancelled`,
         title: 'School close cancelled',
-        body: `The scheduled close for <strong>${schoolName}</strong> was cancelled. The school remains active.`,
+        body: `The scheduled close for <strong>${htmlEsc(schoolName)}</strong> was cancelled. The school remains active.`,
       },
       deactivated: {
         subject: `${schoolName} has been deactivated`,
         title: 'School deactivated',
-        body: `<strong>${schoolName}</strong> is now deactivated. Student records are kept. Teachers have read-only access. Students can transfer to another school with a transfer code. An authorised admin can reactivate from sign-in.`,
+        body: `<strong>${htmlEsc(schoolName)}</strong> is now deactivated. Student records are kept. Teachers have read-only access. Students can transfer to another school with a transfer code. An authorised admin can reactivate from sign-in.`,
       },
       reactivated: {
         subject: `${schoolName} has been reactivated`,
         title: 'School reactivated',
-        body: `<strong>${schoolName}</strong> is active again. Students who already transferred stay at their new school.`,
+        body: `<strong>${htmlEsc(schoolName)}</strong> is active again. Students who already transferred stay at their new school.`,
       },
     }[kind];
 
     const reasonHtml = reason
-      ? `<p><strong>Reason:</strong> ${reason.replace(/</g, '&lt;')}</p>`
+      ? `<p><strong>Reason:</strong> ${htmlEsc(reason)}</p>`
       : '';
 
     await this.dispatchMail({

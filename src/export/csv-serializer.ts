@@ -13,6 +13,17 @@ export interface CsvRow {
  * Prepends the three BOM bytes 0xEF 0xBB 0xBF so Excel opens the file with
  * the correct UTF-8 encoding without manual encoding selection.
  */
+/**
+ * Text typed into Schoolbud (a name, a note) that starts with = + - @ would run as a formula when the export is
+ * opened in Excel or Sheets. Such cells get a leading apostrophe so they show as text. Phone numbers and plain
+ * signed numbers (+2348012345678, -5) are left as they are.
+ */
+export function csvSafe(value: CsvRow[string]): CsvRow[string] {
+  if (typeof value !== 'string' || !/^[=+\-@\t\r]/.test(value)) return value;
+  if (/^[+-]?[\d\s().-]+$/.test(value)) return value;
+  return `'${value}`;
+}
+
 @Injectable()
 export class CsvSerializer {
   /**
@@ -35,7 +46,9 @@ export class CsvSerializer {
 
     // Add each data row using the column key mapping.
     for (const row of rows) {
-      sheet.addRow(row);
+      const safe: CsvRow = {};
+      for (const key of Object.keys(row)) safe[key] = csvSafe(row[key]);
+      sheet.addRow(safe);
     }
 
     // writeBuffer() returns the raw CSV bytes as a Buffer.

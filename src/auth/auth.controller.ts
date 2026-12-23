@@ -33,6 +33,7 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { ResponseDto } from '../common/dto/response.dto';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
+import { singleUpload } from '../common/uploads/upload-limits';
 
 // Cookie configuration constants
 const REFRESH_TOKEN_COOKIE_NAME = 'refresh_token';
@@ -468,9 +469,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('SUPER_ADMIN')
   @UseInterceptors(
-    FileInterceptor('image', {
-      storage: memoryStorage(),
-    })
+    FileInterceptor('image', singleUpload(5))
   )
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()

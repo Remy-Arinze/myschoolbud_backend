@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { v2 as cloudinary } from 'cloudinary';
 import { Readable } from 'stream';
 import { IStorageService } from '../storage.interface';
+import { isRealImage, signatureMatches } from '../file-signature';
 
 // Allowed file types for raw uploads (documents, spreadsheets, presentations)
 const ALLOWED_RAW_EXTENSIONS = [
@@ -63,6 +64,11 @@ export class CloudinaryStorageService implements IStorageService {
     if (!file?.buffer) {
       throw new Error('File buffer is not available. Ensure FileInterceptor uses memoryStorage.');
     }
+    // Check the bytes, not the name: a page or script renamed to .jpg is refused here (file-type is ESM-only)
+    const { fileTypeFromBuffer } = await (eval('import("file-type")') as Promise<any>);
+    if (!isRealImage(await fileTypeFromBuffer(file.buffer))) {
+      throw new BadRequestException('That file is not a real photo. Upload a JPG, PNG, GIF or WEBP image.');
+    }
     this.assertConfigured();
 
     return new Promise((resolve, reject) => {
@@ -121,7 +127,7 @@ export class CloudinaryStorageService implements IStorageService {
     // Magic-number check (file-type is ESM-only, dynamic import required)
     const { fileTypeFromBuffer } = await (eval('import("file-type")') as Promise<any>);
     const detected = await fileTypeFromBuffer(file.buffer);
-    if (!detected || !ALLOWED_RAW_MIMETYPES.includes(detected.mime.toLowerCase())) {
+    if (!signatureMatches(ext, file.buffer, detected, ALLOWED_RAW_MIMETYPES)) {
       throw new BadRequestException(
         `File signature mismatch. The content does not match .${ext?.toUpperCase()}. Possible malicious upload.`,
       );

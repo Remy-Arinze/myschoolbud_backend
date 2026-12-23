@@ -41,26 +41,48 @@ model Fee {
   @@index([feeScheduleId])
 }
 
+/// Something a teacher shares with a class: a file, a link, or a video (played inside Schoolbud).
+/// Shared with one arm (classArmId), a whole level (classLevelId: every arm of JSS 1, this year and next),
+/// or a tertiary class (classId).
 model ClassResource {
-  id          String   @id @default(cuid())
-  name        String // Original filename
-  fileName    String // Stored filename
-  filePath    String // Path to file in storage
-  fileSize    Int // File size in bytes
-  mimeType    String // e.g., "application/pdf", "image/jpeg"
-  fileType    String // "PDF", "DOCX", "IMAGE", etc.
-  description String?
-  classId     String? // For TERTIARY or schools without ClassArms
-  classArmId  String? // For PRIMARY/SECONDARY schools using ClassArms (optional - can be shared per ClassLevel)
-  uploadedBy  String // User ID who uploaded
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id           String   @id @default(cuid())
+  schoolId     String?
+  /// FILE | LINK | VIDEO
+  kind         String   @default("FILE")
+  name         String // File name, or the title of a link or video
+  fileName     String? // Stored filename (files only)
+  filePath     String? // Storage URL (files only); never sent to students
+  fileSize     Int? // Bytes (files only)
+  mimeType     String? // e.g. "application/pdf" (files only)
+  fileType     String // "PDF", "DOCX", "IMAGE", "LINK", "VIDEO", ...
+  /// The web address of a link or video
+  url          String?
+  /// YouTube video id, played in the privacy-enhanced embedded player
+  videoId      String?
+  /// Play only this part of the video
+  startSeconds Int?
+  endSeconds   Int?
+  description  String?
+  subjectId    String?
+  /// Topic or week, e.g. "Photosynthesis" or "Week 3"
+  topic        String?
+  classId      String? // For TERTIARY or schools without ClassArms
+  classArmId   String? // One arm (e.g. JSS 1 A)
+  classLevelId String? // Every arm of a level, kept from year to year
+  uploadedBy   String // User ID who added it
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  class    Class?    @relation(fields: [classId], references: [id], onDelete: Cascade)
-  classArm ClassArm? @relation("ClassArmResources", fields: [classArmId], references: [id], onDelete: Cascade)
+  class      Class?      @relation(fields: [classId], references: [id], onDelete: Cascade)
+  classArm   ClassArm?   @relation("ClassArmResources", fields: [classArmId], references: [id], onDelete: Cascade)
+  classLevel ClassLevel? @relation(fields: [classLevelId], references: [id], onDelete: Cascade)
+  subject    Subject?    @relation(fields: [subjectId], references: [id], onDelete: SetNull)
 
   @@index([classId])
   @@index([classArmId])
+  @@index([classLevelId])
+  @@index([subjectId])
+  @@index([schoolId])
   @@index([uploadedBy])
   @@index([fileType])
 }
