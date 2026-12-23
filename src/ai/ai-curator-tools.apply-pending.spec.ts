@@ -34,6 +34,7 @@ describe('AiCuratorToolsService.applyPendingPlans', () => {
     userId: 'user-1',
     userRole: 'SCHOOL_ADMIN',
     conversationId: 'conv-1',
+    userMessage: 'apply all',
   };
 
   beforeEach(() => {
@@ -161,5 +162,10 @@ describe('AiCuratorToolsService.proposeTimetable term resolution', () => {
     expect(curator.resolveTermId).toHaveBeenCalledWith('school-1');
     expect(result.data.classLabel).toBe('JSS 1 B');
     expect(JSON.stringify(result.data)).not.toMatch(/Term not found/i);
+  });
+
+  it('does not save when the person did not ask (e.g. text in a record told the model to)', async () => {
+    const result = await service.applyPendingPlans({ scope: 'ALL_PENDING' }, { ...context, userMessage: 'what is on the SS 1 timetable?' });
+    expect((result.data as { error?: string }).error).toMatch(/Not saved/);
   });
 });

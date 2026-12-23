@@ -19,31 +19,18 @@ import {
   type LoisWorker,
 } from './lois-workers';
 
-const STUDENT_BLOCKED_TOOLS = [
-  'get_school_stats',
-  'get_academic_risk_summary',
-  'list_students',
-  'list_classes',
-  'get_student_overview',
-  'get_class_performance',
-  'get_now_in_class',
-  'list_staff',
-  'who_teaches',
-  'get_teaching_load',
-  'get_attendance_summary',
-  'list_fee_debtors',
-  'list_admissions',
-  'get_calendar',
-  'get_guardians',
-  'list_lois_insights',
-  'draft_parent_message',
-  'generate_assessment',
-  'grade_essay',
-  'inspect_scheduling_context',
-  'inspect_curriculum_options',
-  'propose_timetable',
-  'propose_scheme',
-  'apply_pending_plans',
+/**
+ * Students get only these tools (an allowlist, so a tool added later stays closed to students until
+ * someone decides it is safe for them).
+ */
+const STUDENT_ALLOWED_TOOLS = [
+  'search_semantic',
+  'get_scheme_of_work',
+  'get_timetable',
+  'generate_lesson_plan',
+  'generate_quiz',
+  'generate_flashcards',
+  'generate_summary',
 ];
 
 const TEACHER_BLOCKED_TOOLS = [
@@ -90,7 +77,7 @@ export class AiStaffPermissionCheckerService {
       return;
     }
     if (userRole === 'STUDENT') {
-      if (STUDENT_BLOCKED_TOOLS.includes(toolName)) {
+      if (!STUDENT_ALLOWED_TOOLS.includes(toolName)) {
         throw new ForbiddenException('This assistant action is not available for students.');
       }
       return;

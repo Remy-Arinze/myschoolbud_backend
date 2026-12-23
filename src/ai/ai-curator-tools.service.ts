@@ -18,6 +18,14 @@ import { AiStaffPermissionCheckerService } from './ai-staff-permission-checker.s
 import { LoisPendingPlanService, type PendingPlanApplyKind } from './lois-pending-plan.service';
 import { payloadClassLabel } from './lois-plan-facing';
 
+/** Does the person's own message ask to save the previews ("apply", "save these", "yes, go ahead")? */
+export function asksToApply(message: string | null | undefined): boolean {
+  const m = (message ?? '').toLowerCase();
+  if (!m.trim()) return false;
+  if (/\b(?:don'?t|do not|never|not yet|cancel|wait|hold on|stop)\b/.test(m)) return false;
+  return /\b(?:apply|save|confirm|approve|publish|go ahead|proceed|use (?:it|them|these|this)|do it|yes|yeah|yep|ok(?:ay)?|sure)\b/.test(m);
+}
+
 @Injectable()
 export class AiCuratorToolsService {
   constructor(
@@ -548,6 +556,15 @@ export class AiCuratorToolsService {
     const userId = context?.userId;
     if (!schoolId || !userId) {
       return { data: { error: 'School and user context are required.' }, usage: null };
+    }
+
+    // Saving changes the school's timetable or scheme: only when the person's own latest message asks for it,
+    // never because text in a document, record or tool result told the model to.
+    if (!asksToApply(context?.userMessage)) {
+      return {
+        data: { applied: [], failed: [], error: 'Not saved. Ask the user to confirm (for example "apply" or "save these") before saving previews.' },
+        usage: null,
+      };
     }
 
     const scope = args.scope === 'NAMED' ? 'NAMED' : 'ALL_PENDING';

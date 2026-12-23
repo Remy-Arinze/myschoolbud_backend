@@ -34,6 +34,7 @@ import { toLoisStreamErrorPayload } from './ai-stream-errors';
  * heavy-ai tier: Protects against excessive LLM token usage and high-compute indexing operations.
  */
 import { AiCreditLimitsService } from '../school-settings/ai-credit-limits.service';
+import { cleanClientTurns } from './client-turns';
 @ApiTags('AI Features')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, SchoolDataAccessGuard, RolesGuard, PermissionGuard)
@@ -164,7 +165,7 @@ export class AiController {
 
             finalUsage = await this.aiService.chatStreamSSE(
                 res,
-                body.messages,
+                cleanClientTurns(body.messages),
                 req.user.id,
                 body.conversationId,
                 schoolId,
@@ -273,7 +274,7 @@ export class AiController {
         @Body() body: { messages: any[]; conversationId?: string }
     ) {
         await this.verifyAccessWithBilling(req, schoolId);
-        const { data, usage } = await this.aiService.chat(body.messages, req.user.id, body.conversationId, schoolId);
+        const { data, usage } = await this.aiService.chat(cleanClientTurns(body.messages), req.user.id, body.conversationId, schoolId);
         await this.calculateAndDeductTokensFromUsage(schoolId, req.user.id, usage, 'ai_chat');
         return data;
     }

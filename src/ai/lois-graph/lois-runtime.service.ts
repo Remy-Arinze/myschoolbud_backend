@@ -806,11 +806,15 @@ export class LoisRuntimeService {
               ),
           )
         : history;
+      // The saved conversation is the history; from the browser only the new question is taken
+      const incoming = messages.filter((m) => m.role === 'user').slice(-1);
       return {
         conversationId,
         messages: [
-          ...filteredHistory.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content })),
-          ...messages,
+          ...filteredHistory
+            .filter((m) => m.role === 'user' || m.role === 'assistant')
+            .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content })),
+          ...incoming,
         ],
       };
     } catch (err) {
