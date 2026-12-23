@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ConflictException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { assertRoomForNewTerm } from '../subscriptions/plan-access';
 import { PrismaService } from '../database/prisma.service';
@@ -61,6 +62,8 @@ import {
 import { buildNigerianHolidayEvents } from '../common/utils/nigerian-holidays.util';
 import { EventType } from '@prisma/client';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { CALENDAR_CHANGED_EVENT, type CalendarChanged } from '../common/events/calendar-changed';
 
 const DEFAULT_WORKING_DAYS_FOR_TERM = DEFAULT_WORKING_DAYS as WorkingDay[];
 const SESSION_START_GRACE_DAYS = 7;
@@ -80,6 +83,7 @@ export class SessionService {
     private readonly notificationService: NotificationService,
     private readonly notificationInbox: NotificationInboxService,
     private readonly schoolSettingsService: SchoolSettingsService,
+    @Optional() private readonly events?: EventEmitter2,
   ) { }
 
   /**
@@ -2081,6 +2085,7 @@ export class SessionService {
       include: { terms: { orderBy: { number: 'asc' } } },
     });
 
+    this.events?.emit(CALENDAR_CHANGED_EVENT, { schoolId: school.id, termIds: session.terms.map((t) => t.id) } satisfies CalendarChanged);
     return this.toSessionDto(updated!);
   }
 
@@ -2181,6 +2186,10 @@ export class SessionService {
       } as any,
     });
 
+    // Schemes of work re-date their weeks onto the new term dates
+    if (term.academicSession?.schoolId) {
+      this.events?.emit(CALENDAR_CHANGED_EVENT, { schoolId: term.academicSession.schoolId, termIds: [termId] } satisfies CalendarChanged);
+    }
     return this.toTermDto(updated, term.academicSession?.schoolId);
   }
 

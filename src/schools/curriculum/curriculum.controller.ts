@@ -2,7 +2,6 @@ import {
   Controller,
   Get,
   Post,
-  Patch,
   Put,
   Delete,
   Body,
@@ -21,16 +20,6 @@ import {
 } from '@nestjs/swagger';
 import { CurriculumService } from './curriculum.service';
 import { NerdcCurriculumService } from './nerdc-curriculum.service';
-import {
-  CreateCurriculumDto,
-  GenerateCurriculumDto,
-  BulkGenerateCurriculumDto,
-  UpdateCurriculumDto,
-  RejectCurriculumDto,
-  MarkWeekCompleteDto,
-  MarkWeekInProgressDto,
-  SkipWeekDto,
-} from './dto/create-curriculum.dto';
 import { CreateSchoolCurriculumDocDto } from './dto/school-curriculum-doc.dto';
 import { SetupSchemeOfWorkDto, SetupBulkSchemesDto, ReplaceSchemeWeeksDto } from './dto/scheme-of-work.dto';
 import { CurriculumDto, CurriculumSummaryDto, TimetableSubjectDto } from './dto/curriculum.dto';
@@ -219,38 +208,8 @@ export class CurriculumController {
   }
 
   // ============================================
-  // Curriculum CRUD
+  // Scheme setup (the old teacher-written curriculum routes were retired in Phase 5)
   // ============================================
-
-  @Post()
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Create a new curriculum (manual)' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiResponse({ status: 201, description: 'Curriculum created successfully' })
-  @ApiResponse({ status: 400, description: 'Bad request' })
-  @ApiResponse({ status: 403, description: 'Forbidden - Teacher not assigned to class' })
-  async createCurriculum(
-    @Param('schoolId') schoolId: string,
-    @Body() createDto: CreateCurriculumDto,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<CurriculumDto>> {
-    const data = await this.curriculumService.createCurriculum(schoolId, createDto, user);
-    return ResponseDto.ok(data, 'Curriculum created successfully');
-  }
-
-  @Post('generate')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Generate curriculum from NERDC template' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiResponse({ status: 201, description: 'Curriculum generated successfully' })
-  async generateCurriculum(
-    @Param('schoolId') schoolId: string,
-    @Body() dto: GenerateCurriculumDto,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<CurriculumDto>> {
-    const data = await this.curriculumService.generateFromNerdc(schoolId, dto, user);
-    return ResponseDto.ok(data, 'Curriculum generated successfully');
-  }
 
   @Post('schemes/setup')
   @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
@@ -289,20 +248,6 @@ export class CurriculumController {
   ) {
     const data = await this.curriculumService.diffSchemeLibrary(schoolId, schemeId);
     return ResponseDto.ok(data, 'Library diff');
-  }
-
-  @Post('generate-bulk')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Bulk generate curricula from NERDC templates' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiResponse({ status: 201, description: 'Curricula generated successfully' })
-  async bulkGenerateCurriculum(
-    @Param('schoolId') schoolId: string,
-    @Body() dto: BulkGenerateCurriculumDto,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<{ created: string[]; failed: { subjectId: string; error: string }[] }>> {
-    const data = await this.curriculumService.bulkGenerateFromNerdc(schoolId, dto, user);
-    return ResponseDto.ok(data, 'Bulk curriculum generation completed');
   }
 
   @Get('agora-catalog')
@@ -387,192 +332,6 @@ export class CurriculumController {
       user
     );
     return ResponseDto.ok(data, 'Curriculum retrieved successfully');
-  }
-
-  @Patch(':curriculumId')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Update curriculum' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiParam({ name: 'curriculumId', description: 'Curriculum ID' })
-  @ApiResponse({ status: 200, description: 'Curriculum updated successfully' })
-  @ApiResponse({ status: 403, description: 'Forbidden - Not authorized' })
-  async updateCurriculum(
-    @Param('schoolId') schoolId: string,
-    @Param('curriculumId') curriculumId: string,
-    @Body() updateDto: UpdateCurriculumDto,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<CurriculumDto>> {
-    const data = await this.curriculumService.updateCurriculum(
-      schoolId,
-      curriculumId,
-      updateDto,
-      user
-    );
-    return ResponseDto.ok(data, 'Curriculum updated successfully');
-  }
-
-  @Delete(':curriculumId')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.ADMIN)
-  @ApiOperation({ summary: 'Delete curriculum' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiParam({ name: 'curriculumId', description: 'Curriculum ID' })
-  @ApiResponse({ status: 200, description: 'Curriculum deleted successfully' })
-  @ApiResponse({ status: 403, description: 'Forbidden - Not curriculum owner' })
-  async deleteCurriculum(
-    @Param('schoolId') schoolId: string,
-    @Param('curriculumId') curriculumId: string,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<void>> {
-    await this.curriculumService.deleteCurriculum(schoolId, curriculumId, user);
-    return ResponseDto.ok(undefined, 'Curriculum deleted successfully');
-  }
-
-  // ============================================
-  // Status Management
-  // ============================================
-
-  @Post(':curriculumId/submit')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Submit curriculum for admin approval' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiParam({ name: 'curriculumId', description: 'Curriculum ID' })
-  @ApiResponse({ status: 200, description: 'Curriculum submitted successfully' })
-  async submitForApproval(
-    @Param('schoolId') schoolId: string,
-    @Param('curriculumId') curriculumId: string,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<CurriculumDto>> {
-    const data = await this.curriculumService.submitForApproval(schoolId, curriculumId, user);
-    return ResponseDto.ok(data, 'Curriculum submitted for approval');
-  }
-
-  @Post(':curriculumId/approve')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.ADMIN)
-  @ApiOperation({ summary: 'Approve curriculum (admin only)' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiParam({ name: 'curriculumId', description: 'Curriculum ID' })
-  @ApiResponse({ status: 200, description: 'Curriculum approved successfully' })
-  async approveCurriculum(
-    @Param('schoolId') schoolId: string,
-    @Param('curriculumId') curriculumId: string,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<CurriculumDto>> {
-    const data = await this.curriculumService.approveCurriculum(schoolId, curriculumId, user);
-    return ResponseDto.ok(data, 'Curriculum approved successfully');
-  }
-
-  @Post(':curriculumId/reject')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.ADMIN)
-  @ApiOperation({ summary: 'Reject curriculum (admin only)' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiParam({ name: 'curriculumId', description: 'Curriculum ID' })
-  @ApiResponse({ status: 200, description: 'Curriculum rejected' })
-  async rejectCurriculum(
-    @Param('schoolId') schoolId: string,
-    @Param('curriculumId') curriculumId: string,
-    @Body() dto: RejectCurriculumDto,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<CurriculumDto>> {
-    const data = await this.curriculumService.rejectCurriculum(
-      schoolId,
-      curriculumId,
-      dto.reason,
-      user
-    );
-    return ResponseDto.ok(data, 'Curriculum rejected');
-  }
-
-  @Post(':curriculumId/activate')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Activate curriculum (start teaching)' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiParam({ name: 'curriculumId', description: 'Curriculum ID' })
-  @ApiResponse({ status: 200, description: 'Curriculum activated' })
-  async activateCurriculum(
-    @Param('schoolId') schoolId: string,
-    @Param('curriculumId') curriculumId: string,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<CurriculumDto>> {
-    const data = await this.curriculumService.activateCurriculum(schoolId, curriculumId, user);
-    return ResponseDto.ok(data, 'Curriculum activated');
-  }
-
-  // ============================================
-  // Progress Tracking
-  // ============================================
-
-  @Post(':curriculumId/weeks/:weekNumber/complete')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Mark a week as complete' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiParam({ name: 'curriculumId', description: 'Curriculum ID' })
-  @ApiParam({ name: 'weekNumber', description: 'Week number (1-13)' })
-  @ApiResponse({ status: 200, description: 'Week marked as complete' })
-  async markWeekComplete(
-    @Param('schoolId') schoolId: string,
-    @Param('curriculumId') curriculumId: string,
-    @Param('weekNumber') weekNumber: string,
-    @Body() dto: MarkWeekCompleteDto,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<any>> {
-    const data = await this.curriculumService.markWeekComplete(
-      schoolId,
-      curriculumId,
-      parseInt(weekNumber, 10),
-      dto.notes,
-      dto.classId,
-      user
-    );
-    return ResponseDto.ok(data, 'Week marked as complete');
-  }
-
-  @Post(':curriculumId/weeks/:weekNumber/in-progress')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Mark a week as in progress' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiParam({ name: 'curriculumId', description: 'Curriculum ID' })
-  @ApiParam({ name: 'weekNumber', description: 'Week number (1-13)' })
-  @ApiResponse({ status: 200, description: 'Week marked as in progress' })
-  async markWeekInProgress(
-    @Param('schoolId') schoolId: string,
-    @Param('curriculumId') curriculumId: string,
-    @Param('weekNumber') weekNumber: string,
-    @Body() dto: MarkWeekInProgressDto,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<any>> {
-    const data = await this.curriculumService.markWeekInProgress(
-      schoolId,
-      curriculumId,
-      parseInt(weekNumber, 10),
-      dto.classId,
-      user
-    );
-    return ResponseDto.ok(data, 'Week marked as in progress');
-  }
-
-  @Post(':curriculumId/weeks/:weekNumber/skip')
-  @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Skip a week with reason' })
-  @ApiParam({ name: 'schoolId', description: 'School ID' })
-  @ApiParam({ name: 'curriculumId', description: 'Curriculum ID' })
-  @ApiParam({ name: 'weekNumber', description: 'Week number (1-13)' })
-  @ApiResponse({ status: 200, description: 'Week skipped' })
-  async skipWeek(
-    @Param('schoolId') schoolId: string,
-    @Param('curriculumId') curriculumId: string,
-    @Param('weekNumber') weekNumber: string,
-    @Body() dto: SkipWeekDto,
-    @CurrentUser() user: UserWithContext
-  ): Promise<ResponseDto<any>> {
-    const data = await this.curriculumService.skipWeek(
-      schoolId,
-      curriculumId,
-      parseInt(weekNumber, 10),
-      dto.reason,
-      dto.classId,
-      user
-    );
-    return ResponseDto.ok(data, 'Week skipped');
   }
 
   @Post('schemes/:schemeId/cancel')

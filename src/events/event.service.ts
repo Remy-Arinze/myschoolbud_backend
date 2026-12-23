@@ -1,4 +1,6 @@
-import { Injectable, BadRequestException, NotFoundException, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { CALENDAR_CHANGED_EVENT, type CalendarChanged } from '../common/events/calendar-changed';
 import { PrismaService } from '../database/prisma.service';
 import { SchoolRepository } from '../schools/domain/repositories/school.repository';
 import { CreateEventDto } from './dto/create-event.dto';
@@ -17,7 +19,14 @@ export class EventService {
     private readonly googleCalendarService?: GoogleCalendarService,
     private readonly notificationService?: NotificationService,
     private readonly notificationInbox?: NotificationInboxService,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
+
+  /** Holidays move scheme-of-work weeks: tell the schemes to re-date. */
+  private calendarChanged(schoolId: string, type?: string | null) {
+    if (type && type !== 'HOLIDAY') return;
+    this.events?.emit(CALENDAR_CHANGED_EVENT, { schoolId } satisfies CalendarChanged);
+  }
 
   // Access Prisma models using bracket notation for reserved keywords
   private get eventModel() {
@@ -144,6 +153,7 @@ export class EventService {
       // Calendar creation must not depend on notification delivery.
     }
 
+    this.calendarChanged(school.id, eventDto.type);
     return eventDto;
   }
 
@@ -302,6 +312,8 @@ export class EventService {
       });
     }
 
+    // A holiday moved, or something became or stopped being a holiday
+    this.calendarChanged(school.id, event.type === 'HOLIDAY' ? 'HOLIDAY' : eventDto.type);
     return eventDto;
   }
 
@@ -399,6 +411,7 @@ export class EventService {
       createdEvents.push(this.mapToEventDto(event));
     }
 
+    if (created) this.calendarChanged(school.id);
     return { created, skipped, events: createdEvents };
   }
 
@@ -431,6 +444,7 @@ export class EventService {
     await this.eventModel.delete({
       where: { id: eventId },
     });
+    this.calendarChanged(school.id, event.type);
   }
 
   /**

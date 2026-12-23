@@ -154,6 +154,8 @@ export class SchemeSpineService {
       workingDays,
       nonInstructionalRanges: [
         buildHalfTermRange(term.halfTermStart, term.halfTermEnd),
+        // Some schools record the break as mid-term rather than half-term
+        buildHalfTermRange(term.midtermStart, term.midtermEnd),
         ...holidayRangesFromEvents(events),
       ],
     });

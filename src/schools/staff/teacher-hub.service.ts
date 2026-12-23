@@ -1,9 +1,9 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { AttendanceService } from '../../attendance/attendance.service';
+import { HANDLED_DELIVERY, lagosToday, schemeProgress, type CoverageWeek } from '../scheme-of-work/scheme-coverage';
 
 const DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'] as const;
-const DONE = ['DELIVERED', 'COMBINED'] as const;
 
 /**
  * A teacher's term at a glance, for their profile: their week on the timetable, each class and
@@ -108,30 +108,26 @@ export class TeacherHubService {
         ])
       : [[], []];
 
-    const deliveries = schemes.length
-      ? await this.prisma.schemeOfWorkWeekDelivery.groupBy({
-          by: ['classArmId', 'weekId'],
-          where: { classArmId: { in: armIds }, status: { in: [...DONE] }, week: { schemeOfWorkId: { in: schemes.map((s) => s.id) } } },
-        })
-      : [];
-    const weekScheme = deliveries.length
-      ? new Map(
-          (
-            await this.prisma.schemeOfWorkWeek.findMany({
-              where: { id: { in: [...new Set(deliveries.map((d) => d.weekId))] } },
-              select: { id: true, schemeOfWorkId: true },
-            })
-          ).map((w) => [w.id, w.schemeOfWorkId]),
-        )
-      : new Map<string, string>();
-    const deliveredCount = new Map<string, number>();
-    for (const d of deliveries) {
-      const key = `${d.classArmId}:${weekScheme.get(d.weekId)}`;
-      deliveredCount.set(key, (deliveredCount.get(key) ?? 0) + 1);
-    }
+    // Progress by the scheme's own dated weeks, the same rule as the school-wide coverage screen
+    const [weeks, deliveries] = schemes.length
+      ? await Promise.all([
+          this.prisma.schemeOfWorkWeek.findMany({
+            where: { schemeOfWorkId: { in: schemes.map((s) => s.id) } },
+            select: { id: true, schemeOfWorkId: true, weekNumber: true, calendarStartDate: true, calendarEndDate: true, assessmentType: true, topic: true },
+            orderBy: { weekNumber: 'asc' },
+          }),
+          this.prisma.schemeOfWorkWeekDelivery.findMany({
+            where: { classArmId: { in: armIds }, status: { in: [...HANDLED_DELIVERY] }, week: { schemeOfWorkId: { in: schemes.map((s) => s.id) } } },
+            select: { weekId: true, classArmId: true },
+          }),
+        ])
+      : [[], []];
+    const weeksByScheme = new Map<string, CoverageWeek[]>();
+    for (const w of weeks) (weeksByScheme.get(w.schemeOfWorkId) ?? weeksByScheme.set(w.schemeOfWorkId, []).get(w.schemeOfWorkId)!).push(w);
+    const handledByArm = new Map<string, Set<string>>();
+    for (const d of deliveries) if (d.classArmId) (handledByArm.get(d.classArmId) ?? handledByArm.set(d.classArmId, new Set()).get(d.classArmId)!).add(d.weekId);
+    const today = lagosToday();
 
-    const now = Date.now();
-    const termById = new Map(terms.map((t) => [t.id, t]));
     const classes = taught
       .sort((a, b) => a.className.localeCompare(b.className) || a.subject.localeCompare(b.subject))
       .map((l) => {
@@ -139,15 +135,12 @@ export class TeacherHubService {
         const scheme =
           schemes.find((s) => s.classArmId === l.armId && s.subjectId === l.subjectId && s.termId === l.termId) ??
           schemes.find((s) => !s.classArmId && s.classLevelId === l.levelId && s.subjectId === l.subjectId && s.termId === l.termId);
-        const term = termById.get(l.termId);
-        const weeks = scheme?._count.weeks ?? 0;
-        const weekOfTerm = term && term.startDate.getTime() <= now ? Math.floor((now - term.startDate.getTime()) / (7 * 86_400_000)) + 1 : 0;
+        const progress = scheme ? schemeProgress(weeksByScheme.get(scheme.id) ?? [], handledByArm.get(l.armId) ?? new Set(), today) : null;
         return {
           ...l,
           sheet: sheet ? { status: sheet.status, submittedAt: sheet.submittedAt, returnReason: sheet.returnReason } : null,
-          scheme: scheme
-            ? { weeks, delivered: deliveredCount.get(`${l.armId}:${scheme.id}`) ?? 0, expected: Math.min(weeks, Math.max(0, weekOfTerm - 1)) }
-            : null,
+          // delivered: due weeks marked; expected: teaching weeks now over
+          scheme: progress ? { weeks: progress.weeks, delivered: progress.due - progress.behind, expected: progress.due, behind: progress.behind } : null,
         };
       });
 

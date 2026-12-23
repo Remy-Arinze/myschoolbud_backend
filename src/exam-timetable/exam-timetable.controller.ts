@@ -139,6 +139,7 @@ export class ExamTimetableController {
       {
         canPublishExamAssessment: result.ok,
         blockers: result.ok === false ? result.blockers : [],
+        warnings: result.warnings,
       },
       'Eligibility checked',
     );

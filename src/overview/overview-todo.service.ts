@@ -344,8 +344,8 @@ export class OverviewTodoService {
       tone: 'info',
       section: t.section,
       title: `${plural(drafts, 'scheme of work', 'schemes of work')} waiting for approval`,
-      detail: 'Open a class and its Curriculum tab to review them.',
-      href: '/dashboard/school/courses',
+      detail: 'Review and publish them so teachers can start marking weeks.',
+      href: '/dashboard/school/scheme-of-work',
     }];
   }
 

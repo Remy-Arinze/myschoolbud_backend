@@ -157,7 +157,7 @@ export class SchemeOfWorkService {
   async getPublishedSchemeForClass(
     schoolId: string,
     classId: string,
-    options: { subjectId?: string; termId?: string } = {},
+    options: { subjectId?: string; termId?: string; publishedOnly?: boolean } = {},
   ) {
     const resolved = await this.resolveClassScope(schoolId, classId);
     if (!resolved.classLevelId && !resolved.classId && !resolved.classArmId) {
@@ -178,7 +178,10 @@ export class SchemeOfWorkService {
     }
 
     const schemes = await this.prisma.schemeOfWork.findMany({
-      where: { ...whereBase, status: { not: SchemeOfWorkStatus.ARCHIVED } },
+      where: {
+        ...whereBase,
+        status: options.publishedOnly ? SchemeOfWorkStatus.PUBLISHED : { not: SchemeOfWorkStatus.ARCHIVED },
+      },
       include: {
         weeks: {
           orderBy: { weekNumber: 'asc' },
@@ -318,6 +321,10 @@ export class SchemeOfWorkService {
           });
         }
       }
+      // Done: skipping or combining is this class's answer for the week. (Falling through to the
+      // unmark below, as it used to, put the class straight back to PENDING.)
+      if (!teacher || !classArmId) throw new BadRequestException('Only the class’s teacher can skip or combine a week for a class.');
+      return week;
     }
 
     // Unmarking — clear delivery state, keep lesson file for history unless they clear later
@@ -502,6 +509,12 @@ export class SchemeOfWorkService {
     if (isPastEnd) {
       return teaching.totalTeachingWeeks;
     }
+    // Term not started yet: no week is due, so none can be marked taught
+    const startOfStart = new Date(termStart);
+    startOfStart.setHours(0, 0, 0, 0);
+    if (startOfToday.getTime() < startOfStart.getTime()) {
+      return 0;
+    }
 
     const msPerWeek = 7 * 24 * 60 * 60 * 1000;
     let currentWeek = Math.max(
@@ -526,6 +539,9 @@ export class SchemeOfWorkService {
     currentWeek: number,
     catchUpReason?: SchemeDeliveryCatchUpReason | null,
   ) {
+    if (currentWeek === 0) {
+      throw new BadRequestException('The term has not started yet. Weeks can be marked once they are taught.');
+    }
     if (weekNumber > currentWeek) {
       throw new BadRequestException(
         `Week ${weekNumber} is in the future (school is on week ${currentWeek}). You cannot mark it delivered yet.`,
@@ -576,8 +592,39 @@ export class SchemeOfWorkService {
   }
 
   async markWeekDelivered(schoolId: string, weekId: string, dto: MarkWeekDeliveredDto, teacherUserId: string) {
+    await this.assertTeacherMarksOwnClass(schoolId, weekId, dto.classArmId, teacherUserId);
     // Same rules as class-detail UI path
     return this.updateWeekForSchool(schoolId, weekId, dto, teacherUserId);
+  }
+
+  /**
+   * A teacher may only mark weeks for a class they teach (subject assignment or form teacher, the same
+   * rule as reading it), and only for a class the scheme covers.
+   */
+  private async assertTeacherMarksOwnClass(schoolId: string, weekId: string, classArmId: string | undefined, teacherUserId: string) {
+    const [week, teacher] = await Promise.all([
+      this.prisma.schemeOfWorkWeek.findUnique({
+        where: { id: weekId },
+        select: { schemeOfWork: { select: { schoolId: true, classLevelId: true, classArmId: true } } },
+      }),
+      this.prisma.teacher.findFirst({ where: { userId: teacherUserId, schoolId }, select: { id: true } }),
+    ]);
+    if (!week || week.schemeOfWork.schoolId !== schoolId) throw new NotFoundException('Week not found');
+    if (!teacher) throw new ForbiddenException('Teacher profile not found');
+    const armId = classArmId || week.schemeOfWork.classArmId;
+    if (!armId) throw new BadRequestException('Say which class this week is for.');
+
+    const [arm, assignment] = await Promise.all([
+      this.prisma.classArm.findFirst({
+        where: { id: armId, classLevel: { schoolId } },
+        select: { classLevelId: true, classTeacherId: true },
+      }),
+      this.prisma.classTeacher.findFirst({ where: { teacherId: teacher.id, classArmId: armId }, select: { id: true } }),
+    ]);
+    if (!arm) throw new NotFoundException('Class not found in this school');
+    const covers = week.schemeOfWork.classArmId ? week.schemeOfWork.classArmId === armId : week.schemeOfWork.classLevelId === arm.classLevelId;
+    if (!covers) throw new BadRequestException('This scheme is not for that class.');
+    if (!assignment && arm.classTeacherId !== teacher.id) throw new ForbiddenException('You are not assigned to this class');
   }
 
   // ==========================================

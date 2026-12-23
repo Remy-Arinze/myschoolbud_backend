@@ -163,4 +163,7 @@ export class ExamPublishEligibilityDto {
 
   @ApiProperty({ type: [String] })
   blockers: string[];
+
+  @ApiProperty({ type: [String], description: 'Worth knowing but not blocking, e.g. the scheme of work is not finished' })
+  warnings: string[];
 }

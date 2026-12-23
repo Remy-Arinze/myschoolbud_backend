@@ -9,7 +9,8 @@ import {
   ExamTimetableSlotDto,
   UpdateExamTimetableSlotDto,
 } from './dto/exam-timetable.dto';
-import { SchemeOfWorkStatus } from '@prisma/client';
+import { Prisma, SchemeOfWorkStatus } from '@prisma/client';
+import { HANDLED_DELIVERY } from '../schools/scheme-of-work/scheme-coverage';
 import {
   isExamScheduleActive,
   isTermInExamPeriod,
@@ -240,15 +241,16 @@ export class ExamTimetableService {
     subjectId: string;
     classId?: string;
     classArmId?: string;
-  }): Promise<{ ok: true } | { ok: false; blockers: string[] }> {
+  }): Promise<{ ok: true; warnings: string[] } | { ok: false; blockers: string[]; warnings: string[] }> {
     const blockers: string[] = [];
+    const warnings: string[] = [];
     const term = await this.prisma.term.findUnique({
       where: { id: input.termId },
       include: { academicSession: { select: { schoolId: true } } },
     });
     if (!term || term.academicSession.schoolId !== input.schoolId) {
       blockers.push('Term not found.');
-      return { ok: false, blockers };
+      return { ok: false, blockers, warnings };
     }
     if (!term.examStart || !term.examEnd) {
       blockers.push('School admin has not set exam dates for this term.');
@@ -274,18 +276,23 @@ export class ExamTimetableService {
       classId: input.classId,
       classArmId: input.classArmId,
     });
+    // The scheme is a guide, not a gate: an unfinished scheme is worth knowing, but the exam still happens
     if (!coverage.found) {
-      blockers.push('No scheme of work found for this subject.');
+      warnings.push('There is no published scheme of work for this subject this term.');
     } else if (!coverage.fullyDelivered) {
-      blockers.push(
-        `Scheme of work not fully covered (${coverage.deliveredWeeks}/${coverage.totalWeeks} weeks delivered).`,
+      warnings.push(
+        `The scheme of work is not finished: ${coverage.deliveredWeeks} of ${coverage.totalWeeks} weeks marked as taught.`,
       );
     }
 
-    if (blockers.length > 0) return { ok: false, blockers };
-    return { ok: true };
+    if (blockers.length > 0) return { ok: false, blockers, warnings };
+    return { ok: true, warnings };
   }
 
+  /**
+   * How much of the subject's published scheme this class has been through: same rules as the scheme coverage screen
+   * (per class arm; skipped or combined weeks count as dealt with; catch-up weeks are not counted).
+   */
   async getSchemeCoverageForSubject(input: {
     schoolId: string;
     termId: string;
@@ -298,8 +305,13 @@ export class ExamTimetableService {
     deliveredWeeks: number;
     totalWeeks: number;
   }> {
-    const or: any[] = [];
+    const arm = input.classArmId
+      ? await this.prisma.classArm.findUnique({ where: { id: input.classArmId }, select: { classLevelId: true } })
+      : null;
+    // A scheme is set up for the whole level, or for one arm, or (tertiary) for one class
+    const or: Prisma.SchemeOfWorkWhereInput[] = [];
     if (input.classArmId) or.push({ classArmId: input.classArmId });
+    if (arm?.classLevelId) or.push({ classLevelId: arm.classLevelId, classArmId: null });
     if (input.classId) or.push({ classId: input.classId });
 
     const scheme = await this.prisma.schemeOfWork.findFirst({
@@ -307,18 +319,34 @@ export class ExamTimetableService {
         schoolId: input.schoolId,
         termId: input.termId,
         subjectId: input.subjectId,
-        status: { in: [SchemeOfWorkStatus.PUBLISHED, SchemeOfWorkStatus.APPROVED] },
+        status: SchemeOfWorkStatus.PUBLISHED,
         ...(or.length ? { OR: or } : {}),
       },
-      include: { weeks: true },
-      orderBy: { updatedAt: 'desc' },
+      include: {
+        weeks: {
+          where: { NOT: { assessmentType: 'CATCH_UP' } },
+          select: { id: true, isDelivered: true },
+        },
+      },
+      orderBy: [{ classArmId: { sort: 'asc', nulls: 'last' } }, { updatedAt: 'desc' }],
     });
 
     if (!scheme || scheme.weeks.length === 0) {
       return { found: false, fullyDelivered: false, deliveredWeeks: 0, totalWeeks: 0 };
     }
 
-    const deliveredWeeks = scheme.weeks.filter((w) => w.isDelivered).length;
+    let deliveredWeeks: number;
+    if (input.classArmId) {
+      deliveredWeeks = await this.prisma.schemeOfWorkWeekDelivery.count({
+        where: {
+          weekId: { in: scheme.weeks.map((w) => w.id) },
+          classArmId: input.classArmId,
+          status: { in: [...HANDLED_DELIVERY] },
+        },
+      });
+    } else {
+      deliveredWeeks = scheme.weeks.filter((w) => w.isDelivered).length;
+    }
     const totalWeeks = scheme.weeks.length;
     return {
       found: true,

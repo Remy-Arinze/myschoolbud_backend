@@ -83,10 +83,13 @@ export class SchemeOfWorkController {
     @Param('classId') classId: string,
     @Query('subjectId') subjectId?: string,
     @Query('termId') termId?: string,
+    @CurrentUser() user?: UserWithContext,
   ) {
     const scheme = await this.schemeOfWorkService.getPublishedSchemeForClass(schoolId, classId, {
       subjectId,
       termId,
+      // Teachers and students only see a scheme once the school has published it
+      publishedOnly: user?.role === UserRole.TEACHER || user?.role === UserRole.STUDENT,
     });
     return ResponseDto.ok(scheme, 'Scheme of Work retrieved');
   }
