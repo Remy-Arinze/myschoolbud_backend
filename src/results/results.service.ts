@@ -95,6 +95,31 @@ export class ResultsService {
     return out;
   }
 
+  /**
+   * The subjects a Primary class teacher scores without being assigned them one by one: every
+   * subject in the class's plan that no specialist teacher has for this session.
+   */
+  private async primaryClassSubjects(schoolId: string, teacherId: string, armIds: string[], sessionId: string) {
+    if (!armIds.length) return [];
+    const [arms, plan, specialists] = await Promise.all([
+      this.prisma.classArm.findMany({ where: { id: { in: armIds }, classLevel: { type: 'PRIMARY' } }, select: { id: true, classLevelId: true } }),
+      this.prisma.subjectPlanEntry.findMany({
+        where: { schoolId, classLevel: { type: 'PRIMARY', classArms: { some: { id: { in: armIds } } } } },
+        select: { classLevelId: true, subjectId: true, subject: { select: { name: true } } },
+      }),
+      this.prisma.classTeacher.findMany({
+        where: { classArmId: { in: armIds }, subjectId: { not: null }, teacherId: { not: teacherId }, OR: [{ sessionId: null }, { sessionId }] },
+        select: { classArmId: true, subjectId: true },
+      }),
+    ]);
+    const specialist = new Set(specialists.map((r) => `${r.classArmId}:${r.subjectId}`));
+    return arms.flatMap((arm) =>
+      plan
+        .filter((p) => p.classLevelId === arm.classLevelId && !specialist.has(`${arm.id}:${p.subjectId}`))
+        .map((p) => ({ classArmId: arm.id as string | null, subjectId: p.subjectId as string | null, sessionId: null as string | null, subjectRef: { name: p.subject.name } })),
+    );
+  }
+
   /** The active arms this teacher is form teacher of, recorded either way. */
   private async formArmsOf(teacherId: string) {
     const legacy = { isPrimary: true, subjectId: null };
@@ -544,6 +569,8 @@ export class ResultsService {
     ]);
     if (!term) throw new NotFoundException('Term not found');
     const teaching = allTeaching.filter((t) => t.sessionId === null || t.sessionId === term.academicSessionId);
+    // A Primary class teacher teaches every subject in their class's plan that has no specialist
+    teaching.push(...(await this.primaryClassSubjects(schoolId, a.teacherId, form.map((f) => f.id), term.academicSessionId)));
     const ids = [...new Set([...teaching.map((t) => t.classArmId!), ...form.map((f) => f.id)])];
     if (!ids.length) return { arms: [] };
     const subjectIds = [...new Set(teaching.map((t) => t.subjectId!))];
@@ -552,7 +579,7 @@ export class ResultsService {
     const [arms, enrollRows, sheets, results, plan, marks, choices] = await Promise.all([
       this.prisma.classArm.findMany({
         where: { id: { in: ids } },
-        select: { id: true, name: true, classLevelId: true, track: { select: { subjectIds: true } }, classLevel: { select: { name: true, level: true } } },
+        select: { id: true, name: true, classLevelId: true, track: { select: { subjectIds: true } }, classLevel: { select: { name: true, level: true, type: true } } },
         orderBy: [{ classLevel: { level: 'asc' } }, { name: 'asc' }],
       }),
       this.prisma.enrollment.findMany({
@@ -620,6 +647,7 @@ export class ResultsService {
           armId: arm.id,
           name: `${arm.classLevel.name} ${arm.name}`.trim(),
           isFormClass: form.some((f) => f.id === arm.id),
+          section: arm.classLevel.type,
           released,
           students: here.length,
           subjects,

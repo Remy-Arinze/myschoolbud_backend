@@ -5,13 +5,26 @@ import { CurrentUser } from '../../../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../../../auth/types/user-with-context.type';
 import { ResponseDto } from '../../../common/dto/response.dto';
 import { TeacherCurrentSchoolService } from './teacher-current-school.service';
+import { TeacherHubService } from '../teacher-hub.service';
 
 @ApiTags('teachers')
 @Controller('teachers')
 @UseGuards(JwtAuthGuard)
 @ApiBearerAuth()
 export class TeacherController {
-  constructor(private readonly teacherCurrentSchoolService: TeacherCurrentSchoolService) {}
+  constructor(
+    private readonly teacherCurrentSchoolService: TeacherCurrentSchoolService,
+    private readonly teacherHub: TeacherHubService,
+  ) {}
+
+  @Get('me/home')
+  @ApiOperation({
+    summary: "The signed-in teacher's home: terms, their week, classes and subjects with score sheet and scheme progress, form-class registers",
+  })
+  async getMyHome(@CurrentUser() user: UserWithContext): Promise<ResponseDto<any>> {
+    const { schoolId, teacherId } = await this.teacherCurrentSchoolService.resolveMe(user);
+    return ResponseDto.ok(await this.teacherHub.forTeacher(schoolId, teacherId));
+  }
 
   @Get('me')
   @ApiOperation({ summary: 'Get current teacher profile' })

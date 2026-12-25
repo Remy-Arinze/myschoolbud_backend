@@ -366,6 +366,13 @@ export class AttendanceService {
     };
   }
 
+  /** Is the school open today for this section? Weekends, term dates, half-term and calendar holidays. */
+  async today(schoolId: string, section: string): Promise<{ day: string; schoolDay: boolean; reason?: string }> {
+    const day = lagosToday();
+    const [term, holidays] = await Promise.all([this.termOn(schoolId, section, day), this.holidaysOn(schoolId, section, day, day)]);
+    return { day, ...checkDay(day, term, holidays) };
+  }
+
   /** Registers not taken today, per section: the Overview's to-do reads this. */
   async untakenToday(schoolId: string, section: string): Promise<{ count: number; schoolDay: boolean }> {
     const day = lagosToday();

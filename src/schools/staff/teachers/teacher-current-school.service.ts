@@ -17,6 +17,22 @@ export class TeacherCurrentSchoolService {
   /**
    * Get current teacher profile
    */
+  /** The signed-in teacher's id in their current school (the JWT holds the row id, or the old AG-TCH code). */
+  async resolveMe(user: UserWithContext): Promise<{ schoolId: string; teacherId: string }> {
+    const schoolId = user.currentSchoolId;
+    const profileId = user.currentProfileId;
+    if (!schoolId || !profileId) throw new BadRequestException('Teacher profile not found in current context');
+    // Current sign-ins carry the teacher row id: the token is signed, and forTeacher checks the school.
+    // Only old AG-TCH codes need a lookup.
+    if (!profileId.startsWith('AG-')) return { schoolId, teacherId: profileId };
+    const teacher = await this.prisma.teacher.findFirst({
+      where: { schoolId, userId: user.id, OR: [{ id: profileId }, { teacherId: profileId }] },
+      select: { id: true },
+    });
+    if (!teacher) throw new NotFoundException('Teacher profile not found');
+    return { schoolId, teacherId: teacher.id };
+  }
+
   async getMyProfile(user: UserWithContext) {
     const schoolId = user.currentSchoolId;
     const teacherIdFromJwt = user.currentProfileId; // This is the teacherId field (unique ID), not the database id
