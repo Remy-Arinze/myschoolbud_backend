@@ -1,12 +1,13 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { Prisma, SchemeApprovalMode, SchemeGenerationMode, SchemeOfWorkStatus } from '@prisma/client';
+import { Prisma, PrismaClient, SchemeApprovalMode, SchemeGenerationMode, SchemeOfWorkStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { schemeActiveKey } from '../../common/utils/topic-stable-key.util';
 import { agoraGradeLevelCandidates } from './dto/nerdc-curriculum.dto';
 import { SchemeSpineService } from './scheme-spine.service';
 import { SchoolSettingsService } from '../../school-settings/school-settings.service';
 import { assertStatusChange } from '../scheme-of-work/scheme-status';
+import { isWaitingVersion, swapInVersion } from '../scheme-of-work/scheme-versions';
 import {
   flattenContentWeek,
   flattenPackedWeekTopic,
@@ -56,6 +57,13 @@ export type PrepareRow = {
   weeks?: number;
   /** A class of this level to open (this session's arm) */
   armId?: string;
+  /** NONE: the same subject's library template from the level just below or above, to adapt */
+  nearby?: { agoraCurriculumId: string; levelName: string; topics: number };
+  /** HAS_SCHEME: teachers' suggestions not yet answered */
+  openSuggestions?: number;
+  /** HAS_SCHEME: an edited new version waiting to replace the live one */
+  versionId?: string;
+  versionStatus?: SchemeOfWorkStatus;
 };
 
 export type PreparePreview = {
@@ -63,10 +71,23 @@ export type PreparePreview = {
   /** The section's current and next term, to switch between */
   terms: { id: string; label: string }[];
   approvalMode: SchemeApprovalMode;
+  /** Each subject taught this term and its lead (a Teacher id) */
+  leads: { subjectId: string; subjectName: string; teacherId: string | null }[];
+  /** Teachers who can be named leads */
+  teachers: { id: string; name: string }[];
   lastYearTerm: { id: string; name: string; session: string } | null;
   teachingWeeks: number;
   rows: PrepareRow[];
   counts: Record<PrepareState, number>;
+};
+
+type RunOptions = {
+  termId: string;
+  section?: string;
+  /** Only these rows ("classLevelId:subjectId"); may include a checked library match */
+  only?: string[];
+  /** Rows to fill from the nearby level's template, as drafts to adapt */
+  adapt?: string[];
 };
 
 const LIVE: SchemeOfWorkStatus[] = [
@@ -176,7 +197,7 @@ export class SchemePrepareService {
       }),
       this.prisma.schemeOfWork.findMany({
         where: { schoolId, termId, status: { in: LIVE } },
-        select: { id: true, subjectId: true, classLevelId: true, status: true, _count: { select: { weeks: true } } },
+        select: { id: true, subjectId: true, classLevelId: true, status: true, activeKey: true, replacesSchemeId: true, _count: { select: { weeks: true } } },
       }),
       this.prisma.term.findFirst({
         where: {
@@ -199,10 +220,10 @@ export class SchemePrepareService {
     const subjectIds = [...new Set([...pairs.values()].map((p) => p.subjectId))];
 
     // Round 2: subject names, last year's schemes, the library's subjects
-    const [subjects, lastYear, globals] = await Promise.all([
+    const [subjects, lastYear, globals, teachers, openSuggestions] = await Promise.all([
       this.prisma.subject.findMany({
         where: { id: { in: subjectIds } },
-        select: { id: true, name: true, code: true, agoraSubjectId: true },
+        select: { id: true, name: true, code: true, agoraSubjectId: true, leadTeacherId: true },
       }),
       lastYearTerm
         ? this.prisma.schemeOfWork.findMany({
@@ -212,7 +233,21 @@ export class SchemePrepareService {
           })
         : Promise.resolve([]),
       this.prisma.agoraSubject.findMany({ where: { isActive: true }, select: { id: true, name: true, code: true } }),
+      // Teachers who can be named subject leads in this section
+      this.prisma.teacher.findMany({
+        where: { schoolId, OR: [{ schoolType: section }, { schoolType: null }] },
+        select: { id: true, firstName: true, lastName: true },
+        orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+      }),
+      existing.length
+        ? this.prisma.schemeWeekSuggestion.groupBy({
+            by: ['schemeId'],
+            where: { schoolId, resolvedAt: null, schemeId: { in: existing.map((e) => e.id) } },
+            _count: true,
+          })
+        : Promise.resolve([] as { schemeId: string; _count: number }[]),
     ]);
+    const openBy = new Map(openSuggestions.map((o) => [o.schemeId, o._count]));
     const library = await this.libraryFor(subjects, globals, levels, term.number);
 
     // Last year's level-wide scheme wins over an arm-only one; newest first
@@ -222,8 +257,11 @@ export class SchemePrepareService {
       const k = key(s.classLevelId, s.subjectId);
       if (!lastYearBy.has(k)) lastYearBy.set(k, s.id);
     }
-    const existingBy = new Map(existing.filter((e) => e.classLevelId).map((e) => [key(e.classLevelId!, e.subjectId), e]));
+    // The live scheme per level + subject, and any new version waiting to replace it
+    const existingBy = new Map(existing.filter((e) => e.classLevelId && !isWaitingVersion(e)).map((e) => [key(e.classLevelId!, e.subjectId), e]));
+    const versionOf = new Map(existing.filter((e) => isWaitingVersion(e)).map((e) => [e.replacesSchemeId!, e]));
     const levelById = new Map(levels.map((l) => [l.id, l]));
+    const levelIndex = new Map(levels.map((l, i) => [l.id, i]));
     const subjectById = new Map(subjects.map((s) => [s.id, s]));
     // A class to link to per level: this session's arm if there is one
     const armByLevel = new Map<string, string>();
@@ -241,11 +279,34 @@ export class SchemePrepareService {
       const has = existingBy.get(key(levelId, subjectId));
       const prev = lastYearBy.get(key(levelId, subjectId));
       const lib = library.get(key(levelId, subjectId));
-      if (has) rows.push({ ...base, state: 'HAS_SCHEME', schemeId: has.id, schemeStatus: has.status, weeks: has._count.weeks });
+      if (has) {
+        const v = versionOf.get(has.id);
+        rows.push({
+          ...base,
+          state: 'HAS_SCHEME',
+          schemeId: has.id,
+          schemeStatus: has.status,
+          weeks: has._count.weeks,
+          openSuggestions: (openBy.get(has.id) ?? 0) + (v ? (openBy.get(v.id) ?? 0) : 0),
+          ...(v && { versionId: v.id, versionStatus: v.status }),
+        });
+      }
       else if (prev) rows.push({ ...base, state: 'LAST_YEAR', sourceSchemeId: prev, sourceTerm });
       else if (lib) {
         rows.push({ ...base, state: lib.exact ? 'LIBRARY' : 'PICK_TEMPLATE', agoraCurriculumId: lib.id, topics: lib.topics, templateName: lib.name });
-      } else rows.push({ ...base, state: 'NONE' });
+      } else {
+        // Nothing for this level: the nearest level's template (below first, as it's usually the closer fit)
+        const i = levelIndex.get(levelId) ?? -1;
+        const near = [levels[i - 1], levels[i + 1]]
+          .filter(Boolean)
+          .map((l) => ({ l, t: library.get(key(l.id, subjectId)) }))
+          .find((x) => x.t?.exact);
+        rows.push({
+          ...base,
+          state: 'NONE',
+          ...(near && { nearby: { agoraCurriculumId: near.t!.id, levelName: near.l.name, topics: near.t!.topics } }),
+        });
+      }
     }
     rows.sort(
       (a, b) =>
@@ -268,6 +329,10 @@ export class SchemePrepareService {
       },
       terms,
       approvalMode: policy.schemeApprovalMode,
+      leads: subjects
+        .map((sub) => ({ subjectId: sub.id, subjectName: sub.name, teacherId: sub.leadTeacherId }))
+        .sort((a, b) => a.subjectName.localeCompare(b.subjectName)),
+      teachers: teachers.map((t) => ({ id: t.id, name: `${t.firstName} ${t.lastName}`.trim() })),
       lastYearTerm: lastYearTerm ? { id: lastYearTerm.id, name: lastYearTerm.name, session: lastYearTerm.academicSession.name } : null,
       teachingWeeks: weekRanges?.ranges.length ?? 0,
       rows,
@@ -342,7 +407,7 @@ export class SchemePrepareService {
    * Make every LAST_YEAR and LIBRARY scheme in the preview, or only the rows named in `only`
    * ("levelId:subjectId"), which may include a PICK_TEMPLATE row the admin has checked.
    */
-  async run(schoolId: string, opts: { termId: string; section?: string; only?: string[] }, userId: string) {
+  async run(schoolId: string, opts: RunOptions, userId: string) {
     const previous = this.running.get(schoolId);
     if (previous) await previous.catch(() => undefined);
     const job = this.doRun(schoolId, opts, userId);
@@ -354,14 +419,25 @@ export class SchemePrepareService {
     }
   }
 
-  private async doRun(schoolId: string, opts: { termId: string; section?: string; only?: string[] }, userId: string) {
+  private async doRun(schoolId: string, opts: RunOptions, userId: string) {
     const { preview, weekRanges } = await this.plan(schoolId, opts);
     const termId = preview.term.id;
     const only = opts.only?.length ? new Set(opts.only) : null;
-    const todo = preview.rows
-      .filter((r) => (only ? only.has(key(r.classLevelId, r.subjectId)) && r.state !== 'HAS_SCHEME' && r.state !== 'NONE' : r.state === 'LAST_YEAR' || r.state === 'LIBRARY'))
-      // A checked library match is made like any library copy
-      .map((r) => (r.state === 'PICK_TEMPLATE' ? { ...r, state: 'LIBRARY' as const } : r));
+    const adapt = new Set(opts.adapt ?? []);
+    const todo: (PrepareRow & { adapting?: boolean })[] = preview.rows
+      .filter((r) => {
+        const k = key(r.classLevelId, r.subjectId);
+        if (adapt.has(k)) return r.state === 'NONE' && !!r.nearby;
+        return only ? only.has(k) && r.state !== 'HAS_SCHEME' && r.state !== 'NONE' : r.state === 'LAST_YEAR' || r.state === 'LIBRARY';
+      })
+      .map((r) =>
+        // A checked library match is made like any library copy; a nearby level's template is a draft to adapt
+        r.state === 'PICK_TEMPLATE'
+          ? { ...r, state: 'LIBRARY' as const }
+          : r.state === 'NONE'
+            ? { ...r, state: 'LIBRARY' as const, agoraCurriculumId: r.nearby!.agoraCurriculumId, adapting: true }
+            : r,
+      );
     const runId = `prep_${randomUUID()}`;
     if (!todo.length) return { runId, created: 0, published: 0, drafts: 0 };
     if (!weekRanges) throw new BadRequestException('This term has no teaching weeks yet. Check its dates and holidays under School year.');
@@ -409,17 +485,18 @@ export class SchemePrepareService {
 
     for (const row of todo) {
       const id = randomUUID();
+      const rowStatus = row.adapting ? SchemeOfWorkStatus.DRAFT : status;
       const common = {
         id,
         schoolId,
         classLevelId: row.classLevelId,
         subjectId: row.subjectId,
         termId,
-        status,
+        status: rowStatus,
         activeKey: schemeActiveKey(schoolId, row.subjectId, termId, row.classLevelId),
         prepareRunId: runId,
         generatedAt: now,
-        ...(status === SchemeOfWorkStatus.PUBLISHED && { publishedAt: now, publishedBy: userId }),
+        ...(rowStatus === SchemeOfWorkStatus.PUBLISHED && { publishedAt: now, publishedBy: userId }),
       };
 
       if (row.state === 'LAST_YEAR') {
@@ -516,7 +593,7 @@ export class SchemePrepareService {
       throw e;
     }
 
-    const published = status === SchemeOfWorkStatus.PUBLISHED ? schemes.length : 0;
+    const published = schemes.filter((s) => s.status === SchemeOfWorkStatus.PUBLISHED).length;
     return { runId, created: schemes.length, published, drafts: schemes.length - published };
   }
 
@@ -528,7 +605,7 @@ export class SchemePrepareService {
     const [schemes, policy] = await Promise.all([
       this.prisma.schemeOfWork.findMany({
         where: { schoolId, id: { in: ids } },
-        select: { id: true, status: true, _count: { select: { weeks: true } } },
+        select: { id: true, status: true, activeKey: true, replacesSchemeId: true, _count: { select: { weeks: true } } },
       }),
       this.schoolSettings.getCurriculumPolicy(schoolId),
     ]);
@@ -545,6 +622,15 @@ export class SchemePrepareService {
         skipped.push({ id: s.id, reason: e instanceof Error ? e.message : 'Can’t change it.' });
       }
     }
+    // New versions of live schemes are swapped in one by one (each carries its taught marks across)
+    let swapped = 0;
+    if (status === 'PUBLISHED') {
+      for (const s of schemes.filter((x) => okIds.includes(x.id) && isWaitingVersion(x))) {
+        await swapInVersion(this.prisma as unknown as PrismaClient, s.id, userId);
+        swapped += 1;
+        okIds.splice(okIds.indexOf(s.id), 1);
+      }
+    }
     const now = new Date();
     const res = okIds.length
       ? await this.prisma.schemeOfWork.updateMany({
@@ -553,7 +639,56 @@ export class SchemePrepareService {
           data: status === 'PUBLISHED' ? { status, publishedAt: now, publishedBy: userId } : { status, approvedAt: now, approvedBy: userId },
         })
       : { count: 0 };
-    return { changed: res.count, skipped };
+    return { changed: res.count + swapped, skipped };
+  }
+
+  /**
+   * A blank draft to write by hand: one row per teaching week of the term, waiting for its topics.
+   * Used when there is nothing to copy from.
+   */
+  async blank(schoolId: string, opts: { termId: string; classLevelId: string; subjectId: string }) {
+    const [term, level, subject, { ranges }] = await Promise.all([
+      this.prisma.term.findFirst({ where: { id: opts.termId, academicSession: { schoolId } }, select: { id: true } }),
+      this.prisma.classLevel.findFirst({ where: { id: opts.classLevelId, schoolId }, select: { id: true } }),
+      this.prisma.subject.findFirst({ where: { id: opts.subjectId, schoolId }, select: { id: true } }),
+      this.spine.buildWeekRanges(schoolId, opts.termId),
+    ]);
+    if (!term || !level || !subject) throw new NotFoundException('Term, class or subject not found');
+    try {
+      const scheme = await this.prisma.schemeOfWork.create({
+        data: {
+          schoolId,
+          classLevelId: level.id,
+          subjectId: subject.id,
+          termId: term.id,
+          status: SchemeOfWorkStatus.DRAFT,
+          generationMode: SchemeGenerationMode.SCHOOL_ONLY,
+          activeKey: schemeActiveKey(schoolId, subject.id, term.id, level.id),
+          generatedAt: new Date(),
+          weeks: {
+            create: ranges.map((r) => ({
+              weekNumber: r.weekNumber,
+              order: r.weekNumber,
+              calendarStartDate: r.start,
+              calendarEndDate: r.end,
+              topic: `Week ${r.weekNumber}`,
+              subTopics: [],
+              learningOutcomes: [],
+              studentFriendlyOutcomes: [],
+              suggestedActivities: [],
+              resources: [],
+            })),
+          },
+        },
+        select: { id: true },
+      });
+      return { schemeId: scheme.id, weeks: ranges.length };
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        throw new ConflictException('This subject already has a scheme for that term.');
+      }
+      throw e;
+    }
   }
 
   /** Take back a run: removes its schemes that nobody has marked a week on yet. */

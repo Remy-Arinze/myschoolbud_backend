@@ -12,9 +12,9 @@ import {
 import { asksToApply } from '../apply-intent';
 
 const CURATOR_WRITE_VERB =
-  /\b(generate|generating|create|creating|auto[- ]?fill(?:ing)?|build|building|make|making|draft|drafting|propose|proposing|fill|filling)\b/i;
+  /\b(generate|generating|create|creating|auto[- ]?fill(?:ing)?|build|building|make|making|draft|drafting|propose|proposing|fill|filling|prepare|preparing)\b/i;
 const CURATOR_WRITE_ARTIFACT =
-  /\b(time[ -]?tables?|schemes? of work|curricul(?:um|a))\b/i;
+  /\b(time[ -]?tables?|schemes?(?: of work)?|curricul(?:um|a)|next term)\b/i;
 const CURATOR_APPLY_VERB = /\b(apply|save|confirm)\b/i;
 const CURATOR_APPLY_TARGET =
   /\b(time[ -]?tables?|schemes?(?:\s+of\s+work)?|plans?|previews?|all|them|these|those)\b/i;
@@ -30,7 +30,7 @@ const ADMISSIONS_RE =
 const INSIGHTS_RE =
   /\b(?:what (?:have you|did you) (?:already )?noticed|any insights?\b|lois noticed|filed (?:report|insight|briefing)|insights i should)\b/i;
 const ACADEMIC_READ_RE =
-  /\b(?:at[- ]risk|academically|class averages?|how is .{0,60}performing|scheme of work|attendance)\b/i;
+  /\b(?:at[- ]risk|academically|class averages?|how is .{0,60}performing|schemes? of work|need (?:a )?schemes?|without (?:a )?schemes?|schemes? (?:are )?missing|attendance)\b/i;
 const OPERATIONS_PEOPLE_RE =
   /\b(?:over ?load(?:ed|s)?|teaching loads?|too many (?:lessons|periods|classes)|need (?:to hire|more teachers)|should we hire|who(?:'s| is| are) in|students in|in [^.?]{0,80}'s class|class (?:list|roster|roll)|list(?: the)? students|who teaches|who(?:'s| is) (?:the )?(?:class )?teacher)\b/i;
 const PEDAGOGY_RE =
@@ -147,7 +147,7 @@ export function isCuratorApplyIntent(text?: string | null): boolean {
 
 /** A go-ahead ("yes, go ahead", "use them") right after the planner desk showed a preview. */
 export function isFollowUpApply(text: string | null | undefined, memory: LoisThreadMemory | null | undefined): boolean {
-  if (memory?.lastJob?.desk !== 'curator' || !memory.lastJob.tool.startsWith('propose_')) return false;
+  if (memory?.lastJob?.desk !== 'curator' || !(memory.lastJob.tool.startsWith('propose_') || memory.lastJob.tool === 'prepare_term_schemes')) return false;
   const t = normalizeIntentText(text);
   if (!t || t.length > 160 || isCuratorWriteIntent(t)) return false;
   return asksToApply(t);

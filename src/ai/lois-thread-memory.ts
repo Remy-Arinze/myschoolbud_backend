@@ -106,6 +106,7 @@ function jobFromTool(toolName: string): LoisLastJob | null {
   if (toolName === 'propose_timetable') return { desk: 'curator', tool: toolName, artifact: 'timetable' };
   if (toolName === 'propose_scheme') return { desk: 'curator', tool: toolName, artifact: 'scheme' };
   if (toolName === 'apply_pending_plans') return { desk: 'curator', tool: toolName, artifact: 'timetable' };
+  if (toolName === 'prepare_term_schemes') return { desk: 'curator', tool: toolName, artifact: 'scheme' };
   if (toolName === 'list_fee_debtors') return { desk: 'finance', tool: toolName, artifact: 'other' };
   if (toolName === 'list_admissions') return { desk: 'admissions', tool: toolName, artifact: 'other' };
   if (toolName === 'generate_quiz' || toolName === 'generate_lesson_plan') {

@@ -50,6 +50,7 @@ export const WORKER_TOOL_NAMES: Record<LoisWorker, readonly string[]> = {
     'get_academic_risk_summary',
     'get_attendance_summary',
     'get_scheme_of_work',
+    'get_scheme_setup',
     'get_student_overview',
     'list_students',
     'list_classes',
@@ -64,6 +65,8 @@ export const WORKER_TOOL_NAMES: Record<LoisWorker, readonly string[]> = {
     'propose_timetable',
     'propose_scheme',
     'apply_pending_plans',
+    'get_scheme_setup',
+    'prepare_term_schemes',
     'list_classes',
     'get_timetable',
     'get_teaching_load',
@@ -116,6 +119,10 @@ export const TOOL_ROUTING_LINES: Record<string, string> = {
     'get_academic_risk_summary: school-wide (or teacher roster) students below threshold. If count is 0, say no one is below threshold on published grades — if the gradebook is empty, say that rather than claiming everyone is fine, and do not send them to a dashboard.',
   get_scheme_of_work:
     'get_scheme_of_work: published weeks and per-arm delivery. Schemes are on the class level. Pass classLevelId or a class-arm id as classId. Do not treat an empty week list as "no scheme" if schemes[] is non-empty.',
+  get_scheme_setup:
+    'get_scheme_setup: which subjects in which classes have a scheme of work this term (or next), which can be prepared, which wait for approval, and which still need one. Name classes and subjects; point them to Subjects, Schemes of work, Set up to act.',
+  prepare_term_schemes:
+    'prepare_term_schemes: prepares a whole term\'s schemes from last year and the Bud library. First call shows what it would do and saves nothing: tell the user the numbers and ask for a go-ahead. Call again only after they say yes. Say it can be undone from Set up.',
   get_now_in_class: 'get_now_in_class: what is on the timetable right now (Africa/Lagos).',
   get_timetable:
     'get_timetable: read an EXISTING day for a class. Never use this to generate/create a timetable — empty Thursday does not mean generation ran.',

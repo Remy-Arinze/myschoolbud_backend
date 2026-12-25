@@ -42,6 +42,8 @@ const TEACHER_BLOCKED_TOOLS = [
   'propose_timetable',
   'propose_scheme',
   'apply_pending_plans',
+  'get_scheme_setup',
+  'prepare_term_schemes',
 ];
 
 /**
@@ -243,6 +245,16 @@ export class AiStaffPermissionCheckerService {
       case 'propose_timetable':
         if (!(await this.schoolAdminHasPermission(id, PermissionResource.TIMETABLES, PermissionType.WRITE))) {
           throw new ForbiddenException('You need Timetables (write) access to propose a timetable.');
+        }
+        return;
+      case 'get_scheme_setup':
+        if (!(await this.schoolAdminHasPermission(id, PermissionResource.SCHEME_OF_WORK, PermissionType.READ))) {
+          throw new ForbiddenException('You need Scheme of Work (read) access to see where schemes stand.');
+        }
+        return;
+      case 'prepare_term_schemes':
+        if (!(await this.schoolAdminHasPermission(id, PermissionResource.SCHEME_OF_WORK, PermissionType.WRITE))) {
+          throw new ForbiddenException('You need Scheme of Work (write) access to prepare schemes.');
         }
         return;
       case 'propose_scheme':

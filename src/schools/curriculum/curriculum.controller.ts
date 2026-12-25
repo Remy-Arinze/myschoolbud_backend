@@ -32,7 +32,7 @@ import { ResponseDto } from '../../common/dto/response.dto';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { SchoolDataAccessGuard } from '../../common/guards/school-data-access.guard';
 import { PermissionGuard } from '../../common/guards/permission.guard';
-import { RequirePermission } from '../../common/decorators/permission.decorator';
+import { OpenTo, RequirePermission } from '../../common/decorators/permission.decorator';
 import { PermissionResource, PermissionType } from '../dto/permission.dto';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../../auth/types/user-with-context.type';
@@ -163,6 +163,7 @@ export class CurriculumController {
 
   @Get('schemes/:schemeId')
   @RequirePermission(PermissionResource.CURRICULUM, PermissionType.READ)
+  @OpenTo('TEACHER') // subject leads; the service checks
   @ApiOperation({ summary: 'Get Scheme of Work by ID' })
   @ApiParam({ name: 'schoolId', description: 'School ID' })
   @ApiParam({ name: 'schemeId', description: 'Scheme ID' })
@@ -178,6 +179,7 @@ export class CurriculumController {
 
   @Put('schemes/:schemeId/weeks')
   @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
+  @OpenTo('TEACHER') // subject leads; the service checks
   @ApiOperation({ summary: 'Replace ordered content weeks on a scheme (restamp onto the term calendar)' })
   @ApiParam({ name: 'schoolId', description: 'School ID' })
   @ApiParam({ name: 'schemeId', description: 'Scheme ID' })

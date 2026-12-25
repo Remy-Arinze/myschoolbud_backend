@@ -45,6 +45,8 @@ model Subject {
   category        String? // "CORE", "ELECTIVE", etc. copied from AgoraSubject
   description     String?
   isActive        Boolean       @default(true)
+  /// The subject lead (a Teacher id): edits this subject's schemes of work and answers week suggestions
+  leadTeacherId   String?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
@@ -72,6 +74,7 @@ model Subject {
   @@index([classLevelId])
   @@index([agoraSubjectId])
   @@index([isActive])
+  @@index([leadTeacherId])
 }
 
 model TimetablePeriod {
@@ -566,6 +569,9 @@ model SchemeOfWork {
   copiedFromSchemeId String?
   /// The Prepare schemes run that made it, so the run can be undone
   prepareRunId       String?
+  /// A new version of a published scheme: the live scheme it will replace when published.
+  /// While it waits it has no activeKey, so it never shows to teachers or clashes with the live one.
+  replacesSchemeId   String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
@@ -579,6 +585,7 @@ model SchemeOfWork {
   assessments      Assessment[]
 
   @@index([prepareRunId])
+  @@index([replacesSchemeId])
   @@index([schoolId])
   @@index([classLevelId])
   @@index([classArmId])
@@ -639,6 +646,7 @@ model SchemeOfWorkWeek {
   @@index([schemeOfWorkId])
   @@index([weekNumber])
   @@index([isDelivered])
+  suggestions SchemeWeekSuggestion[]
 }
 
 model SchemeOfWorkWeekTopic {
@@ -813,4 +821,28 @@ model StudentSubjectChoice {
 
   @@unique([studentId, academicSessionId, subjectId])
   @@index([schoolId, academicSessionId])
+}
+
+/// A teacher's suggestion on one week of a scheme ("move this to week 6"). The subject lead or an
+/// admin resolves it, by changing the scheme or not.
+model SchemeWeekSuggestion {
+  id              String    @id @default(cuid())
+  schoolId        String
+  schemeId        String
+  weekId          String
+  /// Teacher id of whoever suggested it
+  authorTeacherId String
+  note            String
+  resolvedAt      DateTime?
+  /// User id of the lead or admin who resolved it
+  resolvedBy      String?
+  /// What was done, shown back to the teacher
+  resolution      String?
+  createdAt       DateTime  @default(now())
+
+  week SchemeOfWorkWeek @relation(fields: [weekId], references: [id], onDelete: Cascade)
+
+  @@index([schemeId])
+  @@index([weekId])
+  @@index([schoolId, resolvedAt])
 }

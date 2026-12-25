@@ -12,6 +12,7 @@ import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../../auth/types/user-with-context.type';
 import { ResponseDto } from '../../common/dto/response.dto';
 import { SchemeOfWorkService } from './scheme-of-work.service';
+import { SchemeLeadsService } from './scheme-leads.service';
 import {
   GenerateSchemeOfWorkDto,
   UpdateSchemeOfWorkStatusDto,
@@ -25,7 +26,10 @@ import { singleUpload } from '../../common/uploads/upload-limits';
 @UseGuards(JwtAuthGuard, RolesGuard, SchoolDataAccessGuard)
 @ApiBearerAuth()
 export class SchemeOfWorkController {
-  constructor(private readonly schemeOfWorkService: SchemeOfWorkService) {}
+  constructor(
+    private readonly schemeOfWorkService: SchemeOfWorkService,
+    private readonly schemeLeads: SchemeLeadsService,
+  ) {}
 
   // ==========================================
   // SCHOOL ADMIN ENDPOINTS
@@ -91,7 +95,12 @@ export class SchemeOfWorkController {
       // Teachers and students only see a scheme once the school has published it
       publishedOnly: user?.role === UserRole.TEACHER || user?.role === UserRole.STUDENT,
     });
-    return ResponseDto.ok(scheme, 'Scheme of Work retrieved');
+    // A teacher who leads this subject may edit its scheme (an edit becomes a new version)
+    const youLead =
+      !!scheme && user?.role === UserRole.TEACHER
+        ? await this.schemeLeads.leads(schoolId, await this.schemeLeads.teacherIdOf(user, schoolId), scheme.subjectId)
+        : false;
+    return ResponseDto.ok(scheme ? { ...scheme, youLead } : scheme, 'Scheme of Work retrieved');
   }
 
   @Patch('week/:weekId')

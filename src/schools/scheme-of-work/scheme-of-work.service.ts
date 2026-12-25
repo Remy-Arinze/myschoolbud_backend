@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, Logger, ForbiddenException, GoneException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { GenerateSchemeOfWorkDto, UpdateSchemeOfWorkStatusDto, UpdateSchemeOfWorkWeekDto, MarkWeekDeliveredDto } from './dto/scheme-of-work.dto';
-import { Prisma, SchemeGenerationMode, SchemeOfWorkStatus, SchemeDeliveryCatchUpReason, SchemeApprovalMode } from '@prisma/client';
+import { Prisma, SchemeGenerationMode, SchemeOfWorkStatus, SchemeDeliveryCatchUpReason, SchemeApprovalMode, PrismaClient } from '@prisma/client';
 import { AiService } from '../../ai/ai.service';
 import { CloudinaryService } from '../../storage/cloudinary/cloudinary.service';
 import {
@@ -15,6 +15,7 @@ import {
   isCatchUpAssessment,
 } from '../curriculum/scheme-calendar-packer.util';
 import { assertStatusChange } from './scheme-status';
+import { isWaitingVersion, NOT_WAITING_VERSION, swapInVersion } from './scheme-versions';
 export { assertStatusChange };
 
 /** Confidence contributions — higher when more proof is attached */
@@ -87,6 +88,12 @@ export class SchemeOfWorkService {
       scheme.status !== SchemeOfWorkStatus.APPROVED
     ) {
       throw new BadRequestException('Scheme must be approved before it can be published.');
+    }
+
+    // Publishing a new version puts it in the live scheme's place, taught marks and all
+    if (dto.status === SchemeOfWorkStatus.PUBLISHED && isWaitingVersion(scheme)) {
+      await swapInVersion(this.prisma as unknown as PrismaClient, scheme.id, userId);
+      return this.prisma.schemeOfWork.findUnique({ where: { id } });
     }
 
     return this.prisma.schemeOfWork.update({
@@ -171,6 +178,8 @@ export class SchemeOfWorkService {
 
     const whereBase: Prisma.SchemeOfWorkWhereInput = {
       schoolId,
+      // A new version waiting for approval never stands in for the live scheme
+      ...NOT_WAITING_VERSION,
       status: { in: [SchemeOfWorkStatus.PUBLISHED, SchemeOfWorkStatus.APPROVED, SchemeOfWorkStatus.DRAFT, SchemeOfWorkStatus.GENERATING] },
       OR: [
         ...(resolved.classLevelId ? [{ classLevelId: resolved.classLevelId }] : []),

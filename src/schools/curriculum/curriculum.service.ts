@@ -41,6 +41,8 @@ import { SchemeGenerationMode, SchemeOfWorkStatus } from '@prisma/client';
 import { AiService } from '../../ai/ai.service';
 import { CloudinaryService } from '../../storage/cloudinary/cloudinary.service';
 import { SchemeSpineService } from './scheme-spine.service';
+import { findWaitingVersion, NOT_WAITING_VERSION } from '../scheme-of-work/scheme-versions';
+import { SchemeLeadsService } from '../scheme-of-work/scheme-leads.service';
 import { schemeActiveKey } from '../../common/utils/topic-stable-key.util';
 import {
   coverageFromStoredWeeks,
@@ -68,6 +70,7 @@ export class CurriculumService {
     private readonly aiService: AiService,
     private readonly cloudinaryService: CloudinaryService,
     private readonly schemeSpine: SchemeSpineService,
+    private readonly schemeLeads: SchemeLeadsService,
     private readonly creditLimits: AiCreditLimitsService,
     @InjectQueue(SCHEME_GENERATION_QUEUE) private readonly schemeQueue: Queue
   ) { }
@@ -404,6 +407,7 @@ export class CurriculumService {
       schoolId,
       classLevelId,
       status: { in: ['PUBLISHED', 'APPROVED'] },
+      ...NOT_WAITING_VERSION,
     };
     if (options.termId) schemeWhere.termId = options.termId;
     if (subjectId) schemeWhere.subjectId = subjectId;
@@ -425,6 +429,7 @@ export class CurriculumService {
             schoolId,
             classLevelId,
             status: { in: ['PUBLISHED', 'APPROVED'] },
+            ...NOT_WAITING_VERSION,
             ...(options.termId ? { termId: options.termId } : {}),
           },
           include: {
@@ -909,6 +914,7 @@ export class CurriculumService {
         classLevelId,
         termId,
         status: { not: SchemeOfWorkStatus.ARCHIVED },
+        ...NOT_WAITING_VERSION,
       },
       include: {
         weeks: { select: { assessmentType: true, isDelivered: true, calendarStartDate: true } },
@@ -968,44 +974,42 @@ export class CurriculumService {
     });
 
     if (!scheme) throw new NotFoundException('Scheme not found');
+    // A teacher reaches this only as the subject's lead (drafts and new versions included)
+    if (user.role === 'TEACHER') await this.schemeLeads.assertMayEditScheme(user, schoolId, scheme.id);
 
-    // Get subject details
-    const subject = await (this.prisma as any).subject.findUnique({
-      where: { id: scheme.subjectId }
-    });
-
-    // termId is stored without a Prisma relation — load explicitly
-    const term = scheme.termId
-      ? await (this.prisma as any).term.findUnique({
-          where: { id: scheme.termId },
-          include: { academicSession: { select: { name: true } } },
-        })
-      : null;
+    // Subject, term, the timetable teacher and any waiting new version, in one round
+    const [subject, term, period, pending] = await Promise.all([
+      (this.prisma as any).subject.findUnique({ where: { id: scheme.subjectId } }),
+      // termId is stored without a Prisma relation: load it explicitly
+      scheme.termId
+        ? (this.prisma as any).term.findUnique({
+            where: { id: scheme.termId },
+            include: { academicSession: { select: { name: true } } },
+          })
+        : null,
+      scheme.classLevelId && scheme.termId && scheme.subjectId
+        ? (this.prisma as any).timetablePeriod.findFirst({
+            where: {
+              type: 'LESSON',
+              subjectId: scheme.subjectId,
+              termId: scheme.termId,
+              teacherId: { not: null },
+              OR: [{ classArm: { classLevelId: scheme.classLevelId } }, { classId: scheme.classLevelId }],
+            },
+            include: { teacher: { select: { id: true, firstName: true, lastName: true } } },
+          })
+        : null,
+      scheme.status === SchemeOfWorkStatus.PUBLISHED ? findWaitingVersion(this.prisma as any, scheme.id) : null,
+    ]);
 
     // Prefer a timetable teacher for this subject + level + term
     let teacherName: string | undefined;
     let teacherId = '';
-    if (scheme.classLevelId && scheme.termId && scheme.subjectId) {
-      const period = await (this.prisma as any).timetablePeriod.findFirst({
-        where: {
-          type: 'LESSON',
-          subjectId: scheme.subjectId,
-          termId: scheme.termId,
-          teacherId: { not: null },
-          OR: [
-            { classArm: { classLevelId: scheme.classLevelId } },
-            { classId: scheme.classLevelId },
-          ],
-        },
-        include: {
-          teacher: { select: { id: true, firstName: true, lastName: true } },
-        },
-      });
-      if (period?.teacher) {
-        teacherId = period.teacher.id;
-        teacherName = `${period.teacher.firstName || ''} ${period.teacher.lastName || ''}`.trim() || undefined;
-      }
+    if (period?.teacher) {
+      teacherId = period.teacher.id;
+      teacherName = `${period.teacher.firstName || ''} ${period.teacher.lastName || ''}`.trim() || undefined;
     }
+    scheme.pendingVersionId = pending?.id ?? null;
 
     return this.mapSchemeToCurriculumDto(
       { ...scheme, term },
@@ -1021,14 +1025,13 @@ export class CurriculumService {
     user: UserWithContext,
   ): Promise<CurriculumDto> {
     await this.assertStaffMayMutateCurriculum(schoolId, user);
-    const isAdmin = user.role === 'SCHOOL_ADMIN' || user.role === 'SUPER_ADMIN';
-    if (!isAdmin) {
-      throw new ForbiddenException('Only administrators can edit scheme weeks');
-    }
+    // Admins, or the subject's lead teacher
+    await this.schemeLeads.assertMayEditScheme(user, schoolId, schemeId);
 
-    await this.schemeSpine.replaceContentWeeks({
+    const { schemeId: changedId } = await this.schemeSpine.replaceContentWeeks({
       schoolId,
       schemeId,
+      userId: user.id,
       contentWeeks: dto.weeks.map((w) => ({
         id: w.id || null,
         topic: w.topic,
@@ -1040,7 +1043,8 @@ export class CurriculumService {
       })),
     });
 
-    return this.getSchemeOfWorkById(schoolId, schemeId, user);
+    // A published scheme's edit lands in its new version: return that
+    return this.getSchemeOfWorkById(schoolId, changedId, user);
   }
 
   /**
@@ -1147,6 +1151,8 @@ export class CurriculumService {
       calendarCoverage,
       structureEditable: lock.structureEditable,
       structureLockReason: lock.structureLockReason,
+      pendingVersionId: scheme.pendingVersionId ?? null,
+      replacesSchemeId: scheme.activeKey ? null : (scheme.replacesSchemeId ?? null),
     };
   }
 
@@ -1263,6 +1269,7 @@ export class CurriculumService {
           classLevelId,
           termId,
           status: { not: SchemeOfWorkStatus.ARCHIVED },
+          ...NOT_WAITING_VERSION,
         },
         select: { id: true, subjectId: true, status: true, agoraCurriculumId: true },
       }),

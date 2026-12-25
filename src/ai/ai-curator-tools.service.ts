@@ -9,6 +9,7 @@ import {
 } from '../schools/curriculum/scheme-calendar-packer.util';
 import type { CurriculumService } from '../schools/curriculum/curriculum.service';
 import type { SchemeSpineService } from '../schools/curriculum/scheme-spine.service';
+import type { PreparePreview, SchemePrepareService } from '../schools/curriculum/scheme-prepare.service';
 import { UserWithContext } from '../auth/types/user-with-context.type';
 import { TimetableCuratorService } from '../timetable/timetable-curator.service';
 import { TeachingBoardService } from '../timetable/teaching-board.service';
@@ -109,6 +110,113 @@ export class AiCuratorToolsService {
   private getCurriculum(): CurriculumService {
     const { CurriculumService: Ctor } = require('../schools/curriculum/curriculum.service') as typeof import('../schools/curriculum/curriculum.service');
     return this.moduleRef.get(Ctor, { strict: false });
+  }
+
+  private getSchemePrepare(): SchemePrepareService {
+    const { SchemePrepareService: Ctor } = require('../schools/curriculum/scheme-prepare.service') as typeof import('../schools/curriculum/scheme-prepare.service');
+    return this.moduleRef.get(Ctor, { strict: false });
+  }
+
+  /** The term's preview per section asked (or every Primary/Secondary section the school runs) */
+  private async schemePreviews(schoolId: string, args: any): Promise<{ previews: PreparePreview[]; errors: string[] }> {
+    const prepare = this.getSchemePrepare();
+    const asked = typeof args?.section === 'string' ? args.section.toUpperCase() : null;
+    const sections = asked ? [asked] : ['PRIMARY', 'SECONDARY'];
+    const previews: PreparePreview[] = [];
+    const errors: string[] = [];
+    await Promise.all(
+      sections.map(async (section) => {
+        try {
+          let p = await prepare.preview(schoolId, { section });
+          // "Next term" is the first one not yet started: in a holiday that is the section's upcoming term itself
+          if (args?.term === 'next' && new Date(p.term.startDate).getTime() <= Date.now()) {
+            const next = p.terms.find((t) => t.id !== p.term.id);
+            if (!next) throw new BadRequestException(`No next term is set up for ${section.toLowerCase()} yet. Add it under School year.`);
+            p = await prepare.preview(schoolId, { section, termId: next.id });
+          }
+          previews.push(p);
+        } catch (e) {
+          // A section the school doesn't run is not worth reporting unless it was asked for
+          if (asked) errors.push(e instanceof Error ? e.message : 'Could not read that section.');
+        }
+      }),
+    );
+    return { previews, errors };
+  }
+
+  private static schemeSummary(p: PreparePreview) {
+    const need = p.rows.filter((r) => r.state === 'NONE' || r.state === 'PICK_TEMPLATE');
+    const waiting = p.rows.filter(
+      (r) => r.state === 'HAS_SCHEME' && (r.versionId || r.schemeStatus === 'DRAFT' || r.schemeStatus === 'APPROVED'),
+    );
+    return {
+      section: p.term.section,
+      term: `${p.term.name}, ${p.term.session}`,
+      subjectsPlanned: p.rows.length,
+      haveScheme: p.counts.HAS_SCHEME,
+      readyToPrepare: { fromLastYear: p.counts.LAST_YEAR, fromLibrary: p.counts.LIBRARY },
+      waitingForApproval: waiting.map((r) => `${r.levelName} ${r.subjectName}`),
+      needAScheme: need.slice(0, 40).map((r) => ({
+        class: r.levelName,
+        subject: r.subjectName,
+        option: r.state === 'PICK_TEMPLATE' ? `check the closest library match (${r.templateName})` : r.nearby ? `adapt ${r.nearby.levelName}'s` : 'write it or build it from documents',
+      })),
+      openSuggestions: p.rows.reduce((n, r) => n + (r.openSuggestions ?? 0), 0),
+      approval: p.approvalMode === 'NONE' ? 'none' : p.approvalMode === 'ALL' ? 'every scheme' : 'edited or new schemes',
+    };
+  }
+
+  /** Read: where each section stands on schemes of work for this (or next) term */
+  async schemeSetupStatus(args: any, context?: AgentToolContext): Promise<AgentToolResult> {
+    const schoolId = context?.schoolId;
+    if (!schoolId) return { data: { error: 'School context is required.' }, usage: null };
+    const { previews, errors } = await this.schemePreviews(schoolId, args);
+    if (!previews.length) return { data: { error: errors[0] ?? 'There is no current or upcoming term to look at.' }, usage: null };
+    return {
+      data: { sections: previews.map((p) => AiCuratorToolsService.schemeSummary(p)) },
+      usage: null,
+      sources: [toolSource('get_scheme_setup', 'Schemes of work', '/dashboard/school/subjects?view=schemes&show=setup')],
+    };
+  }
+
+  /** Write: copy last year's schemes and library templates for every subject that has none. Needs the user's go-ahead. */
+  async prepareTermSchemes(args: any, context?: AgentToolContext): Promise<AgentToolResult> {
+    const schoolId = context?.schoolId;
+    const userId = context?.userId;
+    if (!schoolId || !userId) return { data: { error: 'School and user context are required.' }, usage: null };
+    const { previews, errors } = await this.schemePreviews(schoolId, args);
+    if (!previews.length) return { data: { error: errors[0] ?? 'There is no current or upcoming term to prepare.' }, usage: null };
+    const ready = previews.map((p) => ({ p, count: p.counts.LAST_YEAR + p.counts.LIBRARY }));
+    if (!ready.some((r) => r.count)) {
+      return { data: { prepared: [], note: 'Nothing to prepare: every subject either has a scheme or has nothing to copy from.', sections: previews.map((p) => AiCuratorToolsService.schemeSummary(p)) }, usage: null };
+    }
+    // Creating schemes changes what teachers see: only on the person's own go-ahead
+    if (!asksToApply(context?.userMessage)) {
+      return {
+        data: {
+          prepared: [],
+          notSaved: 'Ask the user to confirm before preparing.',
+          wouldPrepare: ready.map(({ p, count }) => ({ section: p.term.section, term: `${p.term.name}, ${p.term.session}`, schemes: count, fromLastYear: p.counts.LAST_YEAR, fromLibrary: p.counts.LIBRARY })),
+        },
+        usage: null,
+      };
+    }
+    const prepare = this.getSchemePrepare();
+    const prepared: Array<{ section: string; term: string; created: number; live: number; waitingForApproval: number }> = [];
+    for (const { p, count } of ready) {
+      if (!count) continue;
+      try {
+        const res = await prepare.run(schoolId, { termId: p.term.id, section: p.term.section }, userId);
+        prepared.push({ section: p.term.section, term: `${p.term.name}, ${p.term.session}`, created: res.created, live: res.published, waitingForApproval: res.drafts });
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : 'Could not prepare this section.');
+      }
+    }
+    return {
+      data: { prepared, errors, undo: 'The admin can undo this run from Subjects → Schemes of work → Set up.' },
+      usage: null,
+      sources: [toolSource('prepare_term_schemes', 'Prepared schemes', '/dashboard/school/subjects?view=schemes&show=setup')],
+    };
   }
 
   async inspectScheduling(args: any, context?: AgentToolContext): Promise<AgentToolResult> {

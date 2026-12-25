@@ -181,6 +181,12 @@ export class CurriculumDto {
 
   @ApiPropertyOptional({ description: 'Why structure edits are locked, if not editable' })
   structureLockReason?: string | null;
+
+  @ApiPropertyOptional({ description: 'A new version waiting to replace this published scheme' })
+  pendingVersionId?: string | null;
+
+  @ApiPropertyOptional({ description: 'Set when this is a new version waiting to replace the live scheme' })
+  replacesSchemeId?: string | null;
 }
 
 // ============================================

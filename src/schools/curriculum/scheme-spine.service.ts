@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  PrismaClient,
   AgoraCurriculumPublishStatus,
   SchemeGenerationMode,
   SchemeOfWorkStatus,
@@ -13,6 +14,7 @@ import {
   WorkingDay,
 } from '../../common/utils/instructional-day.util';
 import { schemeActiveKey } from '../../common/utils/topic-stable-key.util';
+import { swapInVersion, versionToEdit } from '../scheme-of-work/scheme-versions';
 import { SchoolSettingsService } from '../../school-settings/school-settings.service';
 import {
   flattenPackedWeekTopic,
@@ -349,6 +351,8 @@ export class SchemeSpineService {
       deliveries?: Array<{ status: SchemeWeekDeliveryStatus }>;
     }>;
   }): { structureEditable: boolean; structureLockReason: string | null } {
+    // A published scheme is edited through a new version, so teaching on it never blocks an edit
+    if (scheme.status === SchemeOfWorkStatus.PUBLISHED) return { structureEditable: true, structureLockReason: null };
     if (!STRUCTURE_EDITABLE_STATUSES.includes(scheme.status)) {
       return {
         structureEditable: false,
@@ -369,13 +373,52 @@ export class SchemeSpineService {
     return { structureEditable: true, structureLockReason: null };
   }
 
+  /**
+   * Replace a scheme's weeks. A published scheme is not changed: the edit goes into its new version
+   * (made if needed), which goes live at once only when the school approves nothing. Returns the id
+   * of the scheme that was changed and whether it is a version still waiting.
+   */
   async replaceContentWeeks(params: {
     schoolId: string;
     schemeId: string;
     contentWeeks: RestampableContentWeek[];
-  }) {
+    userId?: string;
+  }): Promise<{ schemeId: string; waitingVersion: boolean }> {
     if (!params.contentWeeks.length) {
       throw new BadRequestException('A scheme needs at least one topic week.');
+    }
+    const head = await this.prisma.schemeOfWork.findFirst({
+      where: { id: params.schemeId, schoolId: params.schoolId },
+      select: { status: true },
+    });
+    if (!head) throw new NotFoundException('Scheme not found');
+    if (head.status === SchemeOfWorkStatus.PUBLISHED) {
+      const versionId = await versionToEdit(this.prisma as unknown as PrismaClient, params.schemeId);
+      // Week ids belong to the live scheme; the version's weeks are matched by position instead
+      const versionWeeks = await this.prisma.schemeOfWorkWeek.findMany({
+        where: { schemeOfWorkId: versionId },
+        orderBy: { weekNumber: 'asc' },
+        select: { id: true, weekNumber: true, assessmentType: true },
+      });
+      const liveWeeks = await this.prisma.schemeOfWorkWeek.findMany({
+        where: { schemeOfWorkId: params.schemeId },
+        select: { id: true, weekNumber: true },
+      });
+      const liveNumber = new Map(liveWeeks.map((w) => [w.id, w.weekNumber]));
+      const versionByNumber = new Map(versionWeeks.filter((w) => w.assessmentType !== 'CATCH_UP').map((w) => [w.weekNumber, w.id]));
+      const contentWeeks = params.contentWeeks.map((w) => {
+        if (!w.id) return w;
+        const n = liveNumber.get(w.id);
+        // An id from the version itself (a second save) is kept; a live id maps to the same week number
+        return { ...w, id: n != null ? (versionByNumber.get(n) ?? null) : w.id };
+      });
+      await this.replaceContentWeeks({ ...params, schemeId: versionId, contentWeeks });
+      const policy = await this.schoolSettings.getCurriculumPolicy(params.schoolId);
+      if (policy.schemeApprovalMode === 'NONE' && params.userId) {
+        await swapInVersion(this.prisma as unknown as PrismaClient, versionId, params.userId);
+        return { schemeId: versionId, waitingVersion: false };
+      }
+      return { schemeId: versionId, waitingVersion: true };
     }
 
     const scheme = await this.prisma.schemeOfWork.findFirst({
@@ -507,6 +550,14 @@ export class SchemeSpineService {
       }
     });
 
-    return packed.length;
+    // An approved scheme that changes needs approving again
+    if (scheme.status === SchemeOfWorkStatus.APPROVED) {
+      await this.prisma.schemeOfWork.update({
+        where: { id: params.schemeId },
+        data: { status: SchemeOfWorkStatus.DRAFT, approvedAt: null, approvedBy: null },
+      });
+    }
+
+    return { schemeId: params.schemeId, waitingVersion: !!scheme.replacesSchemeId && !scheme.activeKey };
   }
 }

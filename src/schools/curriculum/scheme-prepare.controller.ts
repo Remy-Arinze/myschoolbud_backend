@@ -24,6 +24,24 @@ class PrepareRunDto {
   @ArrayMaxSize(500)
   @IsString({ each: true })
   only?: string[];
+
+  /** Rows to fill from the nearby level's template, as drafts to adapt */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsString({ each: true })
+  adapt?: string[];
+}
+
+class BlankSchemeDto {
+  @IsString()
+  termId: string;
+
+  @IsString()
+  classLevelId: string;
+
+  @IsString()
+  subjectId: string;
 }
 
 class SchemesStatusDto {
@@ -62,8 +80,15 @@ export class SchemePrepareController {
     @CurrentUser() user: UserWithContext,
     @Query('schoolType') schoolType?: string,
   ) {
-    const result = await this.prepare.run(schoolId, { termId: body.termId, section: schoolType, only: body.only }, user.id);
+    const result = await this.prepare.run(schoolId, { termId: body.termId, section: schoolType, only: body.only, adapt: body.adapt }, user.id);
     return ResponseDto.ok(result, `${result.created} scheme${result.created === 1 ? '' : 's'} prepared`);
+  }
+
+  @Post('blank')
+  @RequirePermission(PermissionResource.SCHEME_OF_WORK, PermissionType.WRITE)
+  @ApiOperation({ summary: 'A blank draft to write by hand: one row per teaching week' })
+  async blank(@Param('schoolId') schoolId: string, @Body() body: BlankSchemeDto) {
+    return ResponseDto.ok(await this.prepare.blank(schoolId, body), 'Blank scheme ready to write');
   }
 
   @Post('status')

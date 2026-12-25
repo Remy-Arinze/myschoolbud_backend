@@ -67,6 +67,8 @@ export class AiAgentToolsService {
       propose_timetable: 'Timetable proposal',
       propose_scheme: 'Scheme proposal',
       apply_pending_plans: 'Apply previews',
+      get_scheme_setup: 'Schemes of work',
+      prepare_term_schemes: 'Prepare schemes',
     };
     return names[toolName] || toolName.replace(/_/g, ' ');
   }
@@ -104,6 +106,8 @@ export class AiAgentToolsService {
       propose_timetable: 'Drafting a timetable preview (not saved yet)...',
       propose_scheme: 'Drafting a scheme proposal (not generated yet)...',
       apply_pending_plans: 'Saving the previews you asked to apply...',
+      get_scheme_setup: 'Checking which subjects have schemes of work...',
+      prepare_term_schemes: 'Preparing schemes of work for the term...',
     };
     return messages[toolName] || 'Processing your request...';
   }
@@ -286,6 +290,12 @@ export class AiAgentToolsService {
 
       case 'apply_pending_plans':
         return this.curatorTools.applyPendingPlans(args || {}, scopedContext);
+
+      case 'get_scheme_setup':
+        return this.curatorTools.schemeSetupStatus(args || {}, scopedContext);
+
+      case 'prepare_term_schemes':
+        return this.curatorTools.prepareTermSchemes(args || {}, scopedContext);
 
       case 'search_semantic':
         return this.searchSemantic(

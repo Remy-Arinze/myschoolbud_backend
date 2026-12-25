@@ -13,6 +13,7 @@ import { SchemeOfWorkProcessor } from './scheme-of-work.processor';
 import { SchemeSpineService } from './scheme-spine.service';
 import { SchemeDatesService } from './scheme-dates.service';
 import { SchemePrepareService } from './scheme-prepare.service';
+import { SchemeLeadsService } from '../scheme-of-work/scheme-leads.service';
 import { SchemePrepareController } from './scheme-prepare.controller';
 import { SchoolSettingsModule } from '../../school-settings/school-settings.module';
 import { AiCreditLimitsModule } from '../../school-settings/ai-credit-limits.module';
@@ -37,6 +38,7 @@ import { AiCreditLimitsModule } from '../../school-settings/ai-credit-limits.mod
     SchemeSpineService,
     SchemeDatesService,
     SchemePrepareService,
+    SchemeLeadsService,
   ],
   exports: [CurriculumService, NerdcCurriculumService, SchemeSpineService],
 })

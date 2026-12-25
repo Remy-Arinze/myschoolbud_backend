@@ -603,4 +603,34 @@ export const AGORA_TOOLS: Array<{
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'get_scheme_setup',
+      description:
+        'Where the school stands on schemes of work for the current (or next) term, per section: how many subjects have one, how many can be prepared from last year or the Bud library, which are waiting for approval, and which subjects in which classes still need a scheme (with the best option for each). Use for "which subjects need schemes?" or "are we ready for next term?". Read only.',
+      parameters: {
+        type: 'object',
+        properties: {
+          section: { type: 'string', enum: ['PRIMARY', 'SECONDARY'], description: 'Omit for every section the school runs.' },
+          term: { type: 'string', enum: ['current', 'next'], description: 'Defaults to current.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'prepare_term_schemes',
+      description:
+        'Prepare schemes of work for a term in one go: copies last year\'s scheme or the Bud library template for every subject that has none. Call it once to see what it would do (nothing is saved), tell the user the numbers, and only call again after the user says yes or go ahead. Subjects with nothing to copy are left for the admin. It can be undone from Set up.',
+      parameters: {
+        type: 'object',
+        properties: {
+          section: { type: 'string', enum: ['PRIMARY', 'SECONDARY'], description: 'Omit for every section the school runs.' },
+          term: { type: 'string', enum: ['current', 'next'], description: 'Defaults to current. Use next for "prepare next term".' },
+        },
+      },
+    },
+  },
 ];
