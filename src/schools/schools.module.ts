@@ -8,6 +8,8 @@ import { LiveStatusModule } from '../live-status/live-status.module';
 // Super Admin
 import { SuperAdminSchoolsController } from './super-admin/super-admin-schools.controller';
 import { SuperAdminSchoolsService } from './super-admin/super-admin-schools.service';
+import { OwnershipService } from './ownership/ownership.service';
+import { OwnershipController, SchoolOwnershipController, VerificationAdminController, VerificationController } from './ownership/ownership.controller';
 
 // School Admin
 import { SchoolAdminSchoolsController } from './school-admin/school-admin-schools.controller';
@@ -87,6 +89,10 @@ import { SchoolLifecycleModule } from './lifecycle/school-lifecycle.module';
   ],
   controllers: [
     // New architecture controllers
+    SchoolOwnershipController,
+    OwnershipController,
+    VerificationController,
+    VerificationAdminController,
     SuperAdminSchoolsController,
     SchoolAdminSchoolsController,
     SchoolRegistrationController,
@@ -101,6 +107,7 @@ import { SchoolLifecycleModule } from './lifecycle/school-lifecycle.module';
   providers: [
     // New architecture services
     SuperAdminSchoolsService,
+    OwnershipService,
     SchoolAdminSchoolsService,
     SchoolRegistrationService,
     AdminService,

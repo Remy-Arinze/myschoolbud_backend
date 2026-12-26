@@ -10,6 +10,8 @@ enum UserRole {
   SCHOOL_ADMIN
   TEACHER
   STUDENT
+  /// A school's proprietor with no staff seat: sees the proprietor view only
+  PROPRIETOR
 }
 
 model User {
@@ -48,6 +50,7 @@ model User {
   loisInsightReads    LoisInsightRead[]
   budSubscriptions    BudSubscription[]
   budPayments         BudPayment[]
+  ownerships          SchoolOwnership[] @relation("Proprietor")
 
   @@index([email])
   @@index([phone])

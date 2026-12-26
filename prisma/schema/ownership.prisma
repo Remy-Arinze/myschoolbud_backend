@@ -1,0 +1,114 @@
+// ─── School ownership and review ─────────────────────────────────────────────
+// A school has at most one proprietor at a time (co-owners later). The proprietor seat is separate from
+// staff seats: it sees every naira and can replace the principal, so Schoolbud confirms every claim by hand
+// (documents plus a call or visit) through the same review a newly registered school goes through.
+
+enum OwnershipStatus {
+  INVITED // the principal invited them; they have not sent documents yet
+  IN_REVIEW // documents sent; Schoolbud is checking
+  ACTIVE
+  REJECTED
+  ENDED // handed over or removed
+}
+
+/// How Schoolbud is checking something: a new school, an ownership claim, or both in one submission
+enum VerificationKind {
+  SCHOOL
+  OWNERSHIP
+  SCHOOL_AND_OWNERSHIP
+}
+
+enum VerificationStatus {
+  OPEN // collecting documents
+  IN_REVIEW
+  APPROVED
+  REJECTED
+}
+
+model SchoolOwnership {
+  id       String          @id @default(cuid())
+  schoolId String
+  school   School          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  /// Set once the person has a login (at once for someone already on Schoolbud)
+  userId   String?
+  user     User?           @relation("Proprietor", fields: [userId], references: [id], onDelete: SetNull)
+  status   OwnershipStatus
+
+  /// = schoolId while INVITED, IN_REVIEW or ACTIVE: one proprietor, or one open claim, per school
+  activeKey String? @unique
+
+  firstName String
+  lastName  String
+  email     String
+  phone     String?
+
+  /// REGISTRATION | INVITE | MIGRATION | HANDOVER
+  source      String
+  invitedById String?
+  /// sha256 of the invite token; cleared once accepted
+  inviteTokenHash String?   @unique
+  inviteExpiresAt DateTime?
+  acceptedAt      DateTime?
+
+  /// Existing owners moved over on launch: active, but Schoolbud gives them a light check
+  needsLightCheck Boolean @default(false)
+
+  approvedAt DateTime?
+  endedAt    DateTime?
+  endReason  String?
+
+  verification VerificationReview?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([schoolId, status])
+  @@index([userId, status])
+  @@index([email])
+}
+
+model VerificationReview {
+  id          String             @id @default(cuid())
+  schoolId    String
+  school      School             @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  kind        VerificationKind
+  status      VerificationStatus @default(OPEN)
+  ownershipId String?            @unique
+  ownership   SchoolOwnership?   @relation(fields: [ownershipId], references: [id], onDelete: Cascade)
+
+  submittedAt  DateTime?
+  decidedAt    DateTime?
+  decidedById  String?
+  /// Shown to the school or claimant on a rejection
+  decisionNote String?
+  /// Schoolbud's log of calls and visits: [{ at, by, byName, method: CALL|VISIT, who, result, note }]
+  checks       Json      @default("[]")
+
+  documents VerificationDocument[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, submittedAt])
+  @@index([schoolId])
+}
+
+/// Private: kept in the database, never at a public link. Served only to the uploader's side and Schoolbud.
+model VerificationDocument {
+  id       String             @id @default(cuid())
+  reviewId String
+  review   VerificationReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  /// CAC_CERTIFICATE | STATE_APPROVAL | PROOF_OF_ADDRESS | OWNER_ID | OWNERSHIP_PROOF | OTHER
+  type     String
+  fileName String
+  mimeType String
+  size     Int
+  data     Bytes
+  uploadedById String
+  /// Optional: when Schoolbud should look at it again (an approval letter's expiry)
+  recheckOn DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([reviewId])
+}

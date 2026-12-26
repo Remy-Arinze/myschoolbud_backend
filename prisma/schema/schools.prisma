@@ -131,6 +131,9 @@ model School {
   @@index([schoolId])
   @@index([isActive])
   @@index([isActive, createdAt])
+  ownerships    SchoolOwnership[]
+  verifications VerificationReview[]
+
   @@index([registrationStatus])
   @@index([customDomainStatus])
   @@index([lifecycleStatus])
