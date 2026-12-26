@@ -29,7 +29,7 @@ import { UserWithContext } from '../auth/types/user-with-context.type';
 export class EventController {
   constructor(private readonly eventService: EventService) {}
 
-  @OpenTo('TEACHER')
+  // Admins only: the school calendar is theirs; teachers and students read it
   @Post()
   @RequirePermission(PermissionResource.EVENTS, PermissionType.WRITE)
   @ApiOperation({ summary: 'Create a one-off event' })
