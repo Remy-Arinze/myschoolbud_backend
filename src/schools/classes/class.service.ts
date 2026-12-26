@@ -176,8 +176,9 @@ export class ClassService {
       }),
       this.prisma.timetablePeriod.findMany({
         where: { teacherId: teacher.id, classArmId: { not: null }, type: 'LESSON', term: { status: 'ACTIVE' } },
-        select: { classArmId: true },
-        distinct: ['classArmId'],
+        // One row per class and subject: the subjects double as a fallback name below
+        select: { classArmId: true, subject: { select: { name: true } } },
+        distinct: ['classArmId', 'subjectId'],
       }),
     ]);
 
@@ -214,12 +215,21 @@ export class ClassService {
         this.classTeaching.forArms(school.id, classArms),
       ]);
       const countByArm = new Map(counts.map((c) => [c.classArmId, c._count._all]));
+      // What they teach there per the running timetable, for classes they're only timetabled in
+      const timetabledSubjects = new Map<string, string[]>();
+      for (const p of timetabled) {
+        if (!p.classArmId || !p.subject?.name) continue;
+        const list = timetabledSubjects.get(p.classArmId) ?? [];
+        if (!list.includes(p.subject.name)) list.push(p.subject.name);
+        timetabledSubjects.set(p.classArmId, list);
+      }
       const teachingByArm = new Map(teaching.map((t) => [t.classArmId, t]));
 
       return classArms
         .map((arm) => {
           const t = teachingByArm.get(arm.id)!;
-          const mine = t.subjects.filter((x) => x.teacher?.id === teacher.id && !x.viaClassTeacher).map((x) => x.name);
+          const assignedHere = t.subjects.filter((x) => x.teacher?.id === teacher.id && !x.viaClassTeacher).map((x) => x.name);
+          const mine = assignedHere.length ? assignedHere : timetabledSubjects.get(arm.id) ?? [];
           const isForm = t.formTeacher?.id === teacher.id;
           // Option-block levels add every arm; keep only arms where they teach or lead the class
           if (!isForm && !mine.length && !classArmIds.has(arm.id)) return null;
