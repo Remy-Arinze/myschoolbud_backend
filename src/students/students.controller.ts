@@ -144,10 +144,21 @@ export class SchoolStudentAdmissionController {
   ) {}
 
   @Get(':id/hub')
+  @OpenTo('TEACHER')
   @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
   @ApiOperation({ summary: "A student's profile here: class, attendance, report cards, fees, history" })
   async getStudentHub(@Param('schoolId') schoolId: string, @Param('id') studentId: string, @CurrentUser() user: UserWithContext) {
-    return ResponseDto.ok(await this.studentHub.hub(schoolId, studentId, user));
+    if (user.role !== 'TEACHER') return ResponseDto.ok(await this.studentHub.hub(schoolId, studentId, user));
+    // A teacher sees a student they teach: class, attendance and report cards; not fees, transfers or who recorded what
+    await assertTeacherTeachesStudent(this.prisma, schoolId, user.id, studentId);
+    const hub = await this.studentHub.hub(schoolId, studentId, user);
+    return ResponseDto.ok({
+      ...hub,
+      fees: null,
+      transfers: [],
+      removable: false,
+      leaving: hub.leaving ? { ...hub.leaving, by: null, undoUntil: null } : null,
+    });
   }
 
   @Post(':id/withdraw')
