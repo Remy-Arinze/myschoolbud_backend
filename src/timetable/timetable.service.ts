@@ -1207,17 +1207,16 @@ export class TimetableService {
    * This replaces the N-request waterfall from the frontend edit table with
    * a single round-trip, eliminating partial-save failures and race conditions.
    *
-   * Teacher/room conflict detection is intentionally NOT re-run here because:
-   *   - The frontend already validates overlaps before calling this endpoint
-   *   - The payload represents the admin's final intended state
-   *   - Re-running per-period conflict detection in a transaction would require
-   *     intermediate state awareness that Prisma doesn't support cleanly
+   * Before writing, teacher clashes with other classes are checked (findTeacherClashes) and the
+   * save is refused if any teacher would be in two rooms at once. After writing, a Secondary
+   * class's subject teachers ("who teaches what") are synced from its lessons, as the one-lesson
+   * create/update does, so score sheets follow the timetable.
    */
   async replaceTimetable(
     schoolId: string,
     dto: ReplaceTimetableDto,
     reason: ChangeReason = 'edit',
-  ): Promise<{ replaced: number }> {
+  ): Promise<{ replaced: number; notices: string[] }> {
     if (!dto.classId && !dto.classArmId) {
       throw new BadRequestException('Either classId or classArmId must be provided');
     }
@@ -1316,12 +1315,83 @@ export class TimetableService {
       }),
     ]);
 
+    // Who teaches what follows the timetable (Secondary arms; Primary has one class teacher)
+    const notices =
+      classArm && classArm.classLevel.type === 'SECONDARY'
+        ? await this.syncSubjectTeachers(classArm.id, term.academicSessionId, periodsToCreate)
+        : [];
+
     if (dto.notify !== false) {
       this.announceChanges(schoolId, term, [
         { classId: dto.classArmId ? null : dto.classId, classArmId: dto.classArmId, label: '', before, after: periodsToCreate },
       ], reason);
     }
-    return { replaced: createResult.count };
+    return { replaced: createResult.count, notices };
+  }
+
+  /**
+   * Make a Secondary arm's subject assignments match its saved lessons, in one read and one
+   * write. Each subject goes to the teacher who takes most of its lessons. Missing assignments
+   * are created; one held by someone else moves over, with a notice naming both. Subjects no
+   * longer on the timetable keep their assignment (the one-lesson path never removes either).
+   */
+  private async syncSubjectTeachers(
+    classArmId: string,
+    sessionId: string,
+    periods: Array<{ type: string; subjectId: string | null; teacherId: string | null; optionBlockId?: string | null }>,
+  ): Promise<string[]> {
+    const counts = new Map<string, Map<string, number>>();
+    for (const p of periods) {
+      if (p.type !== PeriodType.LESSON || !p.subjectId || !p.teacherId || p.optionBlockId) continue;
+      const bySubject = counts.get(p.subjectId) ?? new Map<string, number>();
+      bySubject.set(p.teacherId, (bySubject.get(p.teacherId) ?? 0) + 1);
+      counts.set(p.subjectId, bySubject);
+    }
+    if (!counts.size) return [];
+    const wanted = new Map<string, string>();
+    for (const [subjectId, byTeacher] of counts) {
+      wanted.set(subjectId, [...byTeacher.entries()].sort((a, b) => b[1] - a[1])[0][0]);
+    }
+
+    const [existing, teachers, subjects, arm] = await Promise.all([
+      this.prisma.classTeacher.findMany({
+        where: { classArmId, sessionId, subjectId: { in: [...wanted.keys()] } },
+        select: { id: true, subjectId: true, teacherId: true },
+      }),
+      this.prisma.teacher.findMany({
+        where: { id: { in: [...new Set(wanted.values())] } },
+        select: { id: true, firstName: true, lastName: true },
+      }),
+      this.prisma.subject.findMany({ where: { id: { in: [...wanted.keys()] } }, select: { id: true, name: true } }),
+      this.prisma.classArm.findUnique({ where: { id: classArmId }, select: { name: true, classLevel: { select: { name: true } } } }),
+    ]);
+    const held = new Map(existing.map((e) => [e.subjectId as string, e]));
+    const moving = existing.filter((e) => e.teacherId !== wanted.get(e.subjectId as string));
+    const previous = moving.length
+      ? await this.prisma.teacher.findMany({
+          where: { id: { in: [...new Set(moving.map((e) => e.teacherId))] } },
+          select: { id: true, firstName: true, lastName: true },
+        })
+      : [];
+    const nameOf = new Map([...teachers, ...previous].map((t) => [t.id, `${t.firstName} ${t.lastName}`.trim()]));
+    const subjectName = new Map(subjects.map((x) => [x.id, x.name]));
+    const className = arm ? `${arm.classLevel.name} ${arm.name}` : 'this class';
+
+    const create = [...wanted.entries()]
+      .filter(([subjectId]) => !held.has(subjectId))
+      .map(([subjectId, teacherId]) => ({ classArmId, subjectId, sessionId, teacherId, isPrimary: false, isFormTeacher: false }));
+    const ops: any[] = [];
+    if (create.length) ops.push(this.prisma.classTeacher.createMany({ data: create, skipDuplicates: true }));
+    for (const e of moving) {
+      ops.push(this.prisma.classTeacher.update({ where: { id: e.id }, data: { teacherId: wanted.get(e.subjectId as string)! } }));
+    }
+    if (ops.length) await this.prisma.$transaction(ops);
+
+    return moving.map(
+      (e) =>
+        `${subjectName.get(e.subjectId as string) ?? 'A subject'} in ${className} moved from ${nameOf.get(e.teacherId) ?? 'another teacher'} ` +
+        `to ${nameOf.get(wanted.get(e.subjectId as string)!) ?? 'the timetabled teacher'}, to match the timetable.`,
+    );
   }
 
   /** Throws unless the term belongs to the school and hasn't ended. */

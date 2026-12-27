@@ -233,7 +233,7 @@ export class TimetableController {
   async replaceTimetable(
     @Param('schoolId') schoolId: string,
     @Body() dto: ReplaceTimetableDto
-  ): Promise<ResponseDto<{ replaced: number }>> {
+  ): Promise<ResponseDto<{ replaced: number; notices: string[] }>> {
     const data = await this.timetableService.replaceTimetable(schoolId, dto);
     return ResponseDto.ok(data, `Timetable replaced: ${data.replaced} periods saved`);
   }
