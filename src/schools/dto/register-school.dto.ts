@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, IsEmail, IsOptional, IsBoolean, ValidateNested, MinLength, MaxLength, IsNotEmpty } from 'class-validator';
+import { IsString, IsEmail, IsOptional, IsBoolean, IsIn, ValidateNested, MinLength, MaxLength, IsNotEmpty } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { sanitizeString, sanitizeEmail, sanitizePhone, sanitizeOptionalString } from '../../common/utils/sanitize.util';
 
@@ -52,7 +52,47 @@ export class RegisterSchoolLevelsDto {
     tertiary?: boolean;
 }
 
+/** Who is registering: the proprietor, or someone who runs the school for them */
+export const REGISTRANT_ROLES = ['PROPRIETOR', 'PRINCIPAL', 'HEAD_TEACHER', 'ADMINISTRATOR'] as const;
+export type RegistrantRole = (typeof REGISTRANT_ROLES)[number];
+
+/** The proprietor, named by a principal or administrator who registers for them (invited once the school is verified) */
+export class RegisterSchoolProprietorDto {
+    @IsString()
+    @MinLength(2)
+    @MaxLength(100)
+    @Transform(({ value }) => sanitizeString(value, 100))
+    firstName: string;
+
+    @IsString()
+    @MinLength(2)
+    @MaxLength(100)
+    @Transform(({ value }) => sanitizeString(value, 100))
+    lastName: string;
+
+    @IsEmail({}, { message: 'Please provide a valid email address for the proprietor' })
+    @Transform(({ value }) => sanitizeEmail(value) ?? value ?? '')
+    email: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(20)
+    @Transform(({ value }) => sanitizePhone(value) ?? undefined)
+    phone?: string;
+}
+
 export class RegisterSchoolDto {
+    @ApiPropertyOptional({ enum: REGISTRANT_ROLES, default: 'PROPRIETOR', description: 'Is the person registering the proprietor, or do they run the school for them?' })
+    @IsOptional()
+    @IsIn(REGISTRANT_ROLES as unknown as string[])
+    registrantRole?: RegistrantRole;
+
+    @ApiPropertyOptional({ description: 'The proprietor, when someone else registers (optional: they can be added later)' })
+    @IsOptional()
+    @ValidateNested()
+    @Type(() => RegisterSchoolProprietorDto)
+    proprietor?: RegisterSchoolProprietorDto;
+
     @ApiProperty({ description: 'School name' })
     @IsString({ message: 'School name must be a string' })
     @IsNotEmpty({ message: 'School name is required' })

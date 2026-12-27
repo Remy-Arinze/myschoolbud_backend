@@ -83,6 +83,9 @@ export class OwnershipService {
             invitedAt: claim.createdAt,
             inviteExpiresAt: claim.inviteExpiresAt,
             accepted: !!claim.acceptedAt,
+            /** False for a proprietor named at registration: their invitation goes out once the school is verified */
+            inviteSent: !!claim.inviteExpiresAt,
+            isYou: !!claim.userId && claim.userId === viewer.id,
             submittedAt: claim.verification?.submittedAt ?? null,
           }
         : null,
@@ -538,7 +541,10 @@ export class OwnershipService {
     if (d.checklist.some((c) => !c.done)) throw new BadRequestException('Some documents on the checklist are missing.');
     if (!d.checks.some((c) => c.result === 'CONFIRMED')) throw new BadRequestException('Log a call or visit that confirmed it before approving.');
 
-    if (d.kind !== 'OWNERSHIP' && d.school.registrationStatus !== 'VERIFIED') await this.superSchools.verifySchool(d.school.id, viewer.id);
+    if (d.kind !== 'OWNERSHIP' && d.school.registrationStatus !== 'VERIFIED') {
+      await this.superSchools.verifySchool(d.school.id, viewer.id);
+      await this.sendWaitingInvite(d.school.id);
+    }
     if (d.claimant) await this.activateOwner(d.claimant.id);
     await this.prisma.verificationReview.update({
       where: { id: reviewId },
@@ -581,6 +587,24 @@ export class OwnershipService {
   async clearLightCheck(ownershipId: string) {
     await this.prisma.schoolOwnership.update({ where: { id: ownershipId }, data: { needsLightCheck: false } });
     return { ok: true };
+  }
+
+  /** A proprietor named at registration is invited once the school is verified */
+  private async sendWaitingInvite(schoolId: string) {
+    const claim = await this.prisma.schoolOwnership.findFirst({
+      where: { schoolId, status: 'INVITED', userId: null, inviteExpiresAt: null, acceptedAt: null },
+      include: { school: { select: { name: true } } },
+    });
+    if (!claim) return;
+    const inviter = claim.invitedById
+      ? await this.prisma.user.findUnique({ where: { id: claim.invitedById }, select: { firstName: true, lastName: true } })
+      : null;
+    const token = randomBytes(32).toString('hex');
+    await this.prisma.schoolOwnership.update({
+      where: { id: claim.id },
+      data: { inviteTokenHash: hashToken(token), inviteExpiresAt: new Date(Date.now() + INVITE_DAYS * 86_400_000) },
+    });
+    await this.sendInvite(schoolId, claim.school.name, claim.email, claim.firstName, [inviter?.firstName, inviter?.lastName].filter(Boolean).join(' ') || claim.school.name, token);
   }
 
   private async activateOwner(ownershipId: string) {

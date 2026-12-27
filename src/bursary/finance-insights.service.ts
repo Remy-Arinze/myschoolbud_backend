@@ -85,8 +85,16 @@ export class FinanceInsightsService {
   /** The school's owner; picked and saved on first use for schools created after the backfill. */
   private async ownerOf(schoolId: string) {
     const sel = { id: true, firstName: true, lastName: true } as const;
+    // A proprietor Schoolbud confirmed is the owner; their admin seat, if they have one, sees revenue
+    const confirmed = await this.prisma.schoolOwnership.findFirst({ where: { schoolId, status: 'ACTIVE' }, select: { userId: true } });
+    if (confirmed) {
+      return confirmed.userId ? this.prisma.schoolAdmin.findFirst({ where: { schoolId, userId: confirmed.userId }, select: sel }) : null;
+    }
     const owner = await this.prisma.schoolAdmin.findFirst({ where: { schoolId, isOwner: true }, select: sel });
     if (owner) return owner;
+    // Someone else registered and named a proprietor who isn't confirmed yet: don't guess the owner from titles
+    const claimed = await this.prisma.schoolOwnership.findFirst({ where: { schoolId, status: { in: ['INVITED', 'IN_REVIEW'] } }, select: { userId: true } });
+    if (claimed && !claimed.userId) return null;
     const candidates = await this.prisma.schoolAdmin.findMany({
       where: { schoolId, OR: [{ role: { in: OWNER_TITLES, mode: 'insensitive' } }, { accessTier: 'PRINCIPAL' }] },
       orderBy: { createdAt: 'asc' },

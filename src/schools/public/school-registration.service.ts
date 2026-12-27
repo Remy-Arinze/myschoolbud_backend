@@ -6,7 +6,15 @@ import { SchoolValidatorService } from '../shared/school-validator.service';
 import { RegisterSchoolDto, RegisterSchoolResponseDto } from '../dto/register-school.dto';
 import { generateSecurePasswordHash } from '../../common/utils/password.utils';
 import { PortalsService } from '../../portals/portals.service';
-import { AdminAccessTier } from '../dto/permission.dto';
+import { AdminAccessTier, uniqueTitleDisplayName } from '../dto/permission.dto';
+import type { RegistrantRole } from '../dto/register-school.dto';
+
+const REGISTRANT_TITLE: Record<RegistrantRole, string> = {
+    PROPRIETOR: 'school_owner',
+    PRINCIPAL: 'principal',
+    HEAD_TEACHER: 'head_teacher',
+    ADMINISTRATOR: 'Administrator',
+};
 import { AuthService } from '../../auth/auth.service';
 
 @Injectable()
@@ -41,6 +49,12 @@ export class SchoolRegistrationService {
             registrationNote,
             slug: requestedSlug,
         } = dto;
+        const registrantRole = dto.registrantRole ?? 'PROPRIETOR';
+        const isProprietor = registrantRole === 'PROPRIETOR';
+        const named = !isProprietor ? dto.proprietor : undefined;
+        if (named && named.email.toLowerCase().trim() === owner.email.toLowerCase().trim()) {
+            throw new BadRequestException('If you are the proprietor, choose “I am the proprietor” instead of naming yourself.');
+        }
 
         // 1. Sanitize inputs
         const sanitizedName = this.sanitizeString(schoolName, 3, 200);
@@ -134,12 +148,40 @@ export class SchoolRegistrationService {
                         firstName: owner.firstName.trim(),
                         lastName: owner.lastName.trim(),
                         phone: owner.phone.trim(),
-                        role: 'school_owner',
-                        // The owner must never be locked out of their own school.
+                        // Their real title: the proprietor, or the principal / head / administrator running it for them
+                        role: REGISTRANT_TITLE[registrantRole],
+                        // Whoever registers runs the school day to day, so they hold principal-level access
                         accessTier: AdminAccessTier.PRINCIPAL,
                         schoolId: school.id,
                         userId: user.id,
                     },
+                });
+
+                // The review Schoolbud runs before everything opens: one submission covers the school and,
+                // when the registrant owns it, their ownership too. Someone named as proprietor is invited once
+                // the school is verified.
+                const ownership =
+                    isProprietor || named
+                        ? await tx.schoolOwnership.create({
+                              data: {
+                                  schoolId: school.id,
+                                  userId: isProprietor ? user.id : null,
+                                  status: 'INVITED',
+                                  activeKey: school.id,
+                                  firstName: isProprietor ? owner.firstName.trim() : named!.firstName.trim(),
+                                  lastName: isProprietor ? owner.lastName.trim() : named!.lastName.trim(),
+                                  email: isProprietor ? sanitizedOwnerEmail : named!.email.toLowerCase().trim(),
+                                  phone: isProprietor ? owner.phone.trim() : named!.phone?.trim() || null,
+                                  source: 'REGISTRATION',
+                                  invitedById: isProprietor ? null : user.id,
+                                  acceptedAt: isProprietor ? new Date() : null,
+                              },
+                          })
+                        : null;
+                await tx.verificationReview.create({
+                    data: isProprietor
+                        ? { schoolId: school.id, kind: 'SCHOOL_AND_OWNERSHIP', ownershipId: ownership!.id }
+                        : { schoolId: school.id, kind: 'SCHOOL' },
                 });
 
                 return { school, user };
@@ -162,7 +204,7 @@ export class SchoolRegistrationService {
                     result.user.id,
                     sanitizedOwnerEmail,
                     `${owner.firstName.trim()} ${owner.lastName.trim()}`,
-                    'School Owner',
+                    isProprietor ? 'School Owner' : uniqueTitleDisplayName(REGISTRANT_TITLE[registrantRole]),
                     ownerPublicId,
                     sanitizedName,
                     undefined,
