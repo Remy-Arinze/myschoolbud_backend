@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Injectable, BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Logger, NotFoundException } from '@nestjs/common';
 import { hasRoomForStudents } from '../subscriptions/plan-access';
 import { PrismaService } from '../database/prisma.service';
 import { SchoolRepository } from '../schools/domain/repositories/school.repository';
@@ -29,6 +29,11 @@ import { AdmissionStagesService, OPEN_STAGES } from './admission-stages.service'
 import { ApplicationFeeService } from './application-fee.service';
 @Injectable()
 export class StudentAdmissionService {
+  /** Public form limits: applications a school takes in an hour, and confirmation emails one address gets a day. */
+  static readonly SCHOOL_HOURLY_CAP = 60;
+  static readonly EMAILS_PER_ADDRESS_PER_DAY = 3;
+  private readonly logger = new Logger(StudentAdmissionService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly schoolRepository: SchoolRepository,
@@ -271,8 +276,16 @@ export class StudentAdmissionService {
    * Submit an admission application (public)
    */
   async submitApplication(schoolId: string, dto: SubmitAdmissionApplicationDto) {
-    // One round: the school, its admission settings, and whether this email is already a student or applicant
-    const [school, admissionPolicy, existingUser, alreadyApplied] = await Promise.all([
+    // A bot filled the hidden box: turn it away without saying why
+    if (dto.website?.trim()) {
+      throw new BadRequestException('Could not send the application. Try again.');
+    }
+    const contactsGiven = [dto.email, dto.parentEmail].filter((e): e is string => !!e?.trim()).map((e) => e.trim().toLowerCase());
+    const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    // One round: the school, its admission settings, whether this email is already a student or applicant,
+    // and the two abuse limits below
+    const [school, admissionPolicy, existingUser, alreadyApplied, schoolLastHour, sentToContactToday] = await Promise.all([
       this.schoolRepository.findById(schoolId),
       this.schoolSettingsService.getAdmissionPolicy(schoolId),
       dto.email
@@ -296,6 +309,18 @@ export class StudentAdmissionService {
         },
         select: { id: true },
       }),
+      this.prisma.admissionApplication.count({ where: { schoolId, createdAt: { gte: hourAgo } } }),
+      contactsGiven.length
+        ? this.prisma.admissionApplication.count({
+            where: {
+              createdAt: { gte: dayAgo },
+              OR: contactsGiven.flatMap((e) => [
+                { email: { equals: e, mode: 'insensitive' as const } },
+                { parentEmail: { equals: e, mode: 'insensitive' as const } },
+              ]),
+            },
+          })
+        : 0,
     ]);
     if (!dto.email && !dto.parentEmail) {
       throw new BadRequestException("Give the child's email or a parent's email, so the school can reply.");
@@ -315,6 +340,10 @@ export class StudentAdmissionService {
     if (admissionPolicy.applicationDeadline && new Date() > admissionPolicy.applicationDeadline) {
       throw new BadRequestException('The application deadline has passed.');
     }
+    // A flood against one school (far beyond a busy admissions day) waits a while
+    if (schoolLastHour >= StudentAdmissionService.SCHOOL_HOURLY_CAP) {
+      throw new HttpException('This school is getting a lot of applications right now. Try again in a few minutes.', HttpStatus.TOO_MANY_REQUESTS);
+    }
 
     const formFields = (admissionPolicy.formFields as Array<{
       key: string;
@@ -323,7 +352,7 @@ export class StudentAdmissionService {
       visible?: boolean;
     }> | null) ?? [];
     const dtoRecord = dto as unknown as Record<string, unknown>;
-    const systemKeys = new Set(['classLevel', 'classArmId', 'academicYear', 'profileImage']);
+    const systemKeys = new Set(['classLevel']);
     const allowedKeys = new Set([...formFields.map((f) => f.key), ...systemKeys]);
     if (formFields.length > 0) {
       for (const [key, value] of Object.entries(dtoRecord)) {
@@ -346,9 +375,9 @@ export class StudentAdmissionService {
     }
 
     if (existingUser?.studentProfile) {
+      // Blocked on purpose (decided 12/27): better than a school admitting a child who is already enrolled
       throw new ConflictException(
-        `${dto.email} already belongs to a student on Schoolbud. ` +
-        `Ask the current school for a transfer code instead of applying again.`
+        "This email has already been registered. Use a different email for the child, or leave the child's email empty."
       );
     }
     if (alreadyApplied) {
@@ -372,9 +401,8 @@ export class StudentAdmissionService {
         address: dto.address,
         nationality: dto.nationality || '',
         state: dto.state || '',
+        // The school picks the class arm and year when it admits; the public form only names a class
         classLevel: dto.classLevel,
-        classArmId: dto.classArmId,
-        academicYear: dto.academicYear,
         parentName: dto.parentName || '',
         parentPhone: dto.parentPhone || '',
         parentEmail: dto.parentEmail,
@@ -390,8 +418,12 @@ export class StudentAdmissionService {
       },
     });
 
-    // Confirmation with the private status link, to the child and/or the parent
-    for (const email of this.contacts(application)) {
+    // Confirmation with the private status link, to the child and/or the parent. An address that has
+    // had 3 already today gets no more: the form can't be used to flood someone's inbox. The family
+    // still sees the link on screen.
+    const mayEmail = sentToContactToday < StudentAdmissionService.EMAILS_PER_ADDRESS_PER_DAY;
+    if (!mayEmail) this.logger.warn(`Application ${application.id}: confirmation email skipped (daily cap for its address)`);
+    for (const email of mayEmail ? this.contacts(application) : []) {
       void this.emailService
         .sendApplicationReceivedEmail(email, `${dto.firstName} ${dto.lastName}`, school.name, application.statusToken!, schoolId)
         .catch(() => undefined);

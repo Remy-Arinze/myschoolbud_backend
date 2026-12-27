@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Param } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, NotFoundException } from '@nestjs/common';
 import { hasRoomForStudents } from '../subscriptions/plan-access';
 import { Throttle } from '@nestjs/throttler';
 import { PrismaService } from '../database/prisma.service';
@@ -56,8 +56,10 @@ export class PublicController {
   @ApiOperation({ summary: 'Get public admission form configuration for a school' })
   async getAdmissionConfig(@Param('id') schoolId: string): Promise<ResponseDto<any>> {
     // The form also offers the school's real classes to choose from
-    const [policy, levels, room] = await Promise.all([
-      this.schoolSettingsService.getAdmissionPolicy(schoolId),
+    const [school, policy, levels, room] = await Promise.all([
+      this.prisma.school.findFirst({ where: { id: schoolId, isActive: true }, select: { registrationStatus: true } }),
+      // Creates a school's default settings on first use, so it fails for an unknown id: the school check answers that
+      this.schoolSettingsService.getAdmissionPolicy(schoolId).catch(() => null),
       this.prisma.classLevel.findMany({
         where: { schoolId, isActive: true },
         orderBy: [{ type: 'asc' }, { level: 'asc' }],
@@ -65,9 +67,11 @@ export class PublicController {
       }),
       hasRoomForStudents(this.prisma, schoolId),
     ]);
+    if (!school || !policy) throw new NotFoundException('School not found');
     return ResponseDto.ok(
       {
-        applicationsOpen: policy.applicationsOpen && room,
+        // Same rule as submitting: only a verified school takes applications
+        applicationsOpen: policy.applicationsOpen && room && school.registrationStatus === 'VERIFIED',
         applicationDeadline: policy.applicationDeadline,
         formFields: policy.formFields,
         documentRequirements: policy.documentRequirements,

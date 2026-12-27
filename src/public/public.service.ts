@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 
 export interface PublicSchool {
@@ -127,7 +127,7 @@ export class PublicService {
     });
 
     if (!school) {
-      throw new Error('School not found or inactive');
+      throw new NotFoundException('School not found');
     }
 
     const { branding, ...rest } = school;
