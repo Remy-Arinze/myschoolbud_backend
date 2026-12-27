@@ -56,6 +56,7 @@ import { BackupModule } from './backup/backup.module';
 import { PortalsModule } from './portals/portals.module';
 import { BudModule } from './bud/bud.module';
 import { BursaryModule } from './bursary/bursary.module';
+import { ProprietorModule } from './proprietor/proprietor.module';
 
 @Module({
   imports: [
@@ -125,6 +126,7 @@ import { BursaryModule } from './bursary/bursary.module';
     BackupModule,
     BudModule,
     BursaryModule,
+    ProprietorModule,
     SearchModule,
   ],
   controllers: [AppController],

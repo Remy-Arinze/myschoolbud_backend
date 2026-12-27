@@ -114,6 +114,11 @@ export class FinanceInsightsService {
 
   async insights(schoolId: string, userId: string) {
     await this.assertCanView(schoolId, userId);
+    return this.figures(schoolId);
+  }
+
+  /** The numbers themselves, with no access check: callers check first (the owner's screen, the proprietor view). */
+  async figures(schoolId: string) {
     const now = new Date();
 
     // ---- terms (latest 6) and the bills that belong to each. A school with Primary and
@@ -193,6 +198,9 @@ export class FinanceInsightsService {
         short: `${shortTerm(t.number)} ${t.sessionName.replace(/^\d{2}(\d{2})\s*\/\s*\d{2}(\d{2})$/, '$1/$2')}`,
         number: t.number,
         sessionName: t.sessionName,
+        startDate: t.startDate,
+        endDate: t.endDate,
+        termIds: t.termIds,
         isCurrent: t.id === current?.id,
         billed,
         collected,
