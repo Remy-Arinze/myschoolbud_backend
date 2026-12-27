@@ -35,7 +35,11 @@ export class SchoolRegistrationService {
      * Creates school + principal user in PENDING state.
      * No password is generated — that happens on verification.
      */
-    async registerSchool(dto: RegisterSchoolDto): Promise<RegisterSchoolResponseDto> {
+    async registerSchool(
+        dto: RegisterSchoolDto,
+        /** A confirmed proprietor adding a school from their view: they own it from the start, and one review covers both */
+        opts: { proprietorUserId?: string } = {},
+    ): Promise<RegisterSchoolResponseDto> {
         const {
             schoolName,
             schoolEmail,
@@ -52,6 +56,7 @@ export class SchoolRegistrationService {
         const registrantRole = dto.registrantRole ?? 'PROPRIETOR';
         const isProprietor = registrantRole === 'PROPRIETOR';
         const named = !isProprietor ? dto.proprietor : undefined;
+        const addedBy = !isProprietor && named ? opts.proprietorUserId : undefined;
         if (named && named.email.toLowerCase().trim() === owner.email.toLowerCase().trim()) {
             throw new BadRequestException('If you are the proprietor, choose “I am the proprietor” instead of naming yourself.');
         }
@@ -165,21 +170,21 @@ export class SchoolRegistrationService {
                         ? await tx.schoolOwnership.create({
                               data: {
                                   schoolId: school.id,
-                                  userId: isProprietor ? user.id : null,
+                                  userId: isProprietor ? user.id : (addedBy ?? null),
                                   status: 'INVITED',
                                   activeKey: school.id,
                                   firstName: isProprietor ? owner.firstName.trim() : named!.firstName.trim(),
                                   lastName: isProprietor ? owner.lastName.trim() : named!.lastName.trim(),
                                   email: isProprietor ? sanitizedOwnerEmail : named!.email.toLowerCase().trim(),
                                   phone: isProprietor ? owner.phone.trim() : named!.phone?.trim() || null,
-                                  source: 'REGISTRATION',
-                                  invitedById: isProprietor ? null : user.id,
-                                  acceptedAt: isProprietor ? new Date() : null,
+                                  source: addedBy ? 'ADDED' : 'REGISTRATION',
+                                  invitedById: isProprietor || addedBy ? null : user.id,
+                                  acceptedAt: isProprietor || addedBy ? new Date() : null,
                               },
                           })
                         : null;
                 await tx.verificationReview.create({
-                    data: isProprietor
+                    data: isProprietor || addedBy
                         ? { schoolId: school.id, kind: 'SCHOOL_AND_OWNERSHIP', ownershipId: ownership!.id }
                         : { schoolId: school.id, kind: 'SCHOOL' },
                 });

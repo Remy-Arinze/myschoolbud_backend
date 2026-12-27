@@ -1,9 +1,11 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { SubscriptionTier } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { FinanceInsightsService } from '../bursary/finance-insights.service';
 import { TeachingBoardService } from '../timetable/teaching-board.service';
 import type { LoadAnalysis } from '../timetable/teaching-load';
+import { SchoolRegistrationService } from '../schools/public/school-registration.service';
+import type { RegisterSchoolDto } from '../schools/dto/register-school.dto';
 
 const DAY = 86_400_000;
 const WEEK = 7 * DAY;
@@ -25,6 +27,7 @@ export class ProprietorService {
     private readonly prisma: PrismaService,
     private readonly insights: FinanceInsightsService,
     private readonly board: TeachingBoardService,
+    private readonly registration: SchoolRegistrationService,
   ) {}
 
   /** The schools this person owns, confirmed by Schoolbud */
@@ -516,5 +519,75 @@ export class ProprietorService {
         .map((a) => `${a.classLevel.name} ${a.name}`.trim()),
       sections: sections.filter((x): x is NonNullable<typeof x> => !!x),
     };
+  }
+
+  // ------------------------------------------------------------------ several schools
+
+  /**
+   * Every school side by side, and totals. Only schools whose plan includes the view count
+   * (decided 12/26: across several schools, only Pro and up show); the rest are listed apart.
+   */
+  async overview(userId: string) {
+    const schools = await this.schools(userId);
+    if (!schools.length) throw new ForbiddenException('Only a confirmed proprietor can see this.');
+    const open = schools.filter((s) => s.viewOpen);
+    const now = new Date();
+    const rows = await Promise.all(
+      open.map(async (school) => {
+        try {
+          const { owedAging: _a, needs, ...f } = await this.homeFigures(school.id, now);
+          return { school, needs: needs.length, ...f };
+        } catch {
+          return { school, failed: true as const };
+        }
+      }),
+    );
+    const ok = rows.filter((r): r is Extract<(typeof rows)[number], { students: unknown }> => 'students' in r);
+    const sum = (f: (r: (typeof ok)[number]) => number) => ok.reduce((a, r) => a + f(r), 0);
+    const marks = sum((r) => r.attendance?.marked ?? 0);
+    const before = ok.every((r) => r.money.collectedBefore !== null) ? sum((r) => r.money.collectedBefore ?? 0) : null;
+    const studentsBefore = ok.every((r) => r.students.before !== null) ? sum((r) => r.students.before ?? 0) : null;
+    const collected = sum((r) => r.money.collected);
+    const students = sum((r) => r.students.now);
+    return {
+      totals: {
+        schools: ok.length,
+        students,
+        studentsChange: studentsBefore ? (students - studentsBefore) / studentsBefore : null,
+        billed: sum((r) => r.money.billed),
+        collected,
+        collectedChange: before ? (collected - before) / before : null,
+        owed: sum((r) => r.money.owed),
+        attendance: marks ? sum((r) => (r.attendance ? r.attendance.rate * r.attendance.marked : 0)) / marks : null,
+        released: sum((r) => r.results.released),
+        classes: sum((r) => r.results.classes),
+        needs: sum((r) => r.needs),
+      },
+      schools: rows,
+      notIncluded: schools.filter((s) => !s.viewOpen),
+    };
+  }
+
+  /**
+   * A confirmed proprietor adds a school. The person who runs it gets the school's first login, as at
+   * sign-up; the proprietor owns it from the start, and one review covers the school's documents and
+   * their proof of owning it.
+   */
+  async addSchool(userId: string, dto: Omit<RegisterSchoolDto, 'proprietor'>) {
+    const [owned, me] = await Promise.all([
+      this.prisma.schoolOwnership.count({ where: { userId, status: 'ACTIVE' } }),
+      this.prisma.user.findUnique({ where: { id: userId }, select: { firstName: true, lastName: true, email: true, phone: true } }),
+    ]);
+    if (!owned || !me) throw new ForbiddenException('Only a confirmed proprietor can add a school here. New owners register at sign-up.');
+    if (!dto.registrantRole || dto.registrantRole === 'PROPRIETOR') throw new BadRequestException('Choose who runs the school: principal, head teacher or administrator.');
+    if (dto.owner.email.toLowerCase().trim() === (me.email ?? '').toLowerCase()) {
+      throw new BadRequestException('Name the person who runs the school day to day; they get their own login.');
+    }
+    const r = await this.registration.registerSchool(
+      { ...dto, proprietor: { firstName: me.firstName, lastName: me.lastName, email: me.email!, phone: me.phone ?? undefined } } as RegisterSchoolDto,
+      { proprietorUserId: userId },
+    );
+    const school = await this.prisma.school.findFirst({ where: { name: r.schoolName }, orderBy: { createdAt: 'desc' }, select: { id: true, name: true } });
+    return { school, runnerEmail: r.email };
   }
 }

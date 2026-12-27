@@ -137,6 +137,7 @@ import { SchoolLifecycleModule } from './lifecycle/school-lifecycle.module';
   ],
   exports: [
     SuperAdminSchoolsService,
+    SchoolRegistrationService,
     SchoolAdminSchoolsService,
     AdminService,
     TeacherService,

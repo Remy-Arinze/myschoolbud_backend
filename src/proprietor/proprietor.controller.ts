@@ -1,4 +1,7 @@
-import { Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { OmitType } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import { RegisterSchoolDto } from '../schools/dto/register-school.dto';
 import { UserRole } from '@prisma/client';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -8,6 +11,9 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { ProprietorService } from './proprietor.service';
 import { ResponseDto } from '../common/dto/response.dto';
+
+/** A new school from the proprietor view: its details and the person who runs it (registrantRole + owner) */
+class AddSchoolDto extends OmitType(RegisterSchoolDto, ['proprietor'] as const) {}
 
 /** The proprietor view. Read-only; the service lets in only a proprietor Schoolbud confirmed. */
 @ApiTags('Proprietor')
@@ -21,6 +27,19 @@ export class ProprietorController {
   @ApiOperation({ summary: 'Schools I own, and whether their plan includes the proprietor view' })
   async schools(@CurrentUser() user: { id: string }) {
     return ResponseDto.ok(await this.svc.schools(user.id));
+  }
+
+  @Get('overview')
+  @ApiOperation({ summary: 'All schools side by side, with totals (Pro and up only)' })
+  async overview(@CurrentUser() user: { id: string }) {
+    return ResponseDto.ok(await this.svc.overview(user.id));
+  }
+
+  @Post('schools')
+  @Throttle({ standard: { ttl: 3_600_000, limit: 10 } })
+  @ApiOperation({ summary: 'Add a school: its details and who runs it; one review covers the school and your ownership' })
+  async addSchool(@Body() dto: AddSchoolDto, @CurrentUser() user: { id: string }) {
+    return ResponseDto.ok(await this.svc.addSchool(user.id, dto));
   }
 
   @Get('schools/:schoolId/home')

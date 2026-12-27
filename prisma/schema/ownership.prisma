@@ -42,7 +42,7 @@ model SchoolOwnership {
   email     String
   phone     String?
 
-  /// REGISTRATION | INVITE | MIGRATION | HANDOVER
+  /// REGISTRATION | INVITE | MIGRATION | HANDOVER | ADDED (a confirmed proprietor added the school from their view)
   source      String
   invitedById String?
   /// sha256 of the invite token; cleared once accepted
