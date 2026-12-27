@@ -2,6 +2,8 @@ import { ForbiddenException, Injectable } from '@nestjs/common';
 import { SubscriptionTier } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { FinanceInsightsService } from '../bursary/finance-insights.service';
+import { TeachingBoardService } from '../timetable/teaching-board.service';
+import type { LoadAnalysis } from '../timetable/teaching-load';
 
 const DAY = 86_400_000;
 const WEEK = 7 * DAY;
@@ -22,6 +24,7 @@ export class ProprietorService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly insights: FinanceInsightsService,
+    private readonly board: TeachingBoardService,
   ) {}
 
   /** The schools this person owns, confirmed by Schoolbud */
@@ -55,7 +58,12 @@ export class ProprietorService {
   async home(schoolId: string, userId: string) {
     const school = await this.owned(schoolId, userId);
     if (!school.viewOpen) return { school, locked: true as const };
-    const now = new Date();
+    const { owedAging: _a, ...figures } = await this.homeFigures(schoolId);
+    return { school, locked: false as const, ...figures };
+  }
+
+  /** The home screen's figures, with no access check: the page and the Monday email both use them */
+  async homeFigures(schoolId: string, now = new Date()) {
     const f = await this.insights.figures(schoolId);
     const curIdx = f.terms.findIndex((t) => t.isCurrent);
     const cur = curIdx >= 0 ? f.terms[curIdx] : null;
@@ -65,7 +73,7 @@ export class ProprietorService {
     const then = prev ? new Date(new Date(prev.startDate).getTime() + into) : null;
 
     const [studentsNow, studentsThen, cashNow, cashThen, attNow, attThen, results] = await Promise.all([
-      this.studentsOn(schoolId, now),
+      this.studentsNow(schoolId),
       then ? this.studentsOn(schoolId, then) : Promise.resolve(null),
       cur ? this.cashIn(schoolId, new Date(cur.startDate), now) : Promise.resolve(0),
       prev && then ? this.cashIn(schoolId, new Date(prev.startDate), then) : Promise.resolve(null),
@@ -97,11 +105,10 @@ export class ProprietorService {
     if (attendance && attendance.before !== null && attendance.rate < attendance.before - 0.05)
       needs.push({ kind: 'ATTENDANCE', text: `Attendance this week is down to ${Math.round(attendance.rate * 100)}%.`, href: '/dashboard/proprietor' });
     if (termEnded && results.classes > 0 && results.released < results.classes)
-      needs.push({ kind: 'RESULTS', text: `The term has ended; results are out for ${results.released} of ${results.classes} classes.`, href: '/dashboard/proprietor' });
+      needs.push({ kind: 'RESULTS', text: `The term has ended; results are out for ${results.released} of ${results.classes} classes.`, href: '/dashboard/proprietor/academics' });
 
     return {
-      school,
-      locked: false as const,
+      owedAging: f.owed.aging,
       term: cur ? { label: cur.label, startDate: cur.startDate, endDate: cur.endDate, week: Math.floor(into / WEEK) + 1, ended: termEnded } : null,
       compareWith: prev ? { label: prev.label, on: then } : null,
       // No one on the roll then means the school wasn't using Schoolbud yet: nothing to compare with
@@ -113,10 +120,19 @@ export class ProprietorService {
     };
   }
 
-  /** Students on the roll on a date: enrolled by then and not yet left */
+  /** Students on the roll today */
+  private async studentsNow(schoolId: string) {
+    const rows = await this.prisma.enrollment.findMany({ where: { schoolId, isActive: true }, select: { studentId: true }, distinct: ['studentId'] });
+    return rows.length;
+  }
+
+  /**
+   * Students on the roll on a past date: enrolled by then and not yet left. Moving up a class closes the
+   * old enrollment without an end date, so only endedAt (leaving the school) counts as gone.
+   */
   private async studentsOn(schoolId: string, on: Date) {
     const rows = await this.prisma.enrollment.findMany({
-      where: { schoolId, enrollmentDate: { lte: on }, OR: [{ endedAt: null, isActive: true }, { endedAt: { gt: on } }] },
+      where: { schoolId, enrollmentDate: { lte: on }, OR: [{ endedAt: null }, { endedAt: { gt: on } }] },
       select: { studentId: true },
       distinct: ['studentId'],
     });
@@ -218,5 +234,287 @@ export class ProprietorService {
     }
     const many = [...by.values()].filter((o) => o.terms.size > 1);
     return { students: many.length, amount: many.reduce((a, o) => a + o.balance, 0) };
+  }
+
+  // ------------------------------------------------------------------ shared
+
+  /** This term and last, as the insights screen groups them (sections' terms merged) */
+  private async terms(schoolId: string) {
+    const { terms, current } = await this.insights.periods(schoolId);
+    const i = current ? terms.indexOf(current) : -1;
+    const shape = (t: (typeof terms)[number]) => ({ label: `${t.name} ${t.sessionName}`, startDate: t.startDate, endDate: t.endDate, termIds: t.termIds });
+    return { cur: i >= 0 ? shape(terms[i]) : null, prev: i > 0 ? shape(terms[i - 1]) : null };
+  }
+
+  /** Active class levels in order, with their arms */
+  private levels(schoolId: string) {
+    return this.prisma.classLevel.findMany({
+      where: { schoolId, isActive: true },
+      orderBy: [{ type: 'asc' }, { level: 'asc' }],
+      select: { id: true, name: true, level: true, type: true },
+    });
+  }
+
+  // ------------------------------------------------------------------ students
+
+  async students(schoolId: string, userId: string) {
+    const school = await this.owned(schoolId, userId);
+    if (!school.viewOpen) return { school, locked: true as const };
+    const now = new Date();
+    const { cur, prev } = await this.terms(schoolId);
+    const from = cur ? new Date(cur.startDate) : new Date(now.getTime() - 90 * DAY);
+    const into = cur ? Math.max(0, Math.min(now.getTime(), new Date(cur.endDate).getTime()) - from.getTime()) : 0;
+    const then = prev ? new Date(new Date(prev.startDate).getTime() + into) : null;
+
+    const [levels, nowRows, thenRows, students, applications, accepted, arrivals, left, transfersIn, transfersOut, owned] = await Promise.all([
+      this.levels(schoolId),
+      this.prisma.enrollment.findMany({ where: { schoolId, isActive: true }, select: { studentId: true, classArm: { select: { classLevelId: true } } } }),
+      then
+        ? this.prisma.enrollment.findMany({
+            where: { schoolId, enrollmentDate: { lte: then }, OR: [{ endedAt: null }, { endedAt: { gt: then } }] },
+            orderBy: { enrollmentDate: 'desc' },
+            select: { studentId: true, classArm: { select: { classLevelId: true } } },
+          })
+        : Promise.resolve([]),
+      this.prisma.student.groupBy({ by: ['gender'], where: { enrollments: { some: { schoolId, isActive: true } } }, _count: { _all: true } }),
+      this.prisma.admissionApplication.count({ where: { schoolId, createdAt: { gte: from } } }),
+      this.prisma.admissionApplication.count({ where: { schoolId, status: 'ACCEPTED', updatedAt: { gte: from } } }),
+      this.prisma.enrollment.findMany({ where: { schoolId, enrollmentDate: { gte: from } }, select: { studentId: true }, distinct: ['studentId'] }),
+      this.prisma.enrollment.groupBy({ by: ['endReason'], where: { schoolId, endedAt: { gte: from } }, _count: { _all: true } }),
+      this.prisma.transfer.count({ where: { toSchoolId: schoolId, status: 'COMPLETED', completedAt: { gte: from } } }),
+      this.prisma.transfer.findMany({ where: { fromSchoolId: schoolId, status: 'COMPLETED', completedAt: { gte: from } }, select: { toSchoolId: true } }),
+      this.prisma.schoolOwnership.findMany({ where: { userId, status: 'ACTIVE' }, select: { schoolId: true } }),
+    ]);
+
+    // Students new to the school this term: no enrollment here before the term began
+    const arrivedIds = arrivals.map((a) => a.studentId);
+    const earlier = arrivedIds.length
+      ? await this.prisma.enrollment.findMany({ where: { schoolId, studentId: { in: arrivedIds }, enrollmentDate: { lt: from } }, select: { studentId: true }, distinct: ['studentId'] })
+      : [];
+    const joined = arrivedIds.length - earlier.length;
+
+    // One count per student, at their class level then and now
+    const perLevel = (rows: Array<{ studentId: string; classArm: { classLevelId: string } | null }>) => {
+      const seen = new Set<string>();
+      const m = new Map<string, number>();
+      for (const r of rows) {
+        if (seen.has(r.studentId)) continue;
+        seen.add(r.studentId);
+        const k = r.classArm?.classLevelId ?? 'none';
+        m.set(k, (m.get(k) ?? 0) + 1);
+      }
+      return { m, total: seen.size };
+    };
+    const a = perLevel(nowRows);
+    const b = perLevel(thenRows);
+    const byLevel = levels
+      .map((l) => ({ name: l.name, section: l.type, now: a.m.get(l.id) ?? 0, before: then && b.total ? (b.m.get(l.id) ?? 0) : null }))
+      .filter((l) => l.now || l.before);
+    if (a.m.get('none')) byLevel.push({ name: 'No class yet', section: 'NONE', now: a.m.get('none')!, before: null });
+
+    const ownedIds = new Set(owned.map((o) => o.schoolId));
+    const REASON: Record<string, string> = { LEFT: 'Left', TRANSFERRED_OUT: 'Transferred out', GRADUATED: 'Graduated', EXPELLED: 'Expelled', DECEASED: 'Deceased', OTHER: 'Other' };
+    return {
+      school,
+      locked: false as const,
+      term: cur ? { label: cur.label } : null,
+      compareWith: prev ? { label: prev.label } : null,
+      total: { now: a.total, before: then && b.total ? b.total : null, change: then && b.total ? change(a.total, b.total) : null },
+      byLevel,
+      gender: students.map((g) => ({ gender: g.gender, count: g._count._all })),
+      thisTerm: {
+        applications,
+        accepted,
+        joined,
+        left: left.map((l) => ({ reason: REASON[l.endReason ?? ''] ?? 'Not given', count: l._count._all })).sort((x, y) => y.count - x.count),
+        transfersIn,
+        transfersOut: transfersOut.length,
+        /** Moved to another school this proprietor owns */
+        toYourSchools: transfersOut.filter((t) => t.toSchoolId && ownedIds.has(t.toSchoolId)).length,
+      },
+    };
+  }
+
+  // ------------------------------------------------------------------ academics
+
+  async academics(schoolId: string, userId: string) {
+    const school = await this.owned(schoolId, userId);
+    if (!school.viewOpen) return { school, locked: true as const };
+    const { cur } = await this.terms(schoolId);
+
+    // Release status this term, per class with students
+    const [arms, classResults] = await Promise.all([
+      this.prisma.classArm.findMany({
+        where: { classLevel: { schoolId }, isActive: true, enrollments: { some: { isActive: true } } },
+        select: { id: true, name: true, classLevel: { select: { name: true, level: true, type: true } } },
+      }),
+      cur ? this.prisma.classResult.findMany({ where: { schoolId, termId: { in: cur.termIds } }, select: { classArmId: true, status: true, releasedAt: true } }) : Promise.resolve([]),
+    ]);
+    const statusOf = new Map(classResults.map((r) => [r.classArmId, r]));
+    const release = arms
+      .sort((x, y) => `${x.classLevel.type}${String(x.classLevel.level).padStart(3, '0')}${x.name}`.localeCompare(`${y.classLevel.type}${String(y.classLevel.level).padStart(3, '0')}${y.name}`))
+      .map((arm) => ({ name: `${arm.classLevel.name} ${arm.name}`.trim(), status: statusOf.get(arm.id)?.status ?? 'OPEN', releasedAt: statusOf.get(arm.id)?.releasedAt ?? null }));
+
+    // The two latest terms with released report cards, sections merged by term and session
+    const releasedTerms = await this.prisma.studentTermReport.findMany({
+      where: { schoolId, releasedAt: { not: null } },
+      select: { termId: true },
+      distinct: ['termId'],
+    });
+    const termRows = releasedTerms.length
+      ? await this.prisma.term.findMany({
+          where: { id: { in: releasedTerms.map((t) => t.termId) } },
+          select: { id: true, name: true, number: true, startDate: true, academicSession: { select: { name: true } } },
+        })
+      : [];
+    const periods = new Map<string, { label: string; start: Date; ids: string[] }>();
+    for (const t of termRows) {
+      const k = `${t.academicSession.name}|${t.number}`;
+      const p = periods.get(k) ?? { label: `${t.name} ${t.academicSession.name}`, start: t.startDate, ids: [] };
+      p.ids.push(t.id);
+      if (t.startDate < p.start) p.start = t.startDate;
+      periods.set(k, p);
+    }
+    const [latest, before] = [...periods.values()].sort((x, y) => y.start.getTime() - x.start.getTime());
+    const averages = async (ids: string[]) => {
+      const reports = await this.prisma.studentTermReport.findMany({
+        where: { schoolId, termId: { in: ids }, releasedAt: { not: null } },
+        select: { snapshot: true, classArm: { select: { classLevel: { select: { id: true, name: true, level: true, type: true } } } } },
+      });
+      const overall = { sum: 0, n: 0 };
+      const levels = new Map<string, { name: string; order: string; sum: number; n: number }>();
+      const subjects = new Map<string, { sum: number; n: number }>();
+      const cells = new Map<string, { level: string; subject: string; sum: number; n: number }>();
+      for (const r of reports) {
+        const snap = r.snapshot as { average?: number; subjects?: Array<{ name: string; total: number | null }> } | null;
+        const lvl = r.classArm.classLevel;
+        if (typeof snap?.average === 'number') {
+          overall.sum += snap.average;
+          overall.n++;
+          const l = levels.get(lvl.id) ?? { name: lvl.name, order: `${lvl.type}${String(lvl.level).padStart(3, '0')}`, sum: 0, n: 0 };
+          l.sum += snap.average;
+          l.n++;
+          levels.set(lvl.id, l);
+        }
+        for (const sub of snap?.subjects ?? []) {
+          if (typeof sub.total !== 'number') continue;
+          const s = subjects.get(sub.name) ?? { sum: 0, n: 0 };
+          s.sum += sub.total;
+          s.n++;
+          subjects.set(sub.name, s);
+          const ck = `${lvl.id}|${sub.name}`;
+          const c = cells.get(ck) ?? { level: lvl.name, subject: sub.name, sum: 0, n: 0 };
+          c.sum += sub.total;
+          c.n++;
+          cells.set(ck, c);
+        }
+      }
+      return { overall: overall.n ? overall.sum / overall.n : null, students: overall.n, levels, subjects, cells };
+    };
+    const [a, b] = await Promise.all([latest ? averages(latest.ids) : null, before ? averages(before.ids) : null]);
+    const round = (v: number) => Math.round(v * 10) / 10;
+
+    // Biggest rises and falls: one subject in one class level, with at least 3 students both terms
+    const moves =
+      a && b
+        ? [...a.cells.entries()]
+            .map(([k, c]) => {
+              const p = b.cells.get(k);
+              return p && c.n >= 3 && p.n >= 3 ? { level: c.level, subject: c.subject, now: round(c.sum / c.n), before: round(p.sum / p.n), diff: round(c.sum / c.n - p.sum / p.n) } : null;
+            })
+            .filter((x): x is NonNullable<typeof x> => !!x && Math.abs(x.diff) >= 1)
+            .sort((x, y) => y.diff - x.diff)
+        : [];
+
+    return {
+      school,
+      locked: false as const,
+      term: cur ? { label: cur.label } : null,
+      release,
+      latest: latest && a
+        ? {
+            label: latest.label,
+            students: a.students,
+            average: a.overall === null ? null : round(a.overall),
+            previous: before && b ? { label: before.label, average: b.overall === null ? null : round(b.overall) } : null,
+            byLevel: [...a.levels.entries()]
+              .sort((x, y) => x[1].order.localeCompare(y[1].order))
+              .map(([id, l]) => {
+                const p = b?.levels.get(id);
+                return { name: l.name, average: round(l.sum / l.n), before: p ? round(p.sum / p.n) : null, students: l.n };
+              }),
+            bySubject: [...a.subjects.entries()]
+              .map(([name, s]) => {
+                const p = b?.subjects.get(name);
+                return { name, average: round(s.sum / s.n), before: p ? round(p.sum / p.n) : null };
+              })
+              .sort((x, y) => y.average - x.average),
+            rises: moves.filter((m) => m.diff > 0).slice(0, 5),
+            falls: moves.filter((m) => m.diff < 0).reverse().slice(0, 5),
+          }
+        : null,
+    };
+  }
+
+  // ------------------------------------------------------------------ staff
+
+  async staff(schoolId: string, userId: string) {
+    const school = await this.owned(schoolId, userId);
+    if (!school.viewOpen) return { school, locked: true as const };
+    const [teachers, temporary, admins, studentsNow, kinds, armsNoTeacher] = await Promise.all([
+      this.prisma.teacher.count({ where: { schoolId } }),
+      this.prisma.teacher.count({ where: { schoolId, isTemporary: true } }),
+      this.prisma.schoolAdmin.count({ where: { schoolId } }),
+      this.studentsNow(schoolId),
+      Promise.all((['SECONDARY', 'PRIMARY'] as const).map(async (k) => ((await this.prisma.classLevel.count({ where: { schoolId, type: k, isActive: true } })) ? k : null))),
+      this.prisma.classArm.findMany({
+        where: {
+          classLevel: { schoolId },
+          isActive: true,
+          classTeacherId: null,
+          enrollments: { some: { isActive: true } },
+          classTeachers: { none: { OR: [{ isPrimary: true }, { isFormTeacher: true }] } },
+        },
+        select: { name: true, classLevel: { select: { name: true, level: true, type: true } } },
+      }),
+    ]);
+    // The teaching-load board: lessons a week nobody can teach, and which subjects need people
+    const sections = await Promise.all(
+      kinds
+        .filter((k): k is 'SECONDARY' | 'PRIMARY' => !!k)
+        .map(async (kind) => {
+          try {
+            const b = await this.board.getBoard(schoolId, kind);
+            const an = b.analysis as LoadAnalysis;
+            return {
+              kind,
+              unstaffedLessons: an.summary.unstaffedLessons,
+              uncoveredLessons: an.summary.uncoveredLessons,
+              teachersNeeded: an.summary.teachersNeeded,
+              overloaded: an.summary.over,
+              gaps: an.gaps
+                .filter((g) => g.shortfall > 0 || g.unstaffed > 0)
+                .sort((x, y) => y.shortfall - x.shortfall)
+                .slice(0, 8)
+                .map((g) => ({ subject: g.subjectName, unstaffed: g.unstaffed, shortfall: g.shortfall, hires: g.hires })),
+            };
+          } catch {
+            return null; // a section without a subject plan has no load figures yet
+          }
+        }),
+    );
+    return {
+      school,
+      locked: false as const,
+      teachers,
+      temporary,
+      admins,
+      students: studentsNow,
+      studentsPerTeacher: teachers ? Math.round((studentsNow / teachers) * 10) / 10 : null,
+      classesWithoutTeacher: armsNoTeacher
+        .sort((x, y) => `${x.classLevel.type}${String(x.classLevel.level).padStart(3, '0')}`.localeCompare(`${y.classLevel.type}${String(y.classLevel.level).padStart(3, '0')}`))
+        .map((a) => `${a.classLevel.name} ${a.name}`.trim()),
+      sections: sections.filter((x): x is NonNullable<typeof x> => !!x),
+    };
   }
 }

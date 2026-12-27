@@ -133,6 +133,7 @@ model School {
   @@index([isActive, createdAt])
   ownerships    SchoolOwnership[]
   verifications VerificationReview[]
+  weekFigures   SchoolWeekFigures[]
 
   @@index([registrationStatus])
   @@index([customDomainStatus])

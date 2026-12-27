@@ -117,9 +117,11 @@ export class FinanceInsightsService {
     return this.figures(schoolId);
   }
 
-  /** The numbers themselves, with no access check: callers check first (the owner's screen, the proprietor view). */
-  async figures(schoolId: string) {
-    const now = new Date();
+  /**
+   * The school's latest six terms (sections' Term rows merged into one period) and the current one.
+   * Cheap: one query. The proprietor view uses it for term dates without the money figures.
+   */
+  async periods(schoolId: string, now = new Date()) {
 
     // ---- terms (latest 6) and the bills that belong to each. A school with Primary and
     // Secondary sections runs a session per section, so "1st Term 2026/2027" can be several
@@ -156,6 +158,13 @@ export class FinanceInsightsService {
     }
     const terms = [...periodMap.values()].sort((a, b) => a.startDate.getTime() - b.startDate.getTime()).slice(-6);
     const current = [...terms].reverse().find((t) => t.status === 'ACTIVE') ?? [...terms].reverse().find((t) => t.startDate <= now) ?? null;
+    return { terms, current };
+  }
+
+  /** The numbers themselves, with no access check: callers check first (the owner's screen, the proprietor view). */
+  async figures(schoolId: string) {
+    const now = new Date();
+    const { terms, current } = await this.periods(schoolId, now);
 
     const periodOfTerm = new Map<string, string>();
     for (const t of terms) for (const id of t.termIds) periodOfTerm.set(id, t.id);

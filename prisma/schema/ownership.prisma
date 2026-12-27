@@ -112,3 +112,31 @@ model VerificationDocument {
 
   @@index([reviewId])
 }
+
+/// One row per school per week (Monday, Lagos): the proprietor view's figures as they stood.
+/// Written by the Monday job that sends the proprietor's email; history for trends later.
+model SchoolWeekFigures {
+  id              String   @id @default(cuid())
+  schoolId        String
+  /// The Monday this week starts on (Africa/Lagos)
+  weekStart       DateTime @db.Date
+  termLabel       String?
+  students        Int
+  billed          Decimal  @default(0) @db.Decimal(14, 2)
+  /// Money received since the term began
+  collectedTerm   Decimal  @default(0) @db.Decimal(14, 2)
+  /// Money received in the seven days before the snapshot
+  collectedWeek   Decimal  @default(0) @db.Decimal(14, 2)
+  owed            Decimal  @default(0) @db.Decimal(14, 2)
+  attendanceRate  Float?
+  attendanceMarks Int      @default(0)
+  resultsReleased Int      @default(0)
+  classes         Int      @default(0)
+  teachers        Int      @default(0)
+  createdAt       DateTime @default(now())
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  @@unique([schoolId, weekStart])
+  @@index([weekStart])
+}
