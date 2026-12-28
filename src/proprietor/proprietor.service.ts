@@ -263,6 +263,11 @@ export class ProprietorService {
   async students(schoolId: string, userId: string) {
     const school = await this.owned(schoolId, userId);
     if (!school.viewOpen) return { school, locked: true as const };
+    return { school, locked: false as const, ...(await this.studentsData(schoolId, userId)) };
+  }
+
+  /** The figures with no access check (automatic reports). userId: whose other schools count as theirs. */
+  async studentsData(schoolId: string, userId: string) {
     const now = new Date();
     const { cur, prev } = await this.terms(schoolId);
     const from = cur ? new Date(cur.startDate) : new Date(now.getTime() - 90 * DAY);
@@ -318,8 +323,6 @@ export class ProprietorService {
     const ownedIds = new Set(owned.map((o) => o.schoolId));
     const REASON: Record<string, string> = { LEFT: 'Left', TRANSFERRED_OUT: 'Transferred out', GRADUATED: 'Graduated', EXPELLED: 'Expelled', DECEASED: 'Deceased', OTHER: 'Other' };
     return {
-      school,
-      locked: false as const,
       term: cur ? { label: cur.label } : null,
       compareWith: prev ? { label: prev.label } : null,
       total: { now: a.total, before: then && b.total ? b.total : null, change: then && b.total ? change(a.total, b.total) : null },
@@ -343,6 +346,11 @@ export class ProprietorService {
   async academics(schoolId: string, userId: string) {
     const school = await this.owned(schoolId, userId);
     if (!school.viewOpen) return { school, locked: true as const };
+    return { school, locked: false as const, ...(await this.academicsData(schoolId, userId)) };
+  }
+
+  /** The figures with no access check (automatic reports). userId: whose other schools count as theirs. */
+  async academicsData(schoolId: string, _userId?: string) {
     const { cur } = await this.terms(schoolId);
 
     // Release status this term, per class with students
@@ -430,8 +438,6 @@ export class ProprietorService {
         : [];
 
     return {
-      school,
-      locked: false as const,
       term: cur ? { label: cur.label } : null,
       release,
       latest: latest && a
@@ -464,6 +470,11 @@ export class ProprietorService {
   async staff(schoolId: string, userId: string) {
     const school = await this.owned(schoolId, userId);
     if (!school.viewOpen) return { school, locked: true as const };
+    return { school, locked: false as const, ...(await this.staffData(schoolId, userId)) };
+  }
+
+  /** The figures with no access check (automatic reports). userId: whose other schools count as theirs. */
+  async staffData(schoolId: string, _userId?: string) {
     const [teachers, temporary, admins, studentsNow, kinds, armsNoTeacher] = await Promise.all([
       this.prisma.teacher.count({ where: { schoolId } }),
       this.prisma.teacher.count({ where: { schoolId, isTemporary: true } }),
@@ -507,8 +518,6 @@ export class ProprietorService {
         }),
     );
     return {
-      school,
-      locked: false as const,
       teachers,
       temporary,
       admins,

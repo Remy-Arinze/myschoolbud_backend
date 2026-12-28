@@ -53,6 +53,12 @@ model SchoolOwnership {
   /// Existing owners moved over on launch: active, but Schoolbud gives them a light check
   needsLightCheck Boolean @default(false)
 
+  /// The proprietor's choices for this school: every spend waits for approval (on by default);
+  /// the principal's term report (off by default), due this many days after the term ends
+  spendApproval     Boolean @default(true)
+  termReportOn      Boolean @default(false)
+  termReportDueDays Int     @default(14)
+
   approvedAt DateTime?
   endedAt    DateTime?
   endReason  String?
@@ -139,4 +145,79 @@ model SchoolWeekFigures {
 
   @@unique([schoolId, weekStart])
   @@index([weekStart])
+}
+
+/// What reaches the proprietor from a school, filed by school and term: Schoolbud's automatic
+/// reports, the principal's term report, incidents and reports the proprietor asked for.
+model ProprietorReport {
+  id            String    @id @default(cuid())
+  schoolId      String
+  school        School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  /// WEEKLY | FEES | RESULTS | TERM_NUMBERS | PRINCIPAL_TERM | INCIDENT | REQUESTED
+  kind          String
+  /// Automatic and due reports: one per school, kind and period (week, month, term)
+  periodKey     String?
+  termLabel     String?
+  title         String
+  /// Figures for automatic reports; the short form's answers for written ones
+  body          Json?
+  /// DUE (waiting on the principal) | SENT
+  status        String    @default("SENT")
+  dueOn         DateTime?
+  remindedAt    DateTime?
+  /// The proprietor's words when they asked for it
+  askNote       String?
+  requestedById String?
+  writtenById   String?
+  sentAt        DateTime?
+  readAt        DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  files         ProprietorFile[]
+
+  @@unique([schoolId, kind, periodKey])
+  @@index([schoolId, status])
+  @@index([schoolId, sentAt])
+}
+
+/// A spend the school wants to make: waits for the proprietor unless they switched approval off.
+/// Not an expense book: the request, its quotes and the answer.
+model SpendRequest {
+  id            String    @id @default(cuid())
+  schoolId      String
+  school        School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  title         String
+  amount        Decimal   @db.Decimal(14, 2)
+  reason        String
+  /// PENDING | APPROVED | DECLINED | WITHDRAWN | NOTED (approval switched off: there for the proprietor to see)
+  status        String    @default("PENDING")
+  requestedById String
+  decidedById   String?
+  decidedAt     DateTime?
+  note          String?
+  readAt        DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  files         ProprietorFile[]
+
+  @@index([schoolId, status])
+  @@index([schoolId, createdAt])
+}
+
+/// Files on a written report or a spend request (quotes). Private: the school's leaders and the proprietor.
+model ProprietorFile {
+  id           String            @id @default(cuid())
+  reportId     String?
+  report       ProprietorReport? @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  spendId      String?
+  spend        SpendRequest?     @relation(fields: [spendId], references: [id], onDelete: Cascade)
+  fileName     String
+  mimeType     String
+  size         Int
+  data         Bytes
+  uploadedById String
+  createdAt    DateTime          @default(now())
+
+  @@index([reportId])
+  @@index([spendId])
 }

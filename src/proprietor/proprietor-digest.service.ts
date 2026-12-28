@@ -4,6 +4,7 @@ import { SubscriptionTier } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { EmailService } from '../email/email.service';
 import { ProprietorService } from './proprietor.service';
+import { ProprietorReportsService } from './proprietor-reports.service';
 
 const DAY = 86_400_000;
 const VIEW_TIERS: SubscriptionTier[] = ['PRO', 'PRO_PLUS', 'CUSTOM'];
@@ -25,6 +26,7 @@ export class ProprietorDigestService {
     private readonly prisma: PrismaService,
     private readonly proprietor: ProprietorService,
     private readonly email: EmailService,
+    private readonly reports: ProprietorReportsService,
   ) {}
 
   @Cron('0 7 * * 1', { timeZone: 'Africa/Lagos' })
@@ -66,6 +68,9 @@ export class ProprietorDigestService {
           this.prisma.teacher.count({ where: { schoolId: o.schoolId } }),
         ]);
         const collectedWeek = Number(week._sum.amount ?? 0);
+        const lastWeek = await this.prisma.schoolWeekFigures.findUnique({
+          where: { schoolId_weekStart: { schoolId: o.schoolId, weekStart: new Date(weekStart.getTime() - 7 * DAY) } },
+        });
         const row = {
           termLabel: h.term?.label ?? null,
           students: h.students.now,
@@ -85,6 +90,34 @@ export class ProprietorDigestService {
           update: row,
         });
         recorded++;
+
+        // The Reports inbox (Pro and up): this week's summary, and on the first Monday the month's fees
+        const sub0 = o.school.subscription;
+        if (sub0 && VIEW_TIERS.includes(sub0.tier) && sub0.billingPhase !== 'ADMIN_ACTION_REQUIRED') {
+          try {
+            const { owedAging: _a, ...head } = h;
+            await this.reports.weekly(o.schoolId, weekStart.toISOString().slice(0, 10), {
+              ...head,
+              collectedWeek,
+              lastWeek: lastWeek
+                ? {
+                    students: lastWeek.students,
+                    collectedTerm: Number(lastWeek.collectedTerm),
+                    collectedWeek: Number(lastWeek.collectedWeek),
+                    owed: Number(lastWeek.owed),
+                    attendanceRate: lastWeek.attendanceRate,
+                    resultsReleased: lastWeek.resultsReleased,
+                  }
+                : null,
+            });
+            if (firstMondayOfMonth) {
+              const month = new Date(`${today}T12:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+              await this.reports.fees(o.schoolId, today.slice(0, 7), `Fees, ${month}`);
+            }
+          } catch (e) {
+            this.logger.warn(`Weekly report ${o.schoolId}: ${(e as Error).message}`);
+          }
+        }
 
         if (opts.send === false || o.user?.accountStatus !== 'ACTIVE') continue;
         const sub = o.school.subscription;

@@ -134,6 +134,8 @@ model School {
   ownerships    SchoolOwnership[]
   verifications VerificationReview[]
   weekFigures   SchoolWeekFigures[]
+  proprietorReports ProprietorReport[]
+  spendRequests SpendRequest[]
 
   @@index([registrationStatus])
   @@index([customDomainStatus])
