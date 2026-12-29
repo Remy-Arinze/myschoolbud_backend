@@ -9,8 +9,10 @@ import {
   Put,
   Query,
   Request,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { SchoolbudLineService } from './schoolbud-line/schoolbud-line.service';
 import { BudBundleService } from '../bud/bud-bundle.service';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -551,6 +553,22 @@ export class BursaryAdminController {
   @RequirePermission(R, PermissionType.READ)
   async getPayment(@Request() req: Req, @Param('id') id: string) {
     return ResponseDto.ok(await this.payments.get(schoolIdFrom(req), id), 'Payment');
+  }
+
+  /** A payment's proof file, behind the bursary read check: proofs never have a public link */
+  @Get('payments/:id/proof')
+  @RequirePermission(R, PermissionType.READ)
+  async paymentProof(@Request() req: Req, @Param('id') id: string, @Res() res: Response) {
+    const f = await this.payments.proofFile(schoolIdFrom(req), id);
+    res.set({
+      'Content-Type': f.mimeType,
+      'Content-Length': String(f.buffer.length),
+      'Content-Disposition': 'inline; filename="payment-proof"',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
+    });
+    res.end(f.buffer);
   }
 
   @Post('payments')

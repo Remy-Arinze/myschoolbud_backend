@@ -6,6 +6,7 @@ import { Readable } from 'stream';
 import { StudentAdmissionService, normalizeGender } from '../students/student-admission.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { REVIEW_CAPS, isUnderReview } from '../common/review/school-review';
+import { PHONE_MESSAGE, PHONE_PATTERN, normalizePhoneNg, sanitizeString } from '../common/utils/sanitize.util';
 
 type Raw = Record<string, string>;
 
@@ -57,6 +58,41 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const squash = (s: string) => s.toLowerCase().replace(/[\s._-]+/g, '');
 
 /**
+ * Column headings as schools write them ("First Name", "Surname", "DOB", "Guardian phone"),
+ * squashed, mapped to the fields the import reads. Anything else is kept as typed.
+ */
+const HEADER_ALIASES: Record<string, string[]> = {
+  firstName: ['firstname', 'first', 'givenname', 'forename'],
+  lastName: ['lastname', 'surname', 'familyname', 'last'],
+  middleName: ['middlename', 'othername', 'othernames', 'middle'],
+  dateOfBirth: ['dateofbirth', 'dob', 'birthdate', 'birthday', 'dateofbirthddmmyyyy'],
+  class: ['class', 'classlevel', 'level', 'classname', 'form', 'grade'],
+  classArm: ['classarm', 'arm', 'stream'],
+  gender: ['gender', 'sex'],
+  email: ['email', 'emailaddress', 'studentemail'],
+  phone: ['phone', 'studentphone', 'phonenumber'],
+  nationality: ['nationality', 'country'],
+  state: ['state', 'stateoforigin'],
+  parentName: ['parentname', 'guardianname', 'parentorguardianname', 'parentguardianname', 'parent', 'guardian'],
+  parentPhone: ['parentphone', 'guardianphone', 'parentphonenumber', 'guardianphonenumber', 'parentguardianphone', 'parentmobile'],
+  parentEmail: ['parentemail', 'guardianemail', 'parentguardianemail'],
+  parentRelationship: ['parentrelationship', 'relationship', 'relation'],
+  bloodGroup: ['bloodgroup', 'bloodtype'],
+  allergies: ['allergies', 'allergy'],
+  medications: ['medications', 'medication', 'medicine'],
+  emergencyContact: ['emergencycontact', 'emergencycontactname'],
+  emergencyContactPhone: ['emergencycontactphone', 'emergencyphone'],
+  medicalNotes: ['medicalnotes', 'healthnotes', 'notes'],
+};
+const HEADER_KEY = new Map<string, string>(
+  Object.entries(HEADER_ALIASES).flatMap(([key, names]) => [...names, squash(key)].map((n) => [n, key] as [string, string])),
+);
+export const canonicalHeader = (h: string) => HEADER_KEY.get(squash(h)) ?? h;
+
+/** A name a spreadsheet could run as a formula (=, +, -, @) or that carries markup */
+const unsafeName = (v: string) => /^[=+\-@]/.test(v) || /[<>]/.test(v);
+
+/**
  * A date of birth as schools type it: 2014-05-03, 03/05/2014 or 3-5-2014 (day first, as in
  * Nigeria). Returns YYYY-MM-DD, or null when it isn't a real date.
  */
@@ -98,7 +134,7 @@ export class OnboardingService {
       if (!sheet) return rows;
       const headers: string[] = [];
       sheet.getRow(1).eachCell((cell, col) => {
-        headers[col] = cell.text.trim();
+        headers[col] = canonicalHeader(cell.text.trim());
       });
       sheet.eachRow((row, n) => {
         if (n === 1) return;
@@ -158,7 +194,7 @@ export class OnboardingService {
       const row = i + 2;
       const get = (k: string) => (raw[k] ?? '').trim();
       const classText = get('class') || get('classLevel');
-      const armText = get('classArm') || get('arm');
+      let armText = get('classArm') || get('arm');
       const r: CheckedRow = {
         row,
         name: [get('firstName'), get('lastName')].filter(Boolean).join(' ') || '(no name)',
@@ -171,6 +207,14 @@ export class OnboardingService {
 
       const missing = REQUIRED.filter(([k]) => !(k === 'class' ? classText : get(k))).map(([, label]) => label);
       if (missing.length) r.problems.push(`Missing ${missing.join(', ')}`);
+
+      for (const [k, label] of [['firstName', 'First name'], ['middleName', 'Middle name'], ['lastName', 'Last name'], ['parentName', 'Parent name']] as const) {
+        if (get(k) && unsafeName(get(k))) r.problems.push(`${label} "${get(k)}" can't start with = + - @ or contain < >`);
+      }
+      const parentPhone = get('parentPhone') ? normalizePhoneNg(get('parentPhone')) : undefined;
+      if (get('parentPhone') && (!parentPhone || !PHONE_PATTERN.test(parentPhone))) r.problems.push(`Parent phone "${get('parentPhone')}": ${PHONE_MESSAGE}`);
+      const phone = get('phone') ? normalizePhoneNg(get('phone')) : undefined;
+      if (get('phone') && (!phone || !PHONE_PATTERN.test(phone))) r.problems.push(`Phone "${get('phone')}": ${PHONE_MESSAGE}`);
 
       const dob = get('dateOfBirth') ? parseBirthDate(get('dateOfBirth')) : null;
       if (get('dateOfBirth') && !dob) r.problems.push(`"${get('dateOfBirth')}" is not a date. Use 2014-05-03 or 03/05/2014`);
@@ -192,7 +236,16 @@ export class OnboardingService {
 
       let armId: string | null = null;
       if (classText) {
-        const level = levelByName.get(squash(classText));
+        let level = levelByName.get(squash(classText));
+        // "Primary 1 A" in one column: the last word is the arm
+        if (!level && !armText) {
+          const m = classText.match(/^(.*\S)\s+(\S+)$/);
+          const lv = m ? levelByName.get(squash(m[1])) : undefined;
+          if (lv && m) {
+            level = lv;
+            armText = m[2];
+          }
+        }
         if (!level) {
           r.problems.push(`No class called "${classText}". Use a name from Classes, e.g. ${levels.slice(0, 3).map((l) => l.name).join(', ')}`);
         } else {
@@ -223,15 +276,15 @@ export class OnboardingService {
         r.ok = true;
         readyCount++;
         r.data = {
-          firstName: get('firstName'),
-          lastName: get('lastName'),
-          middleName: get('middleName') || undefined,
+          firstName: sanitizeString(get('firstName'), 100),
+          lastName: sanitizeString(get('lastName'), 100),
+          middleName: sanitizeString(get('middleName'), 100, true),
           dateOfBirth: dob,
           gender,
           classArmId: armId,
           email,
-          nationality: get('nationality'),
-          state: get('state'),
+          nationality: sanitizeString(get('nationality'), 100),
+          state: sanitizeString(get('state'), 100),
           raw,
         };
       }
@@ -264,17 +317,17 @@ export class OnboardingService {
       try {
         const result = await this.studentAdmissionService.addStudent(tenantId, {
           ...d,
-          phone: opt('phone'),
-          parentName: opt('parentName') ?? String(raw.parentPhone).trim(),
-          parentPhone: String(raw.parentPhone).trim(),
+          phone: opt('phone') ? normalizePhoneNg(opt('phone')) : undefined,
+          parentName: sanitizeString(opt('parentName'), 200, true) ?? 'Parent or guardian',
+          parentPhone: normalizePhoneNg(String(raw.parentPhone)) ?? String(raw.parentPhone).trim(),
           parentEmail: opt('parentEmail'),
-          parentRelationship: opt('parentRelationship') ?? 'Guardian',
-          bloodGroup: opt('bloodGroup'),
-          allergies: opt('allergies'),
-          medications: opt('medications'),
-          emergencyContact: opt('emergencyContact'),
-          emergencyContactPhone: opt('emergencyContactPhone'),
-          medicalNotes: opt('medicalNotes'),
+          parentRelationship: sanitizeString(opt('parentRelationship'), 50, true) ?? 'Guardian',
+          bloodGroup: sanitizeString(opt('bloodGroup'), 10, true),
+          allergies: sanitizeString(opt('allergies'), 500, true),
+          medications: sanitizeString(opt('medications'), 500, true),
+          emergencyContact: sanitizeString(opt('emergencyContact'), 200, true),
+          emergencyContactPhone: opt('emergencyContactPhone') ? normalizePhoneNg(opt('emergencyContactPhone')) : undefined,
+          medicalNotes: sanitizeString(opt('medicalNotes'), 1000, true),
         });
         summary.successCount++;
         if (result.publicId) summary.generatedUids.push(result.publicId);

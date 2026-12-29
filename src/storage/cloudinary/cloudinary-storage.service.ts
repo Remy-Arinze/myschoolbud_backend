@@ -1,3 +1,4 @@
+import { PRIVATE_FILE_PREFIX } from '../storage.interface';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { v2 as cloudinary } from 'cloudinary';
@@ -155,6 +156,42 @@ export class CloudinaryStorageService implements IStorageService {
       readable.push(null);
       readable.pipe(stream);
     });
+  }
+
+  /**
+   * Sensitive files go up as Cloudinary "authenticated" assets: no public URL works for them.
+   * Key: private:cld:<resource_type>:<format>:<public_id>
+   */
+  async uploadPrivateFile(file: Express.Multer.File, folder: string): Promise<{ key: string }> {
+    if (!file?.buffer) throw new Error('File buffer is not available. Ensure FileInterceptor uses memoryStorage.');
+    this.assertConfigured();
+    const resourceType = file.mimetype === 'application/pdf' ? 'raw' : 'image';
+    const result = await new Promise<any>((resolve, reject) => {
+      const stream = cloudinary.uploader.upload_stream(
+        { folder, resource_type: resourceType, type: 'authenticated', unique_filename: true, use_filename: false },
+        (err, res) => (err ? reject(err) : res ? resolve(res) : reject(new Error('Upload failed: no result returned'))),
+      );
+      Readable.from(file.buffer).pipe(stream);
+    });
+    const format = result.format || (resourceType === 'raw' ? 'pdf' : 'jpg');
+    return { key: `${PRIVATE_FILE_PREFIX}cld:${resourceType}:${format}:${result.public_id}` };
+  }
+
+  async fetchPrivateFile(key: string): Promise<{ buffer: Buffer; mimeType: string }> {
+    const m = key.match(/^private:cld:(image|raw):([a-z0-9]+):(.+)$/i);
+    if (!m) throw new BadRequestException('Unknown file');
+    const [, resourceType, format, publicId] = m;
+    this.assertConfigured();
+    // A download link that works for one minute, used here on the server only
+    const url = cloudinary.utils.private_download_url(publicId, format, {
+      resource_type: resourceType,
+      type: 'authenticated',
+      expires_at: Math.floor(Date.now() / 1000) + 60,
+    });
+    const res = await fetch(url);
+    if (!res.ok) throw new BadRequestException('That file could not be loaded.');
+    const mimeType = format === 'pdf' ? 'application/pdf' : `image/${format === 'jpg' ? 'jpeg' : format}`;
+    return { buffer: Buffer.from(await res.arrayBuffer()), mimeType };
   }
 
   async deleteRawFile(publicId: string): Promise<void> {

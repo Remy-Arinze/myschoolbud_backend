@@ -25,10 +25,25 @@ import { ChangePasswordDto } from './dto/change-password.dto';
 import { JwtPayload } from './types/user-with-context.type';
 import { MetricsService } from '../common/metrics/metrics.service';
 import * as bcrypt from 'bcryptjs';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
+
+/** Reset and set-password links carry the raw token; the database keeps only its SHA-256, so a leaked table can't reset anyone. */
+const hashResetToken = (token: string) => createHash('sha256').update(token).digest('hex');
+/** Lookup keys for a token from a link: its hash, and the raw value for links sent before tokens were hashed. */
+const resetTokenKeys = (token: string) => [hashResetToken(token), token];
+const maskEmail = (email?: string | null) => {
+  if (!email || !email.includes('@')) return undefined;
+  const [name, domain] = email.split('@');
+  return `${name.slice(0, 1)}***@${domain}`;
+};
 import { generateSecurePasswordHash } from '../common/utils/password.utils';
 import { SchoolSettingsService } from '../school-settings/school-settings.service';
 import { PortalsService } from '../portals/portals.service';
+
+/** A sign-in stays open this long without a password (7 days) */
+const REFRESH_TTL_S = 7 * 24 * 60 * 60;
+/** Parallel refreshes from tabs sharing one cookie */
+const REFRESH_REUSE_GRACE_MS = 30_000;
 
 @Injectable()
 export class AuthService {
@@ -408,6 +423,11 @@ export class AuthService {
     if (!isPasswordValid) {
       this.metricsService.authFailedAttemptsTotal.inc({ ip: 'unknown' }); // Interceptor could pass IP if needed, but for now we track frequency
       throw new UnauthorizedException('Invalid credentials');
+    }
+
+    // Closed or suspended (e.g. removed from their last school): told only after the right password
+    if (user.accountStatus === 'ARCHIVED' || user.accountStatus === 'SUSPENDED') {
+      throw new UnauthorizedException('This account is closed. If you still work or study at a school, ask it to add you again.');
     }
 
     return {
@@ -873,10 +893,71 @@ export class AuthService {
       ...(pwdChangedAt !== undefined && { pwdChangedAt }),
     };
 
+    return this.issuePair(payload);
+  }
+
+  /**
+   * An access token and a refresh token that can't stand in for each other (typ), the refresh token
+   * tied to a RefreshSession row so it can be used once and revoked. `family` continues an existing
+   * sign-in's chain; without it a new sign-in starts.
+   */
+  private async issuePair(payload: JwtPayload, family?: string): Promise<{ accessToken: string; refreshToken: string }> {
+    const session = await this.prisma.refreshSession.create({
+      data: {
+        userId: payload.sub,
+        family: family ?? randomBytes(16).toString('hex'),
+        expiresAt: new Date(Date.now() + REFRESH_TTL_S * 1000),
+      },
+      select: { id: true, family: true },
+    });
+    // Old rows for this person go now and then: retired chains have no further use
+    if (Math.random() < 0.1) {
+      void this.prisma.refreshSession
+        .deleteMany({ where: { userId: payload.sub, expiresAt: { lt: new Date() } } })
+        .catch(() => undefined);
+    }
+    const { typ: _typ, jti: _jti, fam: _fam, ...claims } = payload;
     return {
-      accessToken: this.jwtService.sign(payload),
-      refreshToken: this.jwtService.sign(payload, { expiresIn: '7d' }),
+      accessToken: this.jwtService.sign({ ...claims, typ: 'access' }),
+      refreshToken: this.jwtService.sign(
+        { ...claims, typ: 'refresh', jti: session.id, fam: session.family },
+        { expiresIn: REFRESH_TTL_S },
+      ),
     };
+  }
+
+  /** A fresh pair for the signed-in person's current school context (after a password change) */
+  async tokensForCurrentContext(user: {
+    id: string;
+    role: string;
+    currentSchoolId?: string | null;
+    currentPublicId?: string | null;
+    currentProfileId?: string | null;
+    currentRole?: string | null;
+  }): Promise<{ accessToken: string; refreshToken: string }> {
+    return this.generateTokens(
+      user.id,
+      user.role,
+      user.currentSchoolId,
+      user.currentPublicId,
+      user.currentProfileId,
+      user.currentRole,
+    );
+  }
+
+  /** Signing out: the whole chain behind this refresh token stops working */
+  async revokeRefreshToken(refreshToken: string | undefined): Promise<void> {
+    if (!refreshToken) return;
+    try {
+      const payload = this.jwtService.verify<JwtPayload>(refreshToken, { ignoreExpiration: true });
+      if (payload.typ !== 'refresh' || !payload.fam) return;
+      await this.prisma.refreshSession.updateMany({
+        where: { family: payload.fam, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    } catch {
+      // A token we can't read has nothing to revoke
+    }
   }
 
   /**
@@ -884,8 +965,30 @@ export class AuthService {
    */
   async refreshToken(refreshToken: string): Promise<{ accessToken: string; refreshToken: string }> {
     try {
-      // Verify refresh token
-      const payload = this.jwtService.verify(refreshToken);
+      // Verify refresh token: only a refresh token (an access token is refused), and only once
+      const payload = this.jwtService.verify<JwtPayload>(refreshToken);
+      if (payload.typ !== 'refresh' || !payload.jti || !payload.fam) {
+        throw new UnauthorizedException('Invalid or expired refresh token');
+      }
+      const session = await this.prisma.refreshSession.findUnique({
+        where: { id: payload.jti },
+        select: { userId: true, family: true, revokedAt: true, replacedById: true, expiresAt: true },
+      });
+      if (!session || session.userId !== payload.sub || session.expiresAt < new Date()) {
+        throw new UnauthorizedException('Invalid or expired refresh token');
+      }
+      if (session.revokedAt) {
+        // Two tabs refreshing together both send the same cookie: a few seconds' grace for that.
+        // Any later use of a retired token means it was copied: end the whole sign-in.
+        const parallel = !!session.replacedById && Date.now() - session.revokedAt.getTime() < REFRESH_REUSE_GRACE_MS;
+        if (!parallel) {
+          await this.prisma.refreshSession.updateMany({
+            where: { family: session.family, revokedAt: null },
+            data: { revokedAt: new Date() },
+          });
+          throw new UnauthorizedException('Session expired. Please log in again.');
+        }
+      }
 
       // Validate user still exists and is active
       const user = await this.validateUser(payload.sub);
@@ -935,11 +1038,16 @@ export class AuthService {
         ...(pwdChangedAt !== undefined && { pwdChangedAt }),
       };
 
+      const pair = await this.issuePair(newPayload, session.family);
+      if (!session.revokedAt) {
+        const next = (this.jwtService.decode(pair.refreshToken) as JwtPayload | null)?.jti ?? null;
+        await this.prisma.refreshSession.update({
+          where: { id: payload.jti },
+          data: { revokedAt: new Date(), replacedById: next },
+        });
+      }
       this.metricsService.authTokenRefreshTotal.inc({ status: 'success' });
-      return {
-        accessToken: this.jwtService.sign(newPayload),
-        refreshToken: this.jwtService.sign(newPayload, { expiresIn: '7d' }),
-      };
+      return pair;
     } catch (error) {
       this.metricsService.authTokenRefreshTotal.inc({ status: 'failed' });
       if (error instanceof UnauthorizedException) {
@@ -1067,12 +1175,12 @@ export class AuthService {
   /**
    * Check a setup/reset link token without consuming it.
    */
-  async validateResetToken(token: string): Promise<{ valid: boolean; reason?: 'invalid' | 'used' | 'expired' }> {
+  async validateResetToken(token: string): Promise<{ valid: boolean; reason?: 'invalid' | 'used' | 'expired'; account?: string }> {
     if (!token?.trim()) return { valid: false, reason: 'invalid' };
 
-    const resetToken = await this.prisma.passwordResetToken.findUnique({
-      where: { token: token.trim() },
-      select: { usedAt: true, expiresAt: true },
+    const resetToken = await this.prisma.passwordResetToken.findFirst({
+      where: { token: { in: resetTokenKeys(token.trim()) } },
+      select: { usedAt: true, expiresAt: true, user: { select: { email: true } } },
     });
 
     if (!resetToken) return { valid: false, reason: 'invalid' };
@@ -1083,7 +1191,9 @@ export class AuthService {
       return { valid: false, reason: 'expired' };
     }
 
-    return { valid: true };
+    // Which account this link sets, masked (q***@example.com), so someone opening another
+    // person's invite can tell. Only for a valid link, never for a guessed or used one.
+    return { valid: true, account: maskEmail(resetToken.user?.email) };
   }
 
   /**
@@ -1093,8 +1203,8 @@ export class AuthService {
     const { token, newPassword } = resetPasswordDto;
 
     // Find valid reset token
-    const resetToken = await this.prisma.passwordResetToken.findUnique({
-      where: { token },
+    const resetToken = await this.prisma.passwordResetToken.findFirst({
+      where: { token: { in: resetTokenKeys(token) } },
       include: { user: true },
     });
 
@@ -1218,8 +1328,8 @@ export class AuthService {
    * Rate-limited: only works if the original token was generated within the last 7 days.
    */
   async resendPasswordResetByToken(token: string): Promise<void> {
-    const resetToken = await this.prisma.passwordResetToken.findUnique({
-      where: { token },
+    const resetToken = await this.prisma.passwordResetToken.findFirst({
+      where: { token: { in: resetTokenKeys(token) } },
       select: { userId: true, createdAt: true },
     });
 
@@ -1263,7 +1373,7 @@ export class AuthService {
 
     await this.prisma.passwordResetToken.create({
       data: {
-        token,
+        token: hashResetToken(token),
         userId,
         expiresAt,
       },
@@ -1433,7 +1543,7 @@ export class AuthService {
     // Create new reset token
     await this.prisma.passwordResetToken.create({
       data: {
-        token,
+        token: hashResetToken(token),
         userId,
         expiresAt,
       },

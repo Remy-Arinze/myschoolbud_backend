@@ -442,8 +442,8 @@ export class OverviewTodoService {
         title: `${plural(missing, 'subject has', 'subjects have')} no scheme of work for ${t.name}`,
         detail:
           t.startsIn == null
-            ? 'Teachers have no weekly plan to follow. Prepare them from last year’s schemes and the Bud library.'
-            : `${t.name} starts ${t.startsIn === 0 ? 'today' : `in ${plural(t.startsIn, 'day')}`}. Prepare them from last year’s schemes and the Bud library.`,
+            ? 'Teachers have no weekly plan to follow. Prepare them from last year’s schemes and the Schoolbud library.'
+            : `${t.name} starts ${t.startsIn === 0 ? 'today' : `in ${plural(t.startsIn, 'day')}`}. Prepare them from last year’s schemes and the Schoolbud library.`,
         href: `/dashboard/school/subjects?view=schemes&show=setup&term=${t.id}`,
       });
     }

@@ -3,7 +3,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsBoolean, IsNumber, IsOptional, IsString, Matches, MaxLength, ValidateNested } from 'class-validator';
 import { Response } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -15,6 +15,10 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../auth/types/user-with-context.type';
 import { ResponseDto } from '../common/dto/response.dto';
 import { ResultsService } from './results.service';
+import { sanitizeString } from '../common/utils/sanitize.util';
+
+/** Comments print on report cards: plain text only, tags stripped */
+const plainComment = ({ value }: { value: unknown }) => (typeof value === 'string' ? sanitizeString(value, 600) : value);
 import { ReportCardPdfService } from './report-card-pdf.service';
 
 class SaveCellDto {
@@ -30,13 +34,13 @@ class SaveCellsDto {
 
 class ReasonDto {
   // Optional here so the service can say what is missing in plain words
-  @IsOptional() @IsString() @MaxLength(500) reason?: string;
+  @IsOptional() @Transform(plainComment) @IsString() @MaxLength(500) reason?: string;
 }
 
 class CommentItemDto {
   @IsString() enrollmentId: string;
-  @IsOptional() @IsString() @MaxLength(600) formTeacherComment?: string | null;
-  @IsOptional() @IsString() @MaxLength(600) principalComment?: string | null;
+  @IsOptional() @Transform(plainComment) @IsString() @MaxLength(600) formTeacherComment?: string | null;
+  @IsOptional() @Transform(plainComment) @IsString() @MaxLength(600) principalComment?: string | null;
 }
 
 class CommentsDto {

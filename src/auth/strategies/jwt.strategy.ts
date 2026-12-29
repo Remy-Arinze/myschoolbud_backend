@@ -25,6 +25,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: JwtPayload): Promise<UserWithContext> {
+    // A refresh token is not a way into the API: it only buys a new access token at /auth/refresh
+    if (payload.typ === 'refresh') {
+      throw new UnauthorizedException();
+    }
     const user = await this.authService.validateUser(payload.sub);
     if (!user) {
       throw new UnauthorizedException();

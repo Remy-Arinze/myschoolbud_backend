@@ -55,7 +55,20 @@ export interface IStorageService {
    * @returns   - The `publicId` to pass to delete*, or `null` if unparseable
    */
   extractPublicId(url: string): string | null;
+
+  /**
+   * Store a sensitive file (payment proofs and the like) with no public link. The file's bytes
+   * must already be checked by the caller. Returns a key to keep in the database; read it back
+   * only through fetchPrivateFile, behind an access check.
+   */
+  uploadPrivateFile(file: Express.Multer.File, folder: string): Promise<{ key: string }>;
+
+  /** The bytes of a file stored with uploadPrivateFile */
+  fetchPrivateFile(key: string): Promise<{ buffer: Buffer; mimeType: string }>;
 }
+
+/** Keys from uploadPrivateFile start with this, so callers can tell them from older public URLs */
+export const PRIVATE_FILE_PREFIX = 'private:';
 
 /** DI injection token — use this everywhere instead of a concrete class */
 export const STORAGE_SERVICE = 'STORAGE_SERVICE';

@@ -122,7 +122,7 @@ export const TOOL_ROUTING_LINES: Record<string, string> = {
   get_scheme_setup:
     'get_scheme_setup: which subjects in which classes have a scheme of work this term (or next), which can be prepared, which wait for approval, and which still need one. Name classes and subjects; point them to Subjects, Schemes of work, Set up to act.',
   prepare_term_schemes:
-    'prepare_term_schemes: prepares a whole term\'s schemes from last year and the Bud library. First call shows what it would do and saves nothing: tell the user the numbers and ask for a go-ahead. Call again only after they say yes. Say it can be undone from Set up.',
+    'prepare_term_schemes: prepares a whole term\'s schemes from last year and the Schoolbud library. First call shows what it would do and saves nothing: tell the user the numbers and ask for a go-ahead. Call again only after they say yes. Say it can be undone from Set up.',
   get_now_in_class: 'get_now_in_class: what is on the timetable right now (Africa/Lagos).',
   get_timetable:
     'get_timetable: read an EXISTING day for a class. Never use this to generate/create a timetable — empty Thursday does not mean generation ran.',
@@ -146,7 +146,7 @@ export const TOOL_ROUTING_LINES: Record<string, string> = {
   inspect_scheduling_context:
     'inspect_scheduling_context: class timetable context. Call this BEFORE propose_timetable. Never invent classId/teacherId.',
   inspect_curriculum_options:
-    'inspect_curriculum_options: Bud library weeks vs teachable weeks. Call BEFORE propose_scheme.',
+    'inspect_curriculum_options: Schoolbud library weeks vs teachable weeks. Call BEFORE propose_scheme.',
   propose_timetable:
     'propose_timetable: GENERATE a preview for one arm. Does NOT save. Call once per arm when the user names several classes or all arms in a level. Fill-empty unless they asked to replace. Do not invent a term id.',
   propose_scheme:

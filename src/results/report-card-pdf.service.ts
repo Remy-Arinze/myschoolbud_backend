@@ -180,7 +180,9 @@ export class ReportCardPdfService {
     // Comments
     const comment = (label: string, who: string | null, body: string | null) => {
       doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(label + (who ? ` · ${who}` : ''), L, y, { width: W });
-      doc.font('Helvetica').fontSize(9).fillColor(INK).text(body || '–', L, doc.y + 3, { width: W });
+      // Plain text only: older comments may still hold tags typed before they were stripped on save
+      const plain = (body ?? '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+      doc.font('Helvetica').fontSize(9).fillColor(INK).text(plain || '–', L, doc.y + 3, { width: W });
       y = doc.y + 10;
     };
     comment("Form teacher's comment", r.formTeacherName, r.formTeacherComment);

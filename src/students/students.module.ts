@@ -3,6 +3,7 @@ import { StudentsController, SchoolStudentAdmissionController } from './students
 import { StudentMeController } from './student-me.controller';
 import { CourseRegistrationController } from './course-registration.controller';
 import { StudentHubService } from './student-hub.service';
+import { StudentGuardiansService } from './student-guardians.service';
 import { AdmissionStagesService } from './admission-stages.service';
 import { ApplicationFeeService } from './application-fee.service';
 import { BursaryModule } from '../bursary/bursary.module';
@@ -52,7 +53,7 @@ import { EmailModule } from '../email/email.module';
     SchoolStudentAdmissionController,
     CourseRegistrationController,
   ],
-  providers: [StudentsService, StudentAdmissionService, CourseRegistrationService, StudentHubService, AdmissionStagesService, ApplicationFeeService],
+  providers: [StudentsService, StudentAdmissionService, CourseRegistrationService, StudentHubService, AdmissionStagesService, ApplicationFeeService, StudentGuardiansService],
   exports: [StudentsService, StudentAdmissionService, CourseRegistrationService, AdmissionStagesService, ApplicationFeeService],
 })
 export class StudentsModule { }

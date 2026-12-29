@@ -3,13 +3,14 @@ import { ConfigService } from '@nestjs/config';
 import {
   S3Client,
   DeleteObjectCommand,
+  GetObjectCommand,
   HeadBucketCommand,
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import sharp from 'sharp';
 import { Readable } from 'stream';
 import { v4 as uuidv4 } from 'uuid';
-import { IStorageService } from '../storage.interface';
+import { IStorageService, PRIVATE_FILE_PREFIX } from '../storage.interface';
 import { isRealImage, signatureMatches } from '../file-signature';
 
 // ─── allowed raw file types ─────────────────────────────────────────────────
@@ -256,7 +257,26 @@ export class S3StorageService implements IStorageService {
     return { url, publicId: key };
   }
 
-  async deleteRawFile(publicId: string): Promise<void> {
+  /** Sensitive files: stored without the public-read ACL, read back only through the API */
+  async uploadPrivateFile(file: Express.Multer.File, folder: string): Promise<{ key: string }> {
+    if (!file?.buffer) throw new Error('File buffer is not available. Ensure FileInterceptor uses memoryStorage.');
+    const ext = file.mimetype === 'application/pdf' ? 'pdf' : (file.mimetype.split('/')[1] || 'bin').replace('jpeg', 'jpg');
+    const key = `${folder}/${uuidv4()}.${ext}`;
+    await new Upload({
+      client: this.client,
+      params: { Bucket: this.bucket, Key: key, Body: Readable.from(file.buffer), ContentType: file.mimetype },
+    }).done();
+    return { key: `${PRIVATE_FILE_PREFIX}s3:${key}` };
+  }
+
+  async fetchPrivateFile(key: string): Promise<{ buffer: Buffer; mimeType: string }> {
+    if (!key.startsWith(`${PRIVATE_FILE_PREFIX}s3:`)) throw new BadRequestException('Unknown file');
+    const out = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key.slice(`${PRIVATE_FILE_PREFIX}s3:`.length) }));
+    const bytes = await (out.Body as any).transformToByteArray();
+    return { buffer: Buffer.from(bytes), mimeType: out.ContentType || 'application/octet-stream' };
+  }
+
+    async deleteRawFile(publicId: string): Promise<void> {
     try {
       await this.client.send(
         new DeleteObjectCommand({ Bucket: this.bucket, Key: publicId }),

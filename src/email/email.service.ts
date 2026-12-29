@@ -213,6 +213,13 @@ export class EmailService {
     const otp = otpMatch?.[1];
 
     this.logger.log(`[EMAIL:log] to=${to} subject="${subject}"`);
+    // Local testing: the links in the email (set password, invites, status pages), which the tag-stripped body loses
+    if (typeof mailOptions.html === 'string') {
+      const links = [...mailOptions.html.matchAll(/href="([^"]+)"/g)]
+        .map((m) => m[1].replace(/&amp;/g, '&'))
+        .filter((u) => /^https?:\/\//.test(u) && !/unsubscribe|mailto:|wa\.me|myschoolbud\.com\/?$/i.test(u));
+      for (const link of [...new Set(links)].slice(0, 3)) this.logger.log(`[EMAIL:log] link for ${to}: ${link}`);
+    }
     if (otp) {
       this.logger.log(`[EMAIL:log] OTP for ${to}: ${otp}`);
       this.writeOtpFile(otp);
@@ -2174,7 +2181,7 @@ ${otp.originLine}
     const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     await this.sendAdmissionsMail(
       email,
-      `Admission offered: ${schoolName}`,
+      `Admitted to ${schoolName}`,
       `${esc(applicantName)} has been admitted`,
       `<p>Good news: <strong>${esc(schoolName)}</strong> has admitted ${esc(applicantName)} into <strong>${esc(details.classLabel)}</strong>.</p>
        <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 12px 16px; margin: 20px 0; border-radius: 4px;">
@@ -2333,6 +2340,7 @@ ${otp.originLine}
     principalEmail: string,
     principalName: string,
     schoolId?: string,
+    registrantRole = 'Registered by',
   ): Promise<void> {
     const fromEmail =
       this.configService.get<string>('MAIL_FROM') ||
@@ -2359,17 +2367,17 @@ ${otp.originLine}
       <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
         ${this.getEmailHeaderHtml('New Registration')}
         <div style="background-color: #f9fafb; padding: 30px; border-radius: 0 0 8px 8px;">
-          <h2 style="color: #1f2937; margin-top: 0;">New School Registration</h2>
+          <h2 style="color: #1f2937; margin-top: 0;">New school registration</h2>
           <p>Hi ${htmlEsc(adminName)},</p>
           <p>A new school has registered on the platform and is pending verification.</p>
           <table style="width: 100%; border-collapse: collapse; margin: 20px 0; border: 1px solid #e5e7eb;">
             <tr style="border-bottom: 1px solid #e5e7eb;">
-              <td style="padding: 10px; font-weight: bold; background-color: #f3f4f6; width: 30%;">School Name:</td>
+              <td style="padding: 10px; font-weight: bold; background-color: #f3f4f6; width: 30%;">School:</td>
               <td style="padding: 10px; background-color: #fff;">${htmlEsc(schoolName)}</td>
             </tr>
             <tr style="border-bottom: 1px solid #e5e7eb;">
-              <td style="padding: 10px; font-weight: bold; background-color: #f3f4f6;">Principal:</td>
-              <td style="padding: 10px; background-color: #fff;">${htmlEsc(principalName)}</td>
+              <td style="padding: 10px; font-weight: bold; background-color: #f3f4f6;">Registered by:</td>
+              <td style="padding: 10px; background-color: #fff;">${htmlEsc(principalName)} · ${htmlEsc(registrantRole)}</td>
             </tr>
             <tr>
               <td style="padding: 10px; font-weight: bold; background-color: #f3f4f6;">Email:</td>
@@ -2377,12 +2385,12 @@ ${otp.originLine}
             </tr>
           </table>
           <div style="text-align: center; margin: 30px 0;">
-            <a href="${reviewUrl}" style="background-color: #10b981; color: white; padding: 12px 30px; text-decoration: none; border-radius: 6px; display: inline-block; font-weight: bold;">Review Application</a>
+            <a href="${reviewUrl}" style="background-color: #10b981; color: white; padding: 12px 30px; text-decoration: none; border-radius: 6px; display: inline-block; font-weight: bold;">Review the school</a>
           </div>
           <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 30px 0;">
           <p style="font-size: 14px; color: #6b7280; margin-bottom: 0;">
             ${schoolId 
-              ? `Direct access to school details enabled. Click "Review Application" to view and verify the school immediately.`
+              ? `Direct access to school details enabled. Open "Review the school" to check its details and verify it.`
               : `Please review the pending applications in your dashboard to verify this school.`
             }
           </p>
@@ -2398,7 +2406,7 @@ ${otp.originLine}
       from: this.getFormattedFrom(),
       replyTo: this.getReplyTo(),
       to: adminEmail,
-      subject: `New School Registration: ${schoolName}`,
+      subject: `New school registration: ${schoolName}`,
       headers: this.getEmailHeaders(),
       html,
     });

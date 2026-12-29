@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, IsEmail, IsOptional, IsBoolean, IsIn, ValidateNested, MinLength, MaxLength, IsNotEmpty } from 'class-validator';
+import { IsString, IsEmail, IsOptional, IsBoolean, IsIn, ValidateNested, MinLength, MaxLength, IsNotEmpty, Matches } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
-import { sanitizeString, sanitizeEmail, sanitizePhone, sanitizeOptionalString } from '../../common/utils/sanitize.util';
+import { sanitizeString, sanitizeEmail, sanitizePhone, sanitizeOptionalString, PHONE_PATTERN, PHONE_MESSAGE } from '../../common/utils/sanitize.util';
 
 export class RegisterSchoolOwnerDto {
     @ApiProperty({ description: 'Owner first name' })
@@ -31,6 +31,7 @@ export class RegisterSchoolOwnerDto {
     @IsNotEmpty({ message: 'Owner phone number is required' })
     @MinLength(7, { message: 'Owner phone number must be at least 7 characters' })
     @MaxLength(20, { message: 'Owner phone number cannot exceed 20 characters' })
+    @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
     @Transform(({ value }) => sanitizePhone(value) ?? '')
     phone: string;
 }
@@ -77,6 +78,7 @@ export class RegisterSchoolProprietorDto {
     @IsOptional()
     @IsString()
     @MaxLength(20)
+    @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
     @Transform(({ value }) => sanitizePhone(value) ?? undefined)
     phone?: string;
 }
@@ -112,6 +114,7 @@ export class RegisterSchoolDto {
     @IsNotEmpty({ message: 'School phone number is required' })
     @MinLength(7, { message: 'School phone number must be at least 7 characters' })
     @MaxLength(20, { message: 'School phone number cannot exceed 20 characters' })
+    @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
     @Transform(({ value }) => sanitizePhone(value) ?? '')
     schoolPhone: string;
 

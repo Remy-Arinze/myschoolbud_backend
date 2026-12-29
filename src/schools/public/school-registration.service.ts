@@ -9,6 +9,14 @@ import { PortalsService } from '../../portals/portals.service';
 import { AdminAccessTier, uniqueTitleDisplayName } from '../dto/permission.dto';
 import type { RegistrantRole } from '../dto/register-school.dto';
 
+/** How the team email describes whoever registered */
+const REGISTRANT_LABEL: Record<RegistrantRole, string> = {
+    PROPRIETOR: 'Owner (proprietor)',
+    PRINCIPAL: 'Principal',
+    HEAD_TEACHER: 'Head teacher',
+    ADMINISTRATOR: 'Administrator',
+};
+
 const REGISTRANT_TITLE: Record<RegistrantRole, string> = {
     PROPRIETOR: 'school_owner',
     PRINCIPAL: 'principal',
@@ -221,7 +229,13 @@ export class SchoolRegistrationService {
 
             // 10. Notify Super Admin about new registration
             try {
-                await this.notifySuperAdmin(sanitizedName, sanitizedOwnerEmail, owner.firstName.trim(), result.school.id);
+                await this.notifySuperAdmin(
+                    sanitizedName,
+                    sanitizedOwnerEmail,
+                    `${owner.firstName.trim()} ${owner.lastName.trim()}`.trim(),
+                    REGISTRANT_LABEL[registrantRole],
+                    result.school.id,
+                );
             } catch (emailErr) {
                 this.logger.warn(`Failed to notify super admin about new registration: ${emailErr.message}`);
             }
@@ -245,7 +259,7 @@ export class SchoolRegistrationService {
     /**
      * Notify super admin(s) about a new school registration
      */
-    private async notifySuperAdmin(schoolName: string, principalEmail: string, principalFirstName: string, schoolId: string): Promise<void> {
+    private async notifySuperAdmin(schoolName: string, registrantEmail: string, registrantName: string, registrantRole: string, schoolId: string): Promise<void> {
         const superAdmins = await this.prisma.user.findMany({
             where: { role: 'SUPER_ADMIN', accountStatus: 'ACTIVE' },
             select: { email: true, firstName: true },
@@ -258,9 +272,10 @@ export class SchoolRegistrationService {
                         admin.email,
                         admin.firstName || 'Admin',
                         schoolName,
-                        principalEmail,
-                        principalFirstName,
+                        registrantEmail,
+                        registrantName,
                         schoolId, // Pass the school ID for direct access
+                        registrantRole,
                     );
                 } catch (err) {
                     this.logger.warn(`Failed to notify super admin ${admin.email}: ${err.message}`);

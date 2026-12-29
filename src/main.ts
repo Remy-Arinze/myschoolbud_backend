@@ -36,9 +36,12 @@ async function bootstrap() {
   });
 
   // Which proxies may report the client's address (X-Forwarded-For). Rate limiting keys on
-  // req.ip, so this must match the real hops in front of the API: in production that is
-  // Coolify's proxy (1 hop); add 1 if Cloudflare or another proxy sits in front. Trusting more
-  // hops than exist lets a client fake its IP; trusting fewer makes every visitor look the same.
+  // req.ip. Direct API calls come through Coolify's proxy (1 hop), but sign-in calls also pass
+  // the frontend's /api/auth proxy (and Cloudflare on school subdomains), so a hop count can't fit
+  // both. Prefer a list of trusted proxy addresses, e.g.
+  //   TRUST_PROXY="loopback, uniquelocal, <server public IP>, <Cloudflare ranges>"
+  // Express then takes the first address from the right that isn't one of those: the visitor.
+  // Trusting too much lets a client fake its IP; too little makes every visitor look the same.
   const trustProxy = process.env.TRUST_PROXY ?? (process.env.NODE_ENV === 'production' ? '1' : 'loopback');
   app.getHttpAdapter().getInstance().set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy === 'true' ? true : trustProxy === 'false' ? false : trustProxy);
 
@@ -119,6 +122,14 @@ async function bootstrap() {
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-id', 'x-portal-school-id', 'x-msb-slug'],
+  });
+
+  // A refused origin is the caller's problem, not a server fault: 403, not a logged 500
+  app.use((err: any, _req: any, res: any, next: any) => {
+    if (err?.message === 'Not allowed by CORS') {
+      return res.status(403).json({ success: false, statusCode: 403, message: 'This site is not allowed to call the API.' });
+    }
+    return next(err);
   });
 
   // Swagger/OpenAPI configuration - ONLY enabled in non-production environments

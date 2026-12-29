@@ -43,6 +43,7 @@ export class NotificationController {
     private async validateToken(token: string) {
         try {
             const payload = this.jwtService.verify(token);
+            if (payload?.typ === 'refresh') throw new UnauthorizedException();
             const user = await this.prisma.user.findUnique({
                 where: { id: payload.sub },
                 select: { id: true, role: true },

@@ -52,6 +52,36 @@ export class SearchService {
     return new Set(rows.map((r) => r.permission.resource));
   }
 
+  /** Arms whose "<level> <arm>" name contains the query, e.g. "Primary 1" → Primary 1 A, Primary 1 B */
+  private async searchArms(schoolId: string, query: string) {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const arms = await this.prisma.classArm.findMany({
+      where: {
+        isActive: true,
+        classLevel: { schoolId, isActive: true },
+        OR: [
+          { name: { contains: words[words.length - 1], mode: 'insensitive' } },
+          { classLevel: { name: { contains: words[0], mode: 'insensitive' } } },
+          { classLevel: { code: { contains: words[0], mode: 'insensitive' } } },
+        ],
+      },
+      select: { id: true, name: true, academicYear: true, classLevel: { select: { name: true, code: true, type: true, level: true } } },
+      orderBy: [{ classLevel: { level: 'asc' } }, { name: 'asc' }],
+      take: 200,
+    });
+    // Latest year's arms only, and the full name must contain the whole query
+    const latest = new Map<string, string>();
+    for (const a of arms) {
+      const k = a.classLevel.name;
+      if (!latest.has(k) || (a.academicYear ?? '') > latest.get(k)!) latest.set(k, a.academicYear ?? '');
+    }
+    const q = query.toLowerCase().replace(/\s+/g, ' ');
+    return arms
+      .filter((a) => (a.academicYear ?? '') === latest.get(a.classLevel.name))
+      .filter((a) => `${a.classLevel.name} ${a.name}`.toLowerCase().includes(q) || `${a.classLevel.code ?? ''} ${a.name}`.toLowerCase().includes(q))
+      .slice(0, PER_GROUP_LIMIT);
+  }
+
   async search(
     userId: string,
     schoolId: string,
@@ -65,7 +95,7 @@ export class SearchService {
     const can = (r: PermissionResource) => allowed === null || allowed.has(r);
     const contains = { contains: query, mode: 'insensitive' as const };
 
-    const [students, teachers, admins, classes, subjects] = await Promise.all([
+    const [students, teachers, admins, classes, subjects, arms] = await Promise.all([
       can(PermissionResource.STUDENTS)
         ? this.prisma.student.findMany({
             where: {
@@ -165,6 +195,8 @@ export class SearchService {
             take: PER_GROUP_LIMIT,
           })
         : [],
+      // Primary and secondary classes are arms of a level (JSS 1 A); match "JSS", "JSS 1" or "JSS 1 A"
+      can(PermissionResource.CLASSES) ? this.searchArms(schoolId, query) : [],
     ]);
 
     const results: SearchResultItem[] = [
@@ -188,6 +220,12 @@ export class SearchService {
         title: `${t.firstName} ${t.lastName}`,
         subtitle: t.subject ? `Teacher · ${t.subject}` : 'Teacher',
         image: t.profileImage,
+      })),
+      ...arms.map((a) => ({
+        id: a.id,
+        type: 'class' as const,
+        title: `${a.classLevel.name} ${a.name}`.trim(),
+        subtitle: a.classLevel.type === 'PRIMARY' ? 'Primary' : a.classLevel.type === 'SECONDARY' ? 'Secondary' : 'Class',
       })),
       ...classes.map((c) => ({
         id: c.id,

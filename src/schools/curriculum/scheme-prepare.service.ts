@@ -20,7 +20,7 @@ import {
 
 /**
  * Prepare schemes: for every subject on every level's timetable this term, make the scheme from
- * the school's own scheme for the same term last year, else from the Bud library. Copies only
+ * the school's own scheme for the same term last year, else from the Schoolbud library. Copies only
  * (no AI credits); never replaces a scheme that already exists.
  */
 
@@ -29,7 +29,7 @@ export type PrepareState =
   | 'HAS_SCHEME'
   /** Will be copied from the school's own scheme for the same term last year */
   | 'LAST_YEAR'
-  /** Will be copied from the Bud library template for this subject and grade */
+  /** Will be copied from the Schoolbud library template for this subject and grade */
   | 'LIBRARY'
   /** A library template might fit but the subject only loosely matches: the admin picks */
   | 'PICK_TEMPLATE'
@@ -342,7 +342,7 @@ export class SchemePrepareService {
   }
 
   /**
-   * The Bud library template for each level + subject. Exact matches only count as LIBRARY
+   * The Schoolbud library template for each level + subject. Exact matches only count as LIBRARY
    * (linked subject, or the same code or name); a name that merely contains the other is offered to pick.
    */
   private async libraryFor(

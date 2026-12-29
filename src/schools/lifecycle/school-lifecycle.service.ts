@@ -35,7 +35,7 @@ export class SchoolLifecycleService {
   ): Promise<SchoolDto> {
     const trimmed = (reason || '').trim();
     if (trimmed.length < 8) {
-      throw new BadRequestException('Please provide a reason (at least 8 characters).');
+      throw new BadRequestException('Give a reason of at least 8 characters');
     }
 
     const school = await this.prisma.school.findUnique({
@@ -69,12 +69,12 @@ export class SchoolLifecycleService {
       include: { branding: true, admins: { include: { user: true } } },
     });
 
+    // The queue applies the close on time; if it's down, the hourly sweep (applyOverdueCloses)
+    // still does it within the hour. Either way the close is scheduled, so don't report a failure.
     const delay = Math.max(deactivatesAt.getTime() - Date.now(), 1000);
-    await this.queue.add(
-      'apply-deactivation',
-      { schoolId },
-      { jobId: `apply-deactivation-${schoolId}`, delay, removeOnComplete: 50, attempts: 5 },
-    );
+    await this.queue
+      .add('apply-deactivation', { schoolId }, { jobId: `apply-deactivation-${schoolId}`, delay, removeOnComplete: 50, attempts: 5 })
+      .catch((err) => this.logger.warn(`Close queue unavailable for ${schoolId}; the hourly sweep will apply it: ${err}`));
 
     void this.notifyAdmins(updated, 'scheduled', trimmed, deactivatesAt);
     return this.schoolMapper.toDto(updated);

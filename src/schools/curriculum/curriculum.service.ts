@@ -812,7 +812,7 @@ export class CurriculumService {
 
     if (mode === SchemeGenerationMode.AGORA_ONLY) {
       if (!dto.agoraCurriculumId) {
-        throw new BadRequestException('Bud library Curriculum ID is required for Bud library-only mode.');
+        throw new BadRequestException('Schoolbud library Curriculum ID is required for Schoolbud library-only mode.');
       }
       return this.schemeSpine.snapshotAgoraOnly({
         schoolId,
@@ -1229,7 +1229,7 @@ export class CurriculumService {
   }
 
   /**
-   * Class-scoped Bud library catalog: timetable subjects + one published-template query.
+   * Class-scoped Schoolbud library catalog: timetable subjects + one published-template query.
    */
   async getAgoraCatalog(schoolId: string, classLevelId: string, termId: string) {
     if (!classLevelId) throw new BadRequestException('classLevelId is required');
@@ -1464,7 +1464,7 @@ export class CurriculumService {
   }
 
   /**
-   * Resolve school subjects → Bud library subject IDs (agoraSubjectId, then code/name).
+   * Resolve school subjects → Schoolbud library subject IDs (agoraSubjectId, then code/name).
    */
   private async resolveAgoraSubjectIds(
     schoolSubjects: Array<{

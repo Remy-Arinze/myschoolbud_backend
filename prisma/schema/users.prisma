@@ -135,3 +135,20 @@ model LoginSession {
   @@index([expiresAt])
   @@index([usedAt])
 }
+
+/// One refresh token in a sign-in's chain. Each refresh retires the token it was given and issues the
+/// next one in the same family. A retired token used again (after a short grace for parallel tabs)
+/// means it was copied, so the whole family is revoked. Signing out revokes the family too.
+model RefreshSession {
+  id          String    @id @default(cuid()) // the refresh token's jti
+  userId      String
+  family      String // the sign-in this chain belongs to
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  replacedById String?
+  createdAt   DateTime  @default(now())
+
+  @@index([userId])
+  @@index([family])
+  @@index([expiresAt])
+}

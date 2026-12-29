@@ -82,7 +82,7 @@ export class SetupBulkSchemeItemDto {
   @IsNotEmpty()
   subjectId: string;
 
-  @ApiProperty({ description: 'Published Bud library curriculum ID' })
+  @ApiProperty({ description: 'Published Schoolbud library curriculum ID' })
   @IsString()
   @IsNotEmpty()
   agoraCurriculumId: string;

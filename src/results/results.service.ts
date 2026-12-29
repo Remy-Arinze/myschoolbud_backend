@@ -662,7 +662,10 @@ export class ResultsService {
     const teachesHere = ctx.subjects.some((s) => a.teacherId && s.teacherIds.includes(a.teacherId));
     if (!a.isAdmin && !this.isFormTeacher(a, ctx) && !teachesHere) throw new ForbiddenException('This is not one of your classes');
     const result = this.calculate(ctx);
-    const ids = ctx.subjects.flatMap((s) => s.teacherIds);
+    // A primary class teacher teaches every subject that has no subject teacher of its own
+    const classTeacherFor = (s: { teacherIds: string[] }) =>
+      !s.teacherIds.length && ctx.arm.levelType === 'PRIMARY' && ctx.arm.classTeacherId ? [ctx.arm.classTeacherId] : s.teacherIds;
+    const ids = ctx.subjects.flatMap((s) => classTeacherFor(s));
     // Loaded with the class; ask the database only for a name it somehow missed
     const teacherNames = ctx.teacherNames && ids.every((id) => ctx.teacherNames!.has(id)) ? ctx.teacherNames : await this.teacherNames(ids);
     return {
@@ -689,7 +692,7 @@ export class ResultsService {
       subjects: ctx.subjects.map((s) => ({
         id: s.id,
         name: s.name,
-        teachers: s.teacherIds.map((id) => teacherNames.get(id)).filter(Boolean),
+        teachers: classTeacherFor(s).map((id) => teacherNames.get(id)).filter(Boolean),
         status: this.sheetStatus(ctx, s.id),
         returnReason: ctx.sheets.get(s.id)?.returnReason ?? null,
         stats: result.stats.find((x) => x.subjectId === s.id) ?? null,

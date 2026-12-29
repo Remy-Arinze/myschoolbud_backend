@@ -36,6 +36,8 @@ import { StudentDto, StudentWithEnrollmentDto } from './dto/student.dto';
 import { AddStudentDto } from '../schools/dto/add-student.dto';
 import { SubmitAdmissionApplicationDto, ApproveAdmissionApplicationDto, RejectAdmissionApplicationDto } from './dto/admission-application.dto';
 import { UpdateStudentDto } from './dto/update-student.dto';
+import { AddStudentGuardianDto, UpdateStudentGuardianDto } from './dto/student-guardian.dto';
+import { StudentGuardiansService } from './student-guardians.service';
 import { PaginationDto, PaginatedResponseDto } from '../common/dto/pagination.dto';
 import { GetStudentsDto } from './dto/get-students.dto';
 import { ResponseDto } from '../common/dto/response.dto';
@@ -141,6 +143,7 @@ export class SchoolStudentAdmissionController {
     private readonly studentHub: StudentHubService,
     private readonly admissionStages: AdmissionStagesService,
     private readonly applicationFee: ApplicationFeeService,
+    private readonly guardians: StudentGuardiansService,
   ) {}
 
   @Get(':id/hub')
@@ -501,6 +504,39 @@ export class SchoolStudentAdmissionController {
   ): Promise<ResponseDto<StudentWithEnrollmentDto>> {
     const data = await this.studentsService.updateStudent(schoolId, studentId, updateDto);
     return ResponseDto.ok(data, 'Student profile updated successfully');
+  }
+
+  @Get(':id/guardians')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.READ)
+  @ApiOperation({ summary: "A student's guardians, primary first" })
+  async listGuardians(@Param('schoolId') schoolId: string, @Param('id') studentId: string) {
+    return ResponseDto.ok(await this.guardians.list(schoolId, studentId), 'Guardians');
+  }
+
+  @Post(':id/guardians')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Add a guardian to a student' })
+  async addGuardian(@Param('schoolId') schoolId: string, @Param('id') studentId: string, @Body() dto: AddStudentGuardianDto) {
+    return ResponseDto.ok(await this.guardians.add(schoolId, studentId, dto), 'Guardian added');
+  }
+
+  @Patch(':id/guardians/:guardianId')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @ApiOperation({ summary: "Change a guardian's details, relationship or make them the main contact" })
+  async updateGuardian(
+    @Param('schoolId') schoolId: string,
+    @Param('id') studentId: string,
+    @Param('guardianId') guardianId: string,
+    @Body() dto: UpdateStudentGuardianDto,
+  ) {
+    return ResponseDto.ok(await this.guardians.update(schoolId, studentId, guardianId, dto), 'Guardian updated');
+  }
+
+  @Delete(':id/guardians/:guardianId')
+  @RequirePermission(PermissionResource.STUDENTS, PermissionType.WRITE)
+  @ApiOperation({ summary: 'Remove a guardian from a student' })
+  async removeGuardian(@Param('schoolId') schoolId: string, @Param('id') studentId: string, @Param('guardianId') guardianId: string) {
+    return ResponseDto.ok(await this.guardians.remove(schoolId, studentId, guardianId), 'Guardian removed');
   }
 
   @Post(':id/reassign')

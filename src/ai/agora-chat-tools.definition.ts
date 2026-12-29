@@ -517,7 +517,7 @@ export const AGORA_TOOLS: Array<{
     function: {
       name: 'inspect_curriculum_options',
       description:
-        'Inspect Bud library templates vs this term’s teachable weeks, existing schemes, and whether a timetable exists. Call before proposing a scheme. If there is no timetable, tell the user and offer to create one first — do not auto-apply both.',
+        'Inspect Schoolbud library templates vs this term’s teachable weeks, existing schemes, and whether a timetable exists. Call before proposing a scheme. If there is no timetable, tell the user and offer to create one first — do not auto-apply both.',
       parameters: {
         type: 'object',
         properties: {
@@ -608,7 +608,7 @@ export const AGORA_TOOLS: Array<{
     function: {
       name: 'get_scheme_setup',
       description:
-        'Where the school stands on schemes of work for the current (or next) term, per section: how many subjects have one, how many can be prepared from last year or the Bud library, which are waiting for approval, and which subjects in which classes still need a scheme (with the best option for each). Use for "which subjects need schemes?" or "are we ready for next term?". Read only.',
+        'Where the school stands on schemes of work for the current (or next) term, per section: how many subjects have one, how many can be prepared from last year or the Schoolbud library, which are waiting for approval, and which subjects in which classes still need a scheme (with the best option for each). Use for "which subjects need schemes?" or "are we ready for next term?". Read only.',
       parameters: {
         type: 'object',
         properties: {
@@ -623,7 +623,7 @@ export const AGORA_TOOLS: Array<{
     function: {
       name: 'prepare_term_schemes',
       description:
-        'Prepare schemes of work for a term in one go: copies last year\'s scheme or the Bud library template for every subject that has none. Call it once to see what it would do (nothing is saved), tell the user the numbers, and only call again after the user says yes or go ahead. Subjects with nothing to copy are left for the admin. It can be undone from Set up.',
+        'Prepare schemes of work for a term in one go: copies last year\'s scheme or the Schoolbud library template for every subject that has none. Call it once to see what it would do (nothing is saved), tell the user the numbers, and only call again after the user says yes or go ahead. Subjects with nothing to copy are left for the admin. It can be undone from Set up.',
       parameters: {
         type: 'object',
         properties: {

@@ -1,3 +1,4 @@
+import { closeLoginIfOrphaned } from '../close-orphan-login';
 import {
   Injectable,
   ConflictException,
@@ -194,8 +195,10 @@ export class AdminService {
             where: { id: adminUser.id },
             data: {
               passwordHash: defaultPassword,
-              // Don't change accountStatus if user already exists - they may already be active
+              // Don't change accountStatus if user already exists - they may already be active.
+              // A login closed when they left their last school reopens, to be activated by the link.
               role: 'SCHOOL_ADMIN',
+              ...(adminUser.accountStatus === 'ARCHIVED' ? { accountStatus: 'SHADOW' as const } : {}),
             },
           });
         }
@@ -443,6 +446,8 @@ export class AdminService {
     }
 
     await this.staffRepository.deleteAdmin(adminId);
+    // Their last school? Close the login so it can't sign in to an empty dashboard
+    await closeLoginIfOrphaned(this.prisma, targetAdmin.userId);
   }
 
   /**

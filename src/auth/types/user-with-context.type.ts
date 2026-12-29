@@ -23,4 +23,7 @@ export interface JwtPayload {
   profileId?: string; // adminId or teacherId (for SCHOOL_ADMIN, TEACHER)
   contextRole?: string; // Specific role in school context (e.g. 'Principal')
   pwdChangedAt?: number; // Unix timestamp; if user.passwordChangedAt > this, token is invalid (session invalidation)
+  typ?: 'access' | 'refresh'; // which kind: neither is accepted in the other's place
+  jti?: string; // refresh tokens: their RefreshSession row
+  fam?: string; // refresh tokens: the sign-in chain they belong to
 }

@@ -1,7 +1,17 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, IsOptional, IsPhoneNumber } from 'class-validator';
+import { IsString, IsOptional, IsPhoneNumber, IsDateString, IsEmail } from 'class-validator';
 
 export class UpdateStudentDto {
+  @ApiPropertyOptional({ description: 'Date of birth (YYYY-MM-DD)' })
+  @IsOptional()
+  @IsDateString({}, { message: 'Enter a valid date of birth.' })
+  dateOfBirth?: string;
+
+  @ApiPropertyOptional({ description: "Student's email, also their sign-in" })
+  @IsOptional()
+  @IsEmail({}, { message: 'Enter a valid email address.' })
+  email?: string;
+
   @ApiPropertyOptional({ description: 'Student first name' })
   @IsOptional()
   @IsString()

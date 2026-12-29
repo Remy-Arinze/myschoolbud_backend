@@ -44,4 +44,12 @@ export class CloudinaryService implements IStorageService {
   extractPublicId(url: string): string | null {
     return this.storage.extractPublicId(url);
   }
+
+  uploadPrivateFile(file: Express.Multer.File, folder: string): Promise<{ key: string }> {
+    return this.storage.uploadPrivateFile(file, folder);
+  }
+
+  fetchPrivateFile(key: string): Promise<{ buffer: Buffer; mimeType: string }> {
+    return this.storage.fetchPrivateFile(key);
+  }
 }

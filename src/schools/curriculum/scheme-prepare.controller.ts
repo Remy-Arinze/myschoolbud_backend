@@ -55,7 +55,7 @@ class SchemesStatusDto {
   status: 'APPROVED' | 'PUBLISHED';
 }
 
-/** Prepare a term's schemes of work from last year's and the Bud library, in one go. */
+/** Prepare a term's schemes of work from last year's and the Schoolbud library, in one go. */
 @ApiTags('Scheme of Work')
 @Controller('schools/:schoolId/scheme-prepare')
 @UseGuards(JwtAuthGuard, RolesGuard, SchoolDataAccessGuard, PermissionGuard)
@@ -73,7 +73,7 @@ export class SchemePrepareController {
 
   @Post()
   @RequirePermission(PermissionResource.SCHEME_OF_WORK, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Make the schemes the preview lists: last year’s first, then the Bud library' })
+  @ApiOperation({ summary: 'Make the schemes the preview lists: last year’s first, then the Schoolbud library' })
   async run(
     @Param('schoolId') schoolId: string,
     @Body() body: PrepareRunDto,

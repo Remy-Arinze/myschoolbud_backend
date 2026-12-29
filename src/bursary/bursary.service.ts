@@ -83,12 +83,14 @@ export class BursaryService {
     // 30-day collection series
     const series: Array<{ date: string; amount: number }> = [];
     const buckets = new Map<string, Prisma.Decimal>();
+    // Days as Lagos counts them, ending today, so a payment taken this morning shows
+    const lagosDay = (t: number) => new Date(t + 3_600_000).toISOString().slice(0, 10);
     for (const p of daily) {
-      const key = p.paidAt.toISOString().slice(0, 10);
+      const key = lagosDay(p.paidAt.getTime());
       buckets.set(key, (buckets.get(key) ?? new D(0)).plus(dec(p.amount)));
     }
-    for (let i = 0; i < 30; i++) {
-      const d = new Date(since.getTime() + i * DAY).toISOString().slice(0, 10);
+    for (let i = 29; i >= 0; i--) {
+      const d = lagosDay(now.getTime() - i * DAY);
       series.push({ date: d, amount: money(buckets.get(d) ?? 0) });
     }
 

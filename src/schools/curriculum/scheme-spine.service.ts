@@ -231,9 +231,9 @@ export class SchemeSpineService {
         subject: true,
       },
     });
-    if (!agora) throw new NotFoundException('Bud library Curriculum not found.');
+    if (!agora) throw new NotFoundException('Schoolbud library Curriculum not found.');
     if (agora.status !== AgoraCurriculumPublishStatus.PUBLISHED) {
-      throw new BadRequestException('Only published Bud library curricula can be imported.');
+      throw new BadRequestException('Only published Schoolbud library curricula can be imported.');
     }
 
     const term = await this.prisma.term.findUnique({

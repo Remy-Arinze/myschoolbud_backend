@@ -443,6 +443,7 @@ export class OwnershipService {
         select: { id: true, type: true, fileName: true, recheckOn: true, review: { select: { id: true, school: { select: { name: true } } } } },
       }),
     ]);
+    const waitingOnDocuments = await this.waitingOnDocuments();
     return {
       status: st,
       reviews: reviews.map((r) => ({
@@ -458,7 +459,82 @@ export class OwnershipService {
       })),
       lightChecks: lightChecks.map((o) => ({ id: o.id, name: fullName(o), email: o.email, phone: o.phone, school: o.school, since: o.createdAt })),
       rechecks: rechecks.map((d) => ({ id: d.id, label: DOC_TYPES[d.type as DocType] ?? d.type, fileName: d.fileName, recheckOn: d.recheckOn, reviewId: d.review.id, schoolName: d.review.school.name })),
+      waitingOnDocuments,
     };
+  }
+
+  /** Schools still under review whose own documents haven't been sent (no review, or one still OPEN) */
+  private notYetSent(): Prisma.SchoolWhereInput {
+    return {
+      registrationStatus: 'UNAPPROVED',
+      isActive: true,
+      verifications: { none: { kind: { in: ['SCHOOL', 'SCHOOL_AND_OWNERSHIP'] }, status: { not: 'OPEN' } } },
+    };
+  }
+
+  /** Signed up but never sent their documents: how many, and the longest-waiting few */
+  private async waitingOnDocuments() {
+    const where = this.notYetSent();
+    const [count, oldest] = await Promise.all([
+      this.prisma.school.count({ where }),
+      this.prisma.school.findMany({ where, orderBy: { createdAt: 'asc' }, take: 20, select: { id: true, name: true, phone: true, createdAt: true } }),
+    ]);
+    return { count, schools: oldest.map((x) => ({ id: x.id, name: x.name, phone: x.phone, since: x.createdAt })) };
+  }
+
+  /**
+   * Each morning: a nudge to schools that signed up 3 or 7 days ago and still haven't sent their documents.
+   * Matching the exact day means each school hears at most twice, with nothing to store.
+   */
+  @Cron('0 9 * * *', { timeZone: 'Africa/Lagos' })
+  async documentsReminders() {
+    const lagosDay = (d: Date) => new Date(d.getTime() + 3_600_000).toISOString().slice(0, 10);
+    const today = Date.now();
+    const days = [3, 7];
+    const windows = days.map((n) => {
+      const day = lagosDay(new Date(today - n * 86_400_000));
+      // Lagos midnight to midnight, in UTC
+      const from = new Date(`${day}T00:00:00+01:00`);
+      return { n, from, to: new Date(from.getTime() + 86_400_000) };
+    });
+    const schools = await this.prisma.school.findMany({
+      where: { ...this.notYetSent(), OR: windows.map((w) => ({ createdAt: { gte: w.from, lt: w.to } })) },
+      select: {
+        id: true,
+        name: true,
+        createdAt: true,
+        admins: { select: { accessTier: true, role: true, isOwner: true, firstName: true, user: { select: { email: true, accountStatus: true } } } },
+      },
+    });
+    for (const school of schools) {
+      const week = school.createdAt.getTime() < windows[0].from.getTime();
+      const to = school.admins.filter((a) => hasPrincipalAccess(a as never) && a.user?.email && a.user.accountStatus === 'ACTIVE');
+      const title = week ? 'Your school’s documents are still to come' : 'Send your school’s documents';
+      const message = week
+        ? 'It’s been a week since you joined Schoolbud. Your public page, admissions, online fees and bulk imports open once we’ve checked your documents. It takes a few minutes to upload them.'
+        : 'We check every school before its public page, admissions, online fees and bulk imports open. Upload your documents and we can start.';
+      await Promise.all(
+        to.map((a) =>
+          this.email
+            .sendFeeNoticeEmail({
+              schoolId: school.id,
+              schoolName: school.name,
+              to: a.user!.email!,
+              fromPlatform: true,
+              label: `Schoolbud · ${school.name}`,
+              subject: title,
+              heading: title,
+              greeting: `Hello ${a.firstName},`,
+              message,
+              tone: 'info',
+              cta: { label: 'Upload documents', path: '/dashboard/school/settings/profile?tab=ownership' },
+              footer: 'Sent by Schoolbud while your school is under review.',
+            })
+            .catch((e) => this.logger.warn(`Documents reminder to ${school.id} failed: ${(e as Error).message}`)),
+        ),
+      );
+    }
+    if (schools.length) this.logger.log(`Documents reminders sent to ${schools.length} school(s)`);
   }
 
   async detail(reviewId: string) {

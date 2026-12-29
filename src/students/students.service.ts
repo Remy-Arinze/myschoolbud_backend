@@ -2325,6 +2325,8 @@ export class StudentsService {
       lastName?: string;
       gender?: string | null;
       phone?: string;
+      dateOfBirth?: string;
+      email?: string;
       nationality?: string;
       state?: string;
       bloodGroup?: string;
@@ -2347,6 +2349,28 @@ export class StudentsService {
     if (updateData.gender !== undefined) studentUpdateData.gender = normalizeGender(updateData.gender);
     if (updateData.nationality !== undefined) studentUpdateData.nationality = updateData.nationality || null;
     if (updateData.state !== undefined) studentUpdateData.state = updateData.state || null;
+    if (updateData.dateOfBirth !== undefined) {
+      const dob = new Date(updateData.dateOfBirth);
+      const age = (Date.now() - dob.getTime()) / (365.25 * 24 * 3600 * 1000);
+      if (Number.isNaN(dob.getTime()) || age < 1 || age > 80) {
+        throw new BadRequestException('Check the date of birth: it should be a past date for a student aged 1 to 80.');
+      }
+      studentUpdateData.dateOfBirth = dob;
+    }
+
+    // The student's email is also their sign-in, so it must not belong to anyone else
+    if (updateData.email !== undefined) {
+      const email = updateData.email.trim().toLowerCase();
+      const owner = await this.prisma.student.findUnique({ where: { id: studentId }, select: { userId: true } });
+      if (owner?.userId) {
+        const taken = await this.prisma.user.findFirst({
+          where: { email: { equals: email, mode: 'insensitive' }, id: { not: owner.userId } },
+          select: { id: true },
+        });
+        if (taken) throw new BadRequestException('Another account already uses this email.');
+        await this.prisma.user.update({ where: { id: owner.userId }, data: { email } });
+      }
+    }
 
     // Build health info object
     const healthInfo: any = {};

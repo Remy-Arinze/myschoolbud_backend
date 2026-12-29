@@ -66,7 +66,10 @@ export class AuthController {
       secure: this.isProduction, // HTTPS only in production
       sameSite: this.isProduction ? 'strict' : 'lax', // CSRF protection
       maxAge: REFRESH_TOKEN_MAX_AGE,
-      path: '/api/auth', // Only sent to auth endpoints
+      // The browser sees auth calls at <site>/api/auth/* (a same-origin proxy in the frontend), so the
+      // cookie is first-party on every Schoolbud host and only ever sent back to sign-in calls.
+      // It is the only copy: response bodies no longer carry the refresh token.
+      path: '/api/auth',
     });
   }
 
@@ -156,7 +159,6 @@ export class AuthController {
       return ResponseDto.ok(
         {
           accessToken: data.accessToken,
-          refreshToken: data.refreshToken,
           user: data.user,
           transferCode: data.transferCode,
           portalUrl: data.portalUrl,
@@ -192,7 +194,6 @@ export class AuthController {
     return ResponseDto.ok(
       {
         accessToken: data.accessToken,
-        refreshToken: data.refreshToken,
         user: data.user,
         transferCode: data.transferCode,
         portalUrl: data.portalUrl,
@@ -219,7 +220,6 @@ export class AuthController {
     return ResponseDto.ok(
       {
         accessToken: data.accessToken,
-        refreshToken: data.refreshToken,
         user: data.user,
         portalUrl: data.portalUrl,
         slug: data.slug,
@@ -255,7 +255,6 @@ export class AuthController {
     return ResponseDto.ok(
       {
         accessToken: data.accessToken,
-        refreshToken: data.refreshToken, // TODO: Remove after frontend migration
         user: data.user,
       },
       'Account activated successfully'
@@ -362,10 +361,25 @@ export class AuthController {
   @ApiResponse({ status: 400, description: 'Invalid or expired OTP' })
   @ApiResponse({ status: 429, description: 'Too many attempts.' })
   async confirmChangePassword(
+    @Req() req: Request,
     @Body() dto: ConfirmChangePasswordDto,
-  ): Promise<ResponseDto<void>> {
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<ResponseDto<{ accessToken: string }>> {
     await this.authService.confirmChangePasswordWithOtp(dto);
-    return ResponseDto.ok(undefined, 'Password changed successfully. You can continue using this session. All other sessions have been signed out.');
+    const accessToken = await this.continueAfterPasswordChange(req, res);
+    return ResponseDto.ok({ accessToken }, 'Password changed successfully. You can continue using this session. All other sessions have been signed out.');
+  }
+
+  /**
+   * A new password ends every sign-in made before it, this one included: hand this session a fresh
+   * pair (same school context) so the person who just changed it stays signed in here.
+   */
+  private async continueAfterPasswordChange(req: Request, res: Response): Promise<string> {
+    const old = req.cookies?.[REFRESH_TOKEN_COOKIE_NAME];
+    const pair = await this.authService.tokensForCurrentContext(req.user as any);
+    await this.authService.revokeRefreshToken(old);
+    this.setRefreshTokenCookie(res, pair.refreshToken);
+    return pair.accessToken;
   }
 
   @Post('change-password')
@@ -382,11 +396,13 @@ export class AuthController {
   async changePassword(
     @Req() req: Request,
     @Body() changePasswordDto: ChangePasswordDto,
-  ): Promise<ResponseDto<void>> {
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<ResponseDto<{ accessToken: string }>> {
     const userId = (req.user as any)?.sub || (req.user as any)?.id;
     if (!userId) throw new UnauthorizedException('User not authenticated');
     await this.authService.changePassword(userId, changePasswordDto);
-    return ResponseDto.ok(undefined, 'Password changed successfully');
+    const accessToken = await this.continueAfterPasswordChange(req, res);
+    return ResponseDto.ok({ accessToken }, 'Password changed successfully');
   }
 
   @Post('refresh')
@@ -419,7 +435,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response
   ): Promise<ResponseDto<{ accessToken: string; refreshToken?: string }>> {
     // Get refresh token from httpOnly cookie first, fallback to body for backwards compatibility
-    const refreshToken = req.cookies?.[REFRESH_TOKEN_COOKIE_NAME] || body.refreshToken;
+    const refreshToken = req.cookies?.[REFRESH_TOKEN_COOKIE_NAME] || body?.refreshToken;
 
     if (!refreshToken) {
       throw new UnauthorizedException('Refresh token is required');
@@ -433,7 +449,6 @@ export class AuthController {
     return ResponseDto.ok(
       {
         accessToken: data.accessToken,
-        refreshToken: data.refreshToken, // TODO: Remove after frontend migration
       },
       'Token refreshed successfully'
     );
@@ -446,8 +461,9 @@ export class AuthController {
     status: 200,
     description: 'Logged out successfully',
   })
-  async logout(@Res({ passthrough: true }) res: Response): Promise<ResponseDto<void>> {
-    // Clear the refresh token cookie
+  async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<ResponseDto<void>> {
+    // End the sign-in on the server too: a copy of the cookie stops working
+    await this.authService.revokeRefreshToken(req.cookies?.[REFRESH_TOKEN_COOKIE_NAME]);
     this.clearRefreshTokenCookie(res);
     return ResponseDto.ok(undefined, 'Logged out successfully');
   }

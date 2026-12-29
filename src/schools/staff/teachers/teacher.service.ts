@@ -1,3 +1,4 @@
+import { closeLoginIfOrphaned } from '../close-orphan-login';
 import {
   Injectable,
   ConflictException,
@@ -60,7 +61,7 @@ export class TeacherService {
       this.staffValidator.validatePhoneUniqueInSchool(teacherData.phone, schoolId),
       generateSecurePasswordHash(),
       this.idGenerator.generateTeacherId(),
-      this.prisma.user.findUnique({ where: { email: teacherData.email }, select: { id: true } }),
+      this.prisma.user.findUnique({ where: { email: teacherData.email }, select: { id: true, accountStatus: true } }),
       subjectIds.length
         ? this.prisma.subject.findMany({ where: { id: { in: subjectIds }, schoolId }, select: { id: true } })
         : Promise.resolve([] as { id: string }[]),
@@ -100,8 +101,9 @@ export class TeacherService {
             await this.prisma.$transaction([
               this.prisma.user.update({
                 where: { id: existingUser.id },
-                // Don't change accountStatus: they may already be active elsewhere.
-                data: { passwordHash: defaultPassword, role: 'TEACHER' },
+                // Don't change accountStatus: they may already be active elsewhere. A login closed when
+                // they left their last school reopens, to be activated by the emailed link.
+                data: { passwordHash: defaultPassword, role: 'TEACHER', ...(existingUser.accountStatus === 'ARCHIVED' ? { accountStatus: 'SHADOW' as const } : {}) },
               }),
               this.prisma.teacher.create({
                 data: { ...teacherFields, user: { connect: { id: existingUser.id } } },
@@ -359,6 +361,8 @@ export class TeacherService {
     }
 
     await this.staffRepository.deleteTeacher(teacherId);
+    // Their last school? Close the login so it can't sign in to an empty dashboard
+    await closeLoginIfOrphaned(this.prisma, teacher.userId);
   }
 
   /**

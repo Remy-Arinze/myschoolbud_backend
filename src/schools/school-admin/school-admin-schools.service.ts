@@ -680,7 +680,8 @@ export class SchoolAdminSchoolsService {
 
   private percentChange(current: number, previous: number): number {
     if (previous > 0) return Math.round(((current - previous) / previous) * 100);
-    return current > 0 ? 100 : 0;
+    // Nothing to compare with (a new school, or the first term): no change chip, not "+100%"
+    return 0;
   }
 
   private monthKey(date: Date): string {

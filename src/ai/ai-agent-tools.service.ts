@@ -102,7 +102,7 @@ export class AiAgentToolsService {
       list_lois_insights: 'Opening what Lois already noticed...',
       draft_parent_message: 'Drafting a parent update (will not send)...',
       inspect_scheduling_context: 'Checking this class timetable, subjects, and teachers...',
-      inspect_curriculum_options: 'Checking Bud library weeks against your term calendar...',
+      inspect_curriculum_options: 'Checking Schoolbud library weeks against your term calendar...',
       propose_timetable: 'Drafting a timetable preview (not saved yet)...',
       propose_scheme: 'Drafting a scheme proposal (not generated yet)...',
       apply_pending_plans: 'Saving the previews you asked to apply...',

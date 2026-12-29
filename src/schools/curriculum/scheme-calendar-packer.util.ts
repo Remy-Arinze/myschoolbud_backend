@@ -252,7 +252,7 @@ function datesWithinTerm(
 }
 
 /**
- * Bud library import: keep one scheme week per source topic (typically 13).
+ * Schoolbud library import: keep one scheme week per source topic (typically 13).
  * Dates attach only when the term has a matching instructional week that starts
  * on or before term end. Extra calendar weeks become catch-up rows.
  */

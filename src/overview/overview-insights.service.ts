@@ -73,7 +73,8 @@ export class OverviewInsightsService {
     const [can, terms, allArms] = await Promise.all([
       this.access(schoolId, user),
       this.prisma.term.findMany({
-        where: { academicSession: { schoolId, schoolType: { in: ['PRIMARY', 'SECONDARY'] } }, startDate: { lte: new Date() } },
+        // Terms that have started, plus a running term opened early (before its start date)
+        where: { academicSession: { schoolId, schoolType: { in: ['PRIMARY', 'SECONDARY'] } }, OR: [{ startDate: { lte: new Date() } }, { status: 'ACTIVE' }] },
         orderBy: { startDate: 'desc' },
         take: 12,
         select: { id: true, name: true, number: true, status: true, startDate: true, academicSessionId: true, academicSession: { select: { name: true, schoolType: true } } },

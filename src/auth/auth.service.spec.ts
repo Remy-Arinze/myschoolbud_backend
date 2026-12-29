@@ -110,6 +110,18 @@ describe('AuthService', () => {
     otpService = module.get(OtpService);
     cloudinaryService = module.get(CloudinaryService);
     passwordOtpService = module.get(PasswordOtpService);
+
+    // Refresh tokens are one-use rows: a live one by default
+    (prisma as any).refreshSession = {
+      create: jest.fn().mockResolvedValue({ id: 'rs-new', family: 'fam-1' }),
+      findUnique: jest.fn().mockResolvedValue({
+        userId: 'user-id', family: 'fam-1', revokedAt: null, replacedById: null, expiresAt: new Date(Date.now() + 60_000),
+      }),
+      update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    };
+    (jwtService as any).decode = jest.fn().mockReturnValue({ jti: 'rs-new' });
   });
 
   it('should be defined', () => {
@@ -204,7 +216,13 @@ describe('AuthService', () => {
       const mockPayload = {
         sub: mockUser.id,
         role: mockUser.role,
+        typ: 'refresh',
+        jti: 'rs-old',
+        fam: 'fam-1',
       };
+      (prisma as any).refreshSession.findUnique.mockResolvedValue({
+        userId: mockUser.id, family: 'fam-1', revokedAt: null, replacedById: null, expiresAt: new Date(Date.now() + 60_000),
+      });
       const mockNewTokens = {
         accessToken: 'new-access-token',
         refreshToken: 'new-refresh-token',
@@ -220,6 +238,76 @@ describe('AuthService', () => {
       expect(jwtService.verify).toHaveBeenCalledWith(mockRefreshToken);
       expect(result).toHaveProperty('accessToken', mockNewTokens.accessToken);
       expect(result).toHaveProperty('refreshToken', mockNewTokens.refreshToken);
+      // The token it was given is retired, pointing at its successor
+      expect((prisma as any).refreshSession.update).toHaveBeenCalledWith({
+        where: { id: 'rs-old' },
+        data: expect.objectContaining({ replacedById: 'rs-new' }),
+      });
+    });
+
+    describe('one-use, typed refresh tokens (QA-050)', () => {
+      const live = (u: any, extra: any = {}) => ({
+        userId: u.id, family: 'fam-1', revokedAt: null, replacedById: null, expiresAt: new Date(Date.now() + 60_000), ...extra,
+      });
+
+      it('refuses an access token in place of a refresh token', async () => {
+        const u = TestUtils.createMockUser();
+        jwtService.verify.mockReturnValue({ sub: u.id, role: u.role, typ: 'access' } as any);
+        await expect(service.refreshToken('t')).rejects.toBeInstanceOf(UnauthorizedException);
+        expect((prisma as any).refreshSession.findUnique).not.toHaveBeenCalled();
+      });
+
+      it('refuses an untyped (older) token', async () => {
+        const u = TestUtils.createMockUser();
+        jwtService.verify.mockReturnValue({ sub: u.id, role: u.role } as any);
+        await expect(service.refreshToken('t')).rejects.toBeInstanceOf(UnauthorizedException);
+      });
+
+      it('a retired token used again ends the whole sign-in', async () => {
+        const u = TestUtils.createMockUser();
+        jwtService.verify.mockReturnValue({ sub: u.id, role: u.role, typ: 'refresh', jti: 'rs-old', fam: 'fam-1' } as any);
+        (prisma.user.findUnique as jest.Mock).mockResolvedValue(u as any);
+        (prisma as any).refreshSession.findUnique.mockResolvedValue(
+          live(u, { revokedAt: new Date(Date.now() - 5 * 60_000), replacedById: 'rs-next' }),
+        );
+        await expect(service.refreshToken('t')).rejects.toBeInstanceOf(UnauthorizedException);
+        expect((prisma as any).refreshSession.updateMany).toHaveBeenCalledWith({
+          where: { family: 'fam-1', revokedAt: null },
+          data: { revokedAt: expect.any(Date) },
+        });
+      });
+
+      it('lets two tabs refresh together within the grace', async () => {
+        const u = { ...TestUtils.createMockUser(), accountStatus: 'ACTIVE' };
+        jwtService.verify.mockReturnValue({ sub: u.id, role: u.role, typ: 'refresh', jti: 'rs-old', fam: 'fam-1' } as any);
+        (prisma.user.findUnique as jest.Mock).mockResolvedValue(u as any);
+        (prisma as any).refreshSession.findUnique.mockResolvedValue(
+          live(u, { revokedAt: new Date(Date.now() - 2_000), replacedById: 'rs-next' }),
+        );
+        jwtService.sign.mockReturnValue('t');
+        await expect(service.refreshToken('t')).resolves.toHaveProperty('accessToken');
+        expect((prisma as any).refreshSession.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('refuses a token whose row belongs to someone else or is gone', async () => {
+        const u = TestUtils.createMockUser();
+        jwtService.verify.mockReturnValue({ sub: u.id, role: u.role, typ: 'refresh', jti: 'rs-old', fam: 'fam-1' } as any);
+        (prisma as any).refreshSession.findUnique.mockResolvedValue(null);
+        await expect(service.refreshToken('t')).rejects.toBeInstanceOf(UnauthorizedException);
+      });
+
+      it('issues tokens that say what they are', async () => {
+        const u = { ...TestUtils.createMockUser(), accountStatus: 'ACTIVE' };
+        jwtService.verify.mockReturnValue({ sub: u.id, role: u.role, typ: 'refresh', jti: 'rs-old', fam: 'fam-1' } as any);
+        (prisma.user.findUnique as jest.Mock).mockResolvedValue(u as any);
+        (prisma as any).refreshSession.findUnique.mockResolvedValue(live(u));
+        jwtService.sign.mockReturnValue('t');
+        await service.refreshToken('t');
+        const [access, refresh] = (jwtService.sign as jest.Mock).mock.calls;
+        expect(access[0]).toMatchObject({ typ: 'access' });
+        expect(access[0]).not.toHaveProperty('jti');
+        expect(refresh[0]).toMatchObject({ typ: 'refresh', jti: 'rs-new', fam: 'fam-1' });
+      });
     });
 
     describe('a student who changed school', () => {
@@ -228,8 +316,11 @@ describe('AuthService', () => {
 
       it('moves the new token to the school they are enrolled at now', async () => {
         const u = student();
-        jwtService.verify.mockReturnValue({ sub: u.id, role: 'STUDENT', schoolId: 'old-school', publicId: 'P1', profileId: 'S1' } as any);
+        jwtService.verify.mockReturnValue({ sub: u.id, role: 'STUDENT', schoolId: 'old-school', publicId: 'P1', profileId: 'S1', typ: 'refresh', jti: 'rs-old', fam: 'fam-1' } as any);
         (prisma.user.findUnique as jest.Mock).mockResolvedValue(u as any);
+        (prisma as any).refreshSession.findUnique.mockResolvedValue({
+          userId: u.id, family: 'fam-1', revokedAt: null, replacedById: null, expiresAt: new Date(Date.now() + 60_000),
+        });
         (prisma.enrollment.findFirst as jest.Mock).mockResolvedValue({ schoolId: 'new-school' });
         jwtService.sign.mockReturnValue('t');
 
@@ -241,8 +332,11 @@ describe('AuthService', () => {
 
       it('drops the school when they study nowhere now, so only their own records open', async () => {
         const u = student();
-        jwtService.verify.mockReturnValue({ sub: u.id, role: 'STUDENT', schoolId: 'old-school' } as any);
+        jwtService.verify.mockReturnValue({ sub: u.id, role: 'STUDENT', schoolId: 'old-school', typ: 'refresh', jti: 'rs-old', fam: 'fam-1' } as any);
         (prisma.user.findUnique as jest.Mock).mockResolvedValue(u as any);
+        (prisma as any).refreshSession.findUnique.mockResolvedValue({
+          userId: u.id, family: 'fam-1', revokedAt: null, replacedById: null, expiresAt: new Date(Date.now() + 60_000),
+        });
         (prisma.enrollment.findFirst as jest.Mock).mockResolvedValue(null);
         jwtService.sign.mockReturnValue('t');
 
@@ -253,8 +347,11 @@ describe('AuthService', () => {
 
       it('keeps the school for a student still enrolled there, and for staff', async () => {
         const u = student();
-        jwtService.verify.mockReturnValue({ sub: u.id, role: 'STUDENT', schoolId: 'same' } as any);
+        jwtService.verify.mockReturnValue({ sub: u.id, role: 'STUDENT', schoolId: 'same', typ: 'refresh', jti: 'rs-old', fam: 'fam-1' } as any);
         (prisma.user.findUnique as jest.Mock).mockResolvedValue(u as any);
+        (prisma as any).refreshSession.findUnique.mockResolvedValue({
+          userId: u.id, family: 'fam-1', revokedAt: null, replacedById: null, expiresAt: new Date(Date.now() + 60_000),
+        });
         (prisma.enrollment.findFirst as jest.Mock).mockResolvedValue({ schoolId: 'same' });
         jwtService.sign.mockReturnValue('t');
         await service.refreshToken(mockRefreshToken);
@@ -264,7 +361,10 @@ describe('AuthService', () => {
         (prisma.enrollment.findFirst as jest.Mock).mockClear();
         authCache.clear();
         const teacher = { ...TestUtils.createMockUser(), role: 'TEACHER', accountStatus: 'ACTIVE' };
-        jwtService.verify.mockReturnValue({ sub: teacher.id, role: 'TEACHER', schoolId: 'school-t' } as any);
+        jwtService.verify.mockReturnValue({ sub: teacher.id, role: 'TEACHER', schoolId: 'school-t', typ: 'refresh', jti: 'rs-old', fam: 'fam-1' } as any);
+        (prisma as any).refreshSession.findUnique.mockResolvedValue({
+          userId: teacher.id, family: 'fam-1', revokedAt: null, replacedById: null, expiresAt: new Date(Date.now() + 60_000),
+        });
         (prisma.user.findUnique as jest.Mock).mockResolvedValue(teacher as any);
         await service.refreshToken(mockRefreshToken);
         expect(signedPayload()).toMatchObject({ schoolId: 'school-t' });
@@ -368,7 +468,7 @@ describe('AuthService', () => {
         user: mockUser,
       };
 
-      (prisma.passwordResetToken.findUnique as jest.Mock).mockResolvedValue(mockTokenRecord as any);
+      (prisma.passwordResetToken.findFirst as jest.Mock).mockResolvedValue(mockTokenRecord as any);
       (prisma.user.findUnique as jest.Mock).mockResolvedValue(mockUser as any);
       (bcrypt.hash as jest.Mock).mockResolvedValue('hashed-password');
       (prisma.$transaction as jest.Mock).mockImplementation(async (cb: (tx: any) => Promise<void>) => {
@@ -381,12 +481,12 @@ describe('AuthService', () => {
 
       await service.resetPassword(mockResetDto);
 
-      expect(prisma.passwordResetToken.findUnique).toHaveBeenCalled();
+      expect(prisma.passwordResetToken.findFirst).toHaveBeenCalled();
       expect(prisma.$transaction).toHaveBeenCalled();
     });
 
     it('should throw BadRequestException for invalid token', async () => {
-      (prisma.passwordResetToken.findUnique as jest.Mock).mockResolvedValue(null);
+      (prisma.passwordResetToken.findFirst as jest.Mock).mockResolvedValue(null);
 
       await expect(service.resetPassword(mockResetDto)).rejects.toThrow(BadRequestException);
     });
@@ -400,7 +500,7 @@ describe('AuthService', () => {
         usedAt: null,
       };
 
-      (prisma.passwordResetToken.findUnique as jest.Mock).mockResolvedValue({
+      (prisma.passwordResetToken.findFirst as jest.Mock).mockResolvedValue({
         ...mockTokenRecord,
         user: { id: 'user-id', email: 'test@example.com' },
       } as any);

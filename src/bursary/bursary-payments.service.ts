@@ -1,3 +1,4 @@
+import { PRIVATE_FILE_PREFIX } from '../storage/storage.interface';
 import { BudBundleService } from '../bud/bud-bundle.service';
 import { isPaidSchool } from './bursary-access.service';
 import { BursaryNotifierService } from './bursary-notifier.service';
@@ -108,6 +109,13 @@ export class BursaryPaymentsService {
       sum: money(sum._sum.amount),
       pendingCount,
     };
+  }
+
+  /** The bytes of a private proof, for staff who can read the bursary */
+  async proofFile(schoolId: string, id: string) {
+    const p = await this.prisma.payment.findFirst({ where: { id, schoolId }, select: { proofUrl: true } });
+    if (!p?.proofUrl?.startsWith(PRIVATE_FILE_PREFIX)) throw new NotFoundException('No proof file for this payment');
+    return this.storage.fetchPrivateFile(p.proofUrl);
   }
 
   async get(schoolId: string, id: string) {
@@ -340,11 +348,15 @@ export class BursaryPaymentsService {
       if (!inv) throw new BadRequestException('Invoice not found.');
     }
 
-    const folder = `bursary/proofs/${schoolId}`;
-    const uploaded =
-      file.mimetype === 'application/pdf'
-        ? await this.storage.uploadRawFile(file, folder)
-        : await this.storage.uploadImage(file, folder);
+    // By the bytes, not the name or the browser's word for it
+    const { fileTypeFromBuffer } = await (eval('import("file-type")') as Promise<any>);
+    const detected = await fileTypeFromBuffer(file.buffer);
+    if (!detected || !PROOF_MIME.includes(detected.mime)) {
+      throw new BadRequestException('That file isn’t a real photo or PDF. Upload a JPG, PNG, WEBP or PDF.');
+    }
+    file.mimetype = detected.mime;
+    // Bank slips carry names, amounts and account numbers: stored with no public link
+    const { key } = await this.storage.uploadPrivateFile(file, `bursary/proofs/${schoolId}`);
 
     try {
       const payment = await this.prisma.payment.create({
@@ -357,7 +369,7 @@ export class BursaryPaymentsService {
           collectedBy: 'EXTERNAL',
           providerRef: dto.reference?.trim() || null,
           narration: [dto.narration?.trim(), dto.invoiceId ? `invoice:${dto.invoiceId}` : null].filter(Boolean).join(' · ') || null,
-          proofUrl: uploaded.url,
+          proofUrl: key,
           paidAt: new Date(dto.paidAt),
           recordedById: userId,
           recordedByRole: 'STUDENT',
@@ -696,7 +708,9 @@ export class BursaryPaymentsService {
       reference: p.providerRef,
       payerName: p.payerName,
       narration: p.narration?.replace(/\s*·?\s*invoice:[a-z0-9]+/i, '') || null,
-      proofUrl: p.proofUrl,
+      // Private proofs load through GET payments/:id/proof; older ones kept their public link
+      proofUrl: p.proofUrl?.startsWith(PRIVATE_FILE_PREFIX) ? null : p.proofUrl,
+      proof: p.proofUrl ? { private: p.proofUrl.startsWith(PRIVATE_FILE_PREFIX), pdf: /(:raw:|\.pdf$|\/raw\/)/i.test(p.proofUrl) } : null,
       paidAt: p.paidAt,
       recordedByRole: p.recordedByRole,
       rejectionReason: p.rejectionReason,

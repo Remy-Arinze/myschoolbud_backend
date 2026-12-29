@@ -8,6 +8,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { UserWithContext } from '../auth/types/user-with-context.type';
 import { ResponseDto } from '../common/dto/response.dto';
 import { BudService } from './bud.service';
+import { BudChatDto, BudMemoryDto, BudRateDto, BudSessionDto } from './dto/bud.dto';
 import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../database/prisma.service';
 
@@ -35,12 +36,12 @@ export class BudController {
   }
 
   @Post('chat/rename-hint')
-  async renameHint(@CurrentUser() user: UserWithContext, @Body() body: { message: string }) {
+  async renameHint(@CurrentUser() user: UserWithContext, @Body() body: BudChatDto) {
     return ResponseDto.ok(await this.bud.maybeRenameFromChat(user.id, body.message || ''));
   }
 
   @Post('chat')
-  async chat(@CurrentUser() user: UserWithContext, @Body() body: { message: string }) {
+  async chat(@CurrentUser() user: UserWithContext, @Body() body: BudChatDto) {
     return ResponseDto.ok(await this.bud.chat(user.id, body.message || ''));
   }
 
@@ -60,7 +61,7 @@ export class BudController {
   }
 
   @Patch('memory')
-  async updateMemory(@CurrentUser() user: UserWithContext, @Body() body: { enabled?: boolean; lines?: string[] }) {
+  async updateMemory(@CurrentUser() user: UserWithContext, @Body() body: BudMemoryDto) {
     return ResponseDto.ok(await this.bud.updateMemory(user.id, body ?? {}));
   }
 
@@ -73,7 +74,7 @@ export class BudController {
   async rate(
     @CurrentUser() user: UserWithContext,
     @Param('cardId') cardId: string,
-    @Body() body: { rating: number },
+    @Body() body: BudRateDto,
   ) {
     return ResponseDto.ok(await this.bud.rateCard(user.id, cardId, body.rating));
   }
@@ -86,7 +87,7 @@ export class BudController {
   @Post('sessions')
   async session(
     @CurrentUser() user: UserWithContext,
-    @Body() body: { type: 'REVIEW' | 'FLASHCARDS' | 'QUIZ' | 'TEACH_BACK' | 'CHAT'; stableKeys?: string[] },
+    @Body() body: BudSessionDto,
   ) {
     return ResponseDto.ok(await this.bud.recordSession(user.id, body.type as any, body.stableKeys || []));
   }

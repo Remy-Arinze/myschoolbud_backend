@@ -76,7 +76,9 @@ export class PortalsService {
         registrationStatus: true,
       },
     });
-    if (!school) return this.getApexFrontendUrl();
+    // Only a live portal (the same rule resolveByHost uses) gets the school's own address. A school
+    // still under review, or closed, signs in and works on the main site until it goes live.
+    if (!school || !school.isActive || school.registrationStatus !== 'VERIFIED') return this.getApexFrontendUrl();
     return this.buildPortalUrl(school);
   }
 

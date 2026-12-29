@@ -78,12 +78,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
           });
 
           // Filter unique messages and capitalize them
+          // Capitalised, each ending in one full stop (a message that already ends in . ! or ? keeps its own)
           const uniqueMessages = [...new Set(cleanedMessages)].map(m => {
-            const str = String(m);
-            return str.charAt(0).toUpperCase() + str.slice(1);
+            const str = String(m).trim();
+            const cap = str.charAt(0).toUpperCase() + str.slice(1);
+            return /[.!?]$/.test(cap) ? cap : `${cap}.`;
           });
 
-          message = uniqueMessages.join('. ') + (uniqueMessages.length > 0 ? '.' : '');
+          message = uniqueMessages.join(' ');
 
           // Fallback if formatting results in empty string
           if (!message || message === '.') {

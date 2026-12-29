@@ -383,7 +383,7 @@ export class AiCuratorToolsService {
         'This class has no timetable yet. Suggest creating a timetable first so subjects and periods are known. Do not auto-apply both. Never propose a timetable and a scheme in the same reply.';
     } else if (subjectStatus.every((s) => s.schemeStatus === 'NOT_SET_UP')) {
       nextHint =
-        'Timetable exists but no schemes. Show Bud library week counts vs teachable weeks, then propose_scheme after the user picks a subject and mode. Do not also apply a timetable in this turn.';
+        'Timetable exists but no schemes. Show Schoolbud library week counts vs teachable weeks, then propose_scheme after the user picks a subject and mode. Do not also apply a timetable in this turn.';
     } else {
       nextHint =
         'Timetable and some schemes exist. Report gaps: subjects on the grid without a scheme, or schemes with no matching timetable periods. Never apply two domains in one turn.';

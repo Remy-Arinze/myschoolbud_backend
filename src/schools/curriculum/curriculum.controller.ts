@@ -229,7 +229,7 @@ export class CurriculumController {
 
   @Post('schemes/setup-bulk')
   @RequirePermission(PermissionResource.CURRICULUM, PermissionType.WRITE)
-  @ApiOperation({ summary: 'Import one or more Bud library templates as schemes for this class' })
+  @ApiOperation({ summary: 'Import one or more Schoolbud library templates as schemes for this class' })
   @ApiParam({ name: 'schoolId', description: 'School ID' })
   @ApiResponse({ status: 201, description: 'Bulk scheme setup completed' })
   async setupSchemesBulk(
@@ -243,7 +243,7 @@ export class CurriculumController {
 
   @Get('schemes/:schemeId/library-diff')
   @RequirePermission(PermissionResource.CURRICULUM, PermissionType.READ)
-  @ApiOperation({ summary: 'Diff a live scheme against the current Bud library version' })
+  @ApiOperation({ summary: 'Diff a live scheme against the current Schoolbud library version' })
   async libraryDiff(
     @Param('schoolId') schoolId: string,
     @Param('schemeId') schemeId: string,
@@ -254,7 +254,7 @@ export class CurriculumController {
 
   @Get('agora-catalog')
   @RequirePermission(PermissionResource.CURRICULUM, PermissionType.READ)
-  @ApiOperation({ summary: 'Class-scoped Bud library catalog for timetable subjects' })
+  @ApiOperation({ summary: 'Class-scoped Schoolbud library catalog for timetable subjects' })
   @ApiParam({ name: 'schoolId', description: 'School ID' })
   @ApiQuery({ name: 'classLevelId', description: 'Class level ID' })
   @ApiQuery({ name: 'termId', description: 'Term ID' })
@@ -264,7 +264,7 @@ export class CurriculumController {
     @Query('termId') termId: string,
   ): Promise<ResponseDto<any>> {
     const data = await this.curriculumService.getAgoraCatalog(schoolId, classLevelId, termId);
-    return ResponseDto.ok(data, 'Bud library catalog retrieved successfully');
+    return ResponseDto.ok(data, 'Schoolbud library catalog retrieved successfully');
   }
 
   @Get('agora-library')
