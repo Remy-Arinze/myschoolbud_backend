@@ -676,6 +676,12 @@ export class SuperAdminSchoolsService {
         );
       }
 
+      // The school's papers are settled, so an owner's combined review still waiting now asks only for theirs
+      await tx.verificationReview.updateMany({
+        where: { schoolId, kind: 'SCHOOL_AND_OWNERSHIP', status: { in: ['OPEN', 'REJECTED'] } },
+        data: { kind: 'OWNERSHIP' },
+      });
+
       return updatedSchool;
     });
 
