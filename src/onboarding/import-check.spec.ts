@@ -34,7 +34,7 @@ describe('import row checks', () => {
   };
   const subs = { checkStudentLimit: jest.fn().mockResolvedValue({ canAdd: true, currentCount: 10, maxAllowed: 14 }) };
   const svc = new OnboardingService(prisma as any, {} as any, subs as any);
-  const base = { firstName: 'Ada', lastName: 'Obi', dateOfBirth: '03/05/2014', gender: 'F', parentPhone: '0803', nationality: 'Nigerian', state: 'Lagos' };
+  const base = { firstName: 'Ada', lastName: 'Obi', dateOfBirth: '03/05/2014', gender: 'F', parentPhone: '08031234567', nationality: 'Nigerian', state: 'Lagos' };
 
   it('explains each problem and places rows it can', async () => {
     const p = await (svc as any).checkRows('s', [

@@ -17,6 +17,7 @@ function make() {
       findFirst: jest.fn().mockResolvedValue(null),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       update: jest.fn(),
+      count: jest.fn().mockResolvedValue(0), // spam limits: nothing recent
       create: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ id: 'a1', ...data })),
     },
     user: { findUnique: jest.fn().mockResolvedValue(null) },
